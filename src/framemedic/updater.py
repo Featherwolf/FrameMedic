@@ -80,7 +80,18 @@ def latest(fetch=None) -> dict:
     else:
         data = fetch()
     info = parse_release(data)
-    _save_state(last_check=time.time())
+    _save_state(last_check=time.time(), latest=info)
+    return info
+
+
+def pending_update() -> dict | None:
+    """The newer release found by the last check, unless it was skipped or is already installed."""
+    st = load_state()
+    info = st.get("latest")
+    if not isinstance(info, dict) or not info.get("version"):
+        return None
+    if st.get("skipped") == info["version"] or not is_newer(info["version"]):
+        return None
     return info
 
 

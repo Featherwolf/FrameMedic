@@ -204,7 +204,8 @@ FrameMedic.exe update [--install]
 
 ## Updates
 
-When a new version is out, an **Update to x.y** button appears in the status bar. Installed copies
+When a new version is out, a notice appears on the dashboard and an **Update to x.y** button in the
+status bar; both stay until you update or skip that version. Installed copies
 update by running the new installer quietly; portable copies swap the exe in place. FrameMedic checks
 at most once a day; you can turn that off in Settings > Updates. You can also use **About > Check
 for updates**. The wizard:

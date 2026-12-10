@@ -127,6 +127,8 @@ QPushButton#primary:disabled {{ background: {t['axis']}; border-color: {t['axis'
 QPushButton#danger {{ color: {t['status']['corrupt']}; }}
 QPushButton#supportLink {{ background: transparent; border: none; color: {t['ink2']}; padding: 4px 6px; text-align: left; }}
 QPushButton#supportLink:hover {{ color: {t['accent']}; text-decoration: underline; }}
+QPushButton#link {{ background: transparent; border: none; color: {t['accent']}; padding: 2px 4px; text-align: left; }}
+QPushButton#link:hover {{ text-decoration: underline; }}
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QTimeEdit, QPlainTextEdit {{
   padding: 4px 6px; border: 1px solid {t['border']}; border-radius: 6px; background: {t['surface']}; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}

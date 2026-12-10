@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.8
+
+- **Update notice on the dashboard.** When a new version is out, the dashboard says so, with a button
+  to see what's new and update (the status bar button stays too). The notice is remembered between
+  launches until you update or skip that version.
+- **Fewer, more useful notices.** The dashboard shows at most three notices at a time, most serious
+  first: problems, then warnings, then updates, then information. The rest move up as those are
+  cleared, and a *Show all* link lists everything.
+- Fixed old notices and Setup check rows briefly showing through after the dashboard refreshed.
+
 ## 0.1.7
 
 - **Deep checks go where the damage is likely.** After the quick check of every file, deep checks

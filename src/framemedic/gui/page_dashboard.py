@@ -122,6 +122,10 @@ class DashboardPage(QWidget):
         outer.addWidget(page_scroll(inner))
         self.on_release_brake = None
         self.start_first_scan = None
+        self.open_update = None
+        self.update_info = None
+        self._show_all_banners = False
+        self.refresh_again = None
         self.on_refresh_request = None
 
     @staticmethod
@@ -163,8 +167,8 @@ class DashboardPage(QWidget):
         from .worker import run_job
         while self.setup_rows.count():
             item = self.setup_rows.takeAt(0)
-            w = item.widget() or (item.layout() and None)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
         if ctx is None:
             self.setup_card.hide()
@@ -210,6 +214,36 @@ class DashboardPage(QWidget):
                 h.addWidget(b, 0, Qt.AlignTop)
             self.setup_rows.addWidget(row)
         self.setup_card.show()
+
+    MAX_BANNERS = 3
+    NOTICE_ORDER = {"err": 0, "warn": 1, "update": 2, "info": 3}
+
+    def _show_notices(self, notices):
+        """At most MAX_BANNERS, most serious first (problems, warnings, updates, then information). The
+        rest wait their turn and move up as the ones above are cleared."""
+        notices = sorted(notices, key=lambda n: self.NOTICE_ORDER.get(n[0], 9))     # stable: keeps order
+        shown = notices if self._show_all_banners else notices[:self.MAX_BANNERS]
+        for _kind, w in shown:
+            self.banners.addWidget(w)
+        for _kind, w in notices[len(shown):]:
+            w.hide()
+            w.deleteLater()
+        extra = len(notices) - self.MAX_BANNERS
+        if extra > 0:
+            more = QPushButton("Show fewer notices" if self._show_all_banners else
+                               f"{extra} more notice{'s' if extra != 1 else ''}: they move up as these are "
+                               "cleared. Show all")
+            more.setObjectName("link")
+            more.setFlat(True)
+            more.setCursor(Qt.PointingHandCursor)
+            more.clicked.connect(self._toggle_all_banners)
+            self.banners.addWidget(more)
+        elif self._show_all_banners:
+            self._show_all_banners = False
+
+    def _toggle_all_banners(self):
+        self._show_all_banners = not self._show_all_banners
+        self.refresh_again and self.refresh_again()
 
     def _run_status(self, s, running: bool):
         """A banner explaining the last run when it didn't simply finish."""
@@ -267,7 +301,9 @@ class DashboardPage(QWidget):
         while self.banners.count():
             w = self.banners.takeAt(0).widget()
             if w:
+                w.hide()            # gone straight away, not only when Qt gets round to deleting it
                 w.deleteLater()
+        notices: list[tuple[str, QWidget]] = []      # (kind, widget); shown by kind, then in this order
         tools = ctx.tools if ctx is not None else {}
         for prob in engine.tool_problems(tools):
             links = " or ".join(f"<a href='{u}'>{t}</a>" for t, u in prob["links"])
@@ -282,7 +318,7 @@ class DashboardPage(QWidget):
             go.setToolTip("Installed somewhere unusual? Tell FrameMedic where it is")
             go.clicked.connect(lambda: self.navigate.emit("settings:tools"))
             h.addWidget(go)
-            self.banners.addWidget(w)
+            notices.append(("err", w))
         if s["junk"].get("dangerous"):
             w = QWidget()
             h = QHBoxLayout(w)
@@ -293,14 +329,15 @@ class DashboardPage(QWidget):
             rv = QPushButton("Review")
             rv.clicked.connect(lambda: self.review_junk and self.review_junk())
             h.addWidget(rv)
-            self.banners.addWidget(w)
+            notices.append(("warn", w))
         if s["bitrot"]:
-            self.banners.addWidget(banner(f"{s['bitrot']} file(s) changed since their checksum was taken, although "
+            notices.append(("err", banner(f"{s['bitrot']} file(s) changed since their checksum was taken, although "
                                           "nothing modified them (silent corruption). They're listed under Files.",
-                                          "err"))
+                                          "err")))
         st_banner = self._run_status(s, running)
         if st_banner:
-            self.banners.addWidget(st_banner)
+            notices.append(({"bannerErr": "err", "bannerWarn": "warn"}.get(st_banner.objectName(), "info"),
+                            st_banner))
         b = engine.brake_message()
         if b:
             w = QWidget()
@@ -310,11 +347,11 @@ class DashboardPage(QWidget):
             rel = QPushButton("Release brake")
             rel.clicked.connect(lambda: self.on_release_brake and self.on_release_brake())
             h.addWidget(rel)
-            self.banners.addWidget(w)
+            notices.append(("err", w))
         has_libs = bool(ctx and ctx.cfg["general"]["roots"])
         if not tot and not has_libs:
-            self.banners.addWidget(banner("No files yet. Add a Sonarr or Radarr connection under Connections, "
-                                          "and choose its library folders.", "warn"))
+            notices.append(("warn", banner("No files yet. Add a Sonarr or Radarr connection under Connections, "
+                                           "and choose its library folders.", "warn")))
         elif s["probed"] == 0 and has_libs and not running:
             w = QWidget()
             h = QHBoxLayout(w)
@@ -327,7 +364,19 @@ class DashboardPage(QWidget):
             go.setObjectName("primary")
             go.clicked.connect(lambda: self.start_first_scan and self.start_first_scan())
             h.addWidget(go)
-            self.banners.addWidget(w)
+            notices.append(("info", w))
+        if self.update_info:
+            from .. import __version__
+            w = QWidget()
+            h = QHBoxLayout(w)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(banner(f"FrameMedic {self.update_info['version']} is available (you have {__version__}). "
+                               "Updating keeps your settings, results and schedule.", "info"), 1)
+            up = QPushButton("See what's new and update")
+            up.clicked.connect(lambda: self.open_update and self.open_update())
+            h.addWidget(up)
+            notices.append(("update", w))
+        self._show_notices(notices)
 
         self.tiles["files"].set(compact(tot), human_size(s["bytes"]))
         self.tiles["probed"].set(f"{100 * s['probed'] / max(tot, 1):.0f}%", f"{s['probed']:,} files")

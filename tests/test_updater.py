@@ -69,6 +69,28 @@ class TestRelease(unittest.TestCase):
             updater.expected_sha256("not a checksum")
 
 
+class TestPendingUpdate(unittest.TestCase):
+    def setUp(self):
+        self._old = os.environ.get("FRAMEMEDIC_HOME")
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-upd-pend-")
+
+    def tearDown(self):
+        os.environ["FRAMEMEDIC_HOME"] = self._old
+
+    def test_found_update_is_remembered_until_skipped(self):
+        self.assertIsNone(updater.pending_update())
+        info = updater.latest(fetch=lambda: release())          # v9.9.9
+        self.assertEqual(updater.pending_update()["version"], info["version"])
+        updater.skip_version(info["version"])
+        self.assertIsNone(updater.pending_update())
+
+    def test_not_pending_when_already_current(self):
+        data = release()
+        data["tag_name"] = "v0.0.1"
+        updater.latest(fetch=lambda: data)
+        self.assertIsNone(updater.pending_update())
+
+
 class TestDownload(unittest.TestCase):
     def _opener(self, payload: bytes, sha: str):
         def opener(url):

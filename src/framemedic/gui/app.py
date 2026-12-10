@@ -129,6 +129,8 @@ class MainWindow(QMainWindow):
         d.on_release_brake = self.release_brake
         d.review_junk = self.review_junk
         d.start_first_scan = lambda: self.start_scan(respect_hours=False, quick_only=True)
+        d.open_update = lambda: self.open_updater(self._update_info)
+        d.refresh_again = self.refresh_current
         d.on_refresh_request = lambda: self.stack.currentIndex() == 0 and self.refresh_current()
         for k in ("files", "replacements", "connections", "settings"):
             self.pages[k].changed.connect(self.settings_changed)
@@ -433,25 +435,38 @@ class MainWindow(QMainWindow):
         run_job(self, work, on_done=done, on_fail=fail)
 
     # ---- updates
+    def set_update_available(self, info):
+        """Show (or clear, with None) the update notice in the status bar and on the dashboard."""
+        self._update_info = info
+        if info:
+            self.update_btn.setText(f"Update to {info['version']}")
+            self.update_btn.show()
+        else:
+            self.update_btn.hide()
+        self.pages["dashboard"].update_info = info
+        self.refresh_current()
+
     def background_update_check(self):
         from .. import updater
-        if not settings_mod.load().get("updates", {}).get("check_on_start", True) or not updater.due_for_check():
+        if not settings_mod.load().get("updates", {}).get("check_on_start", True):
+            return
+        if not updater.due_for_check():
+            cached = updater.pending_update()       # found by an earlier check: keep showing it
+            if cached:
+                self.set_update_available(cached)
             return
         from .worker import run_job
-
-        def found(info):
-            if updater.is_newer(info["version"]) and updater.load_state().get("skipped") != info["version"]:
-                self._update_info = info
-                self.update_btn.setText(f"Update to {info['version']}")
-                self.update_btn.show()
-        run_job(self, updater.latest, on_done=found, on_fail=lambda e: engine.log.info("update check: %s", e))
+        run_job(self, updater.latest, on_done=lambda info: self.set_update_available(updater.pending_update()),
+                on_fail=lambda e: engine.log.info("update check: %s", e))
 
     def open_updater(self, info):
         from .dialog_update import UpdateDialog
+        from .. import updater
         d = UpdateDialog(self, info, scan_running=lambda: bool(self.worker and self.worker.isRunning()))
         d.restart_requested.connect(self.restart_into)
         d.quit_requested.connect(lambda: QApplication.instance().quit())
         d.exec()
+        self.set_update_available(updater.pending_update())    # checked, skipped or still pending
 
     def restart_into(self, exe):
         from .. import updater
