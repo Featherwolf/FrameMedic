@@ -36,7 +36,7 @@ def cmd_run(a):
     from .proc import lower_own_priority
     lower_own_priority()
     st = engine.run(ctx, report_only=a.report_only, minutes=a.minutes, sample=a.sample,
-                    respect_hours=not a.ignore_hours)
+                    respect_hours=not a.ignore_hours, quick_only=a.quick)
     if st.get("status") == "outside_hours":
         print(f"outside FrameMedic active hours; next window starts {fmt_ts(st['resume_at'])} "
               "(use --ignore-hours to run anyway)")
@@ -241,6 +241,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--report-only", action="store_true")
     p.add_argument("--minutes", type=float, help="time limit instead of FrameMedic active hours")
     p.add_argument("--ignore-hours", action="store_true", help="run now even outside active hours, no end time")
+    p.add_argument("--quick", action="store_true", help="only the quick check of every file (fast first pass)")
     p.add_argument("--sample", type=int, help="check only N random files")
     p = sub.add_parser("check", help="check one file and print details")
     p.add_argument("path")

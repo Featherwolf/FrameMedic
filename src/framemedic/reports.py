@@ -7,6 +7,7 @@ import datetime as dt
 import html
 import json
 import os
+import time
 import re
 
 from . import APP_NAME, __version__, paths, smart
@@ -22,6 +23,29 @@ SERIES_DARK = ["#338ced", "#e76624"]
 VERDICT_ORDER = ["ok", "pending", "suspect", "corrupt", "ignored", "unchecked"]
 VERDICT_LABEL = {"ok": "OK", "pending": "Quick-checked", "suspect": "Suspect", "corrupt": "Corrupt",
                  "ignored": "Ignored", "unchecked": "Not checked yet"}
+
+
+_risky_cache: dict = {}
+
+
+def _risky_next(con) -> int:
+    """Files still waiting for a deep check that show clear warning signs; they're checked first. (Being in
+    the same show as a corrupt file only nudges the order, so it isn't counted here.) Cached for a minute:
+    the dashboard refreshes often during a run."""
+    from .engine import risk_scores
+    keys = [r[0] for r in con.execute("SELECT pkey FROM files WHERE probe_status IN ('ok','suspect') "
+                                      "AND deep_status IS NULL")]
+    if not keys:
+        return 0
+    db = next((r[2] for r in con.execute("PRAGMA database_list") if r[1] == "main"), "")
+    ck, now_t = (db, len(keys)), time.monotonic()
+    hit = _risky_cache.get(ck)
+    if hit and now_t - hit[0] < 60:
+        return hit[1]
+    n = sum(1 for sc, _ in risk_scores(con, keys).values() if sc >= 30)
+    _risky_cache.clear()
+    _risky_cache[ck] = (now_t, n)
+    return n
 
 
 def summary(con, ctx=None) -> dict:
@@ -70,6 +94,7 @@ def summary(con, ctx=None) -> dict:
         "unchecked": con.execute("SELECT COUNT(*) FROM files WHERE probe_status IS NULL").fetchone()[0],
         "deep_left": con.execute("SELECT COUNT(*) FROM files WHERE probe_status IN ('ok','suspect') "
                                  "AND deep_status IS NULL").fetchone()[0],
+        "risky_next": _risky_next(con),
         "hash_left_bytes": con.execute("SELECT COALESCE(SUM(size),0) FROM files WHERE hash IS NULL "
                                        "AND verdict IN ('ok','pending')").fetchone()[0],
     }

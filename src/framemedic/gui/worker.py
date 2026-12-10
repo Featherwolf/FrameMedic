@@ -14,10 +14,12 @@ class ScanWorker(QThread):
     finished_ok = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, report_only=False, minutes=None, sample=None, respect_hours=False, parent=None):
+    def __init__(self, report_only=False, minutes=None, sample=None, respect_hours=False, quick_only=False,
+                 parent=None):
         super().__init__(parent)
         self.report_only, self.minutes, self.sample = report_only, minutes, sample
         self.respect_hours = respect_hours
+        self.quick_only = quick_only
         self.ctx = None
 
     def run(self):
@@ -25,7 +27,7 @@ class ScanWorker(QThread):
             self.ctx = engine.Context(settings_mod.load())
             self.ctx.progress = lambda ph, d, t, cur="": self.progress.emit(ph, d, t, cur)
             st = engine.run(self.ctx, report_only=self.report_only, minutes=self.minutes,
-                            sample=self.sample, respect_hours=self.respect_hours)
+                            sample=self.sample, respect_hours=self.respect_hours, quick_only=self.quick_only)
             self.finished_ok.emit(st)
         except engine.SetupError as e:
             self.failed.emit(str(e))

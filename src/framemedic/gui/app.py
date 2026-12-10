@@ -79,6 +79,8 @@ class MainWindow(QMainWindow):
         self.run_btn = QPushButton("Run now")
         self.run_btn.setObjectName("primary")
         m = QMenu(self.run_btn)
+        m.addAction("Quick check everything now (fast first pass)",
+                    lambda: self.start_scan(respect_hours=False, quick_only=True))
         m.addAction("Run now, ignoring active hours", lambda: self.start_scan(respect_hours=False))
         m.addAction("Run now within active hours", lambda: self.start_scan(respect_hours=True))
         m.addAction("Run report-only", lambda: self.start_scan(report_only=True, respect_hours=False))
@@ -126,6 +128,7 @@ class MainWindow(QMainWindow):
         d.navigate.connect(self.go_to)
         d.on_release_brake = self.release_brake
         d.review_junk = self.review_junk
+        d.start_first_scan = lambda: self.start_scan(respect_hours=False, quick_only=True)
         d.on_refresh_request = lambda: self.stack.currentIndex() == 0 and self.refresh_current()
         for k in ("files", "replacements", "connections", "settings"):
             self.pages[k].changed.connect(self.settings_changed)
@@ -203,8 +206,9 @@ class MainWindow(QMainWindow):
         if not s["connections"]:
             self.nav.setCurrentRow([p[0] for p in PAGES].index("connections"))
             info(self, f"Welcome to {APP_NAME}",
-                 "Start by adding your Sonarr and/or Radarr connection (or import them from a Kometa config). "
-                 "Then choose which library folders to scan and press Run now.\n\n"
+                 "Start by adding your Sonarr and/or Radarr connection (or import them from a Kometa config) "
+                 "and choose which library folders to scan. The dashboard then offers the first scan: a quick "
+                 "check of every file, which finds the obvious problems within hours.\n\n"
                  "The app starts in Report-only mode: it finds problems but changes nothing until you switch on "
                  "Auto-replace in Settings.")
 
@@ -238,10 +242,11 @@ class MainWindow(QMainWindow):
         elif box.clickedButton() is ignore:
             self.start_scan(respect_hours=False)
 
-    def start_scan(self, report_only=False, sample=None, respect_hours=False):
+    def start_scan(self, report_only=False, sample=None, respect_hours=False, quick_only=False):
         if self.worker and self.worker.isRunning():
             return
-        self.worker = ScanWorker(report_only=report_only, sample=sample, respect_hours=respect_hours)
+        self.worker = ScanWorker(report_only=report_only, sample=sample, respect_hours=respect_hours,
+                                 quick_only=quick_only)
         self.worker.progress.connect(self.on_progress)
         self.worker.finished_ok.connect(self.on_done)
         self.worker.failed.connect(self.on_fail)

@@ -8,6 +8,7 @@ import logging
 import logging.handlers
 import os
 import random
+import re
 import threading
 import time
 
@@ -370,8 +371,78 @@ def mark_interrupted_runs(con) -> int:
     return n
 
 
+SEASON_DIR = re.compile(r"^(season|series|specials|s\d{1,2}\b|staffel|saison|temporada)", re.I)
+RISK_WEIGHTS = {"plex": 100, "probe_suspect": 60, "runtime": 50, "corrupt_neighbour": 40,
+                "low_bitrate": 35, "probe_warnings": 30, "corrupt_in_show": 20}
+RISK_TEXT = {"plex": "Plex couldn't analyse it", "probe_suspect": "the quick check found something odd",
+             "runtime": "shorter than its expected runtime", "corrupt_neighbour": "another file in its folder is corrupt",
+             "low_bitrate": "much lower bitrate than the rest of its folder",
+             "probe_warnings": "ffprobe printed warnings", "corrupt_in_show": "the same show has corrupt files"}
+
+
+def risk_scores(con, pkeys: list[str] | None = None) -> dict[str, tuple[int, list[str]]]:
+    """{pkey: (score, reasons)} from what the quick checks already know. Higher = more likely broken,
+    so it is deep-checked sooner. Files with no warning signs score 0."""
+    rows = con.execute("SELECT pkey, path, size, duration, verdict, probe_status, info, plex_flag, meta_status "
+                       "FROM files").fetchall()
+    def show_of(d: str) -> str | None:
+        return os.path.dirname(d) if SEASON_DIR.match(os.path.basename(d)) else None
+
+    corrupt_dirs, corrupt_shows = set(), set()
+    rates: dict[str, list[float]] = {}
+    for r in rows:
+        d = os.path.dirname(r["pkey"])
+        if r["verdict"] == "corrupt":
+            corrupt_dirs.add(d)
+            if show_of(d):
+                corrupt_shows.add(show_of(d))
+        if r["duration"] and r["duration"] > 60 and r["size"]:
+            rates.setdefault(d, []).append(r["size"] / r["duration"])
+    medians = {}
+    for d, v in rates.items():
+        if len(v) >= 3:
+            v = sorted(v)
+            medians[d] = v[len(v) // 2]
+    want = set(pkeys) if pkeys is not None else None
+    out = {}
+    for r in rows:
+        k = r["pkey"]
+        if want is not None and k not in want:
+            continue
+        reasons = []
+        if r["plex_flag"]:
+            reasons.append("plex")
+        if r["probe_status"] == "suspect":
+            reasons.append("probe_suspect")
+        if r["meta_status"] in ("suspect", "corrupt"):
+            reasons.append("runtime")
+        d = os.path.dirname(k)
+        if d in corrupt_dirs and r["verdict"] != "corrupt":
+            reasons.append("corrupt_neighbour")
+        elif show_of(d) in corrupt_shows and r["verdict"] != "corrupt":
+            reasons.append("corrupt_in_show")
+        med = medians.get(d)
+        if med and r["duration"] and r["duration"] > 60 and r["size"] and r["size"] / r["duration"] < 0.5 * med:
+            reasons.append("low_bitrate")
+        try:
+            if (json.loads(r["info"] or "{}").get("probe_warnings")):
+                reasons.append("probe_warnings")
+        except ValueError:
+            pass
+        out[k] = (sum(RISK_WEIGHTS[x] for x in reasons), reasons)
+    return out
+
+
+def risk_order(con, pkeys: list[str], mtimes: dict[str, float] | None = None) -> list[str]:
+    """Most likely broken first; ties (including everything without warning signs) newest first."""
+    scores = risk_scores(con, pkeys)
+    if mtimes is None:
+        mtimes = {r[0]: r[1] or 0 for r in con.execute("SELECT pkey, mtime FROM files")}
+    return sorted(pkeys, key=lambda k: (-scores.get(k, (0, []))[0], -mtimes.get(k, 0)))
+
+
 def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = None,
-               record: RunRecord | None = None, stats: dict | None = None) -> dict:
+               record: RunRecord | None = None, stats: dict | None = None, quick_only: bool = False) -> dict:
     """Quick + deep checks in priority order until done or the budget expires.
 
     When the budget expires no new checks start; in-flight ones get `grace_minutes` to finish, then
@@ -403,8 +474,9 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         if new_only:
             sql += " AND (mtime>=? OR plex_flag IS NOT NULL)"
             params.append(newcut)
-        return [r[0] for r in con.execute(sql + s_where + " ORDER BY (plex_flag IS NULL), mtime DESC",
+        keys = [r[0] for r in con.execute(sql + s_where + " ORDER BY (plex_flag IS NULL), mtime DESC",
                                           (*params, *s_params))]
+        return risk_order(con, keys)
 
     fp = cfg.get("fingerprint", {})
     fp_on = fp.get("enabled", True)
@@ -434,6 +506,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         ("verify", verify_queue, False),
         ("hash", lambda: hash_queue(False), False),
     ]
+    if quick_only:
+        phases = [p for p in phases if p[0] == "probe"]
     workers = max(1, int(cfg["schedule"]["workers"]))
     grace = 60 * float(cfg["schedule"].get("grace_minutes", 3))
     pool = cf.ThreadPoolExecutor(max_workers=workers)
@@ -937,7 +1011,7 @@ def remaining_work(con) -> dict:
 
 
 def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
-        sample: int | None = None, respect_hours: bool = True) -> dict:
+        sample: int | None = None, respect_hours: bool = True, quick_only: bool = False) -> dict:
     """One run. With respect_hours (the scheduled task), work stops at the end of FrameMedic active
     hours and continues at the next window; outside active hours it does nothing."""
     ctx.validate()
@@ -994,7 +1068,9 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                 except ApiError as e:
                     outcomes.append({"outcome": "braked", "note": f"Sonarr/Radarr error: {e}"})
             rec.save(stats, force=True)
-            run_checks(con, ctx, budget, keys, rec, stats)
+            run_checks(con, ctx, budget, keys, rec, stats, quick_only=quick_only)
+            if quick_only:
+                stats["quick_only"] = True
             try:
                 stats["runtime_flagged"] = apply_runtime_checks(con, ctx)
             except Exception as e:

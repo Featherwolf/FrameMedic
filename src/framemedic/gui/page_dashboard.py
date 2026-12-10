@@ -121,6 +121,7 @@ class DashboardPage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page_scroll(inner))
         self.on_release_brake = None
+        self.start_first_scan = None
         self.on_refresh_request = None
 
     @staticmethod
@@ -149,6 +150,9 @@ class DashboardPage(QWidget):
                         if nights >= 0.5 else "backlog done tonight")
         elif t.get("deep") and not left:
             bits.append("deep backlog done")
+        risky = (s.get("backlog") or {}).get("risky_next", 0)
+        if risky:
+            bits.append(f"{risky:,} with warning signs go first")
         if t.get("hash_mb_s"):
             bits.append(f"checksums {t['hash_mb_s']:.0f} MB/s")
         self.tiles["speed"].set(main + (" per file" if t.get("deep") else ""), "  ·  ".join(bits))
@@ -307,9 +311,23 @@ class DashboardPage(QWidget):
             rel.clicked.connect(lambda: self.on_release_brake and self.on_release_brake())
             h.addWidget(rel)
             self.banners.addWidget(w)
-        if not tot:
+        has_libs = bool(ctx and ctx.cfg["general"]["roots"])
+        if not tot and not has_libs:
             self.banners.addWidget(banner("No files yet. Add a Sonarr or Radarr connection under Connections, "
-                                          "choose its library folders, then press Run now.", "warn"))
+                                          "and choose its library folders.", "warn"))
+        elif s["probed"] == 0 and has_libs and not running:
+            w = QWidget()
+            h = QHBoxLayout(w)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(banner("Ready for the first scan. It starts with a quick check of every file (does it "
+                               "open, does it have video and a real length), which finds the obviously broken "
+                               "ones within a few hours. Deeper checks then follow night by night, starting "
+                               "with the files most likely to be damaged.", "info"), 1)
+            go = QPushButton("Start the first scan")
+            go.setObjectName("primary")
+            go.clicked.connect(lambda: self.start_first_scan and self.start_first_scan())
+            h.addWidget(go)
+            self.banners.addWidget(w)
 
         self.tiles["files"].set(compact(tot), human_size(s["bytes"]))
         self.tiles["probed"].set(f"{100 * s['probed'] / max(tot, 1):.0f}%", f"{s['probed']:,} files")

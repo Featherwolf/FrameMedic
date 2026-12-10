@@ -129,8 +129,9 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
 2. **Connections:** add Sonarr and/or Radarr (URL + API key from *Settings > General* in each), press
    **Test and fetch library folders**, and tick the folders to scan. If Sonarr/Radarr see a folder
    under a different path than this PC (Docker, another machine), fill in *Same folder on this PC*.
-3. Press **Run now**. The first run quick-checks everything. Deep checks and checksums continue
-   night by night.
+3. Press **Start the first scan** on the dashboard. It quick-checks every file first (does it open,
+   does it have video and a real length), which finds the obviously broken ones within a few hours.
+   Deep checks and checksums then continue night by night, most likely damaged files first.
 4. Look over **Dashboard** and **Files**. When you're happy with what it flags, switch **Settings >
    Mode** to *Auto-replace*. Then set **FrameMedic active hours** and tick **Run automatically every
    day**.
@@ -147,6 +148,25 @@ Every threshold can be changed in Settings. The deep check samples about a minut
 the checksums cover the whole file, so once a file's checksum is taken, any later change is caught.
 Not detected: audio slightly out of sync, poor-quality or fake (upscaled) releases, and wrong
 language tracks.
+
+## What gets checked first
+
+Every file gets the quick check before any deep check starts, and new or changed files always go
+first. The deep checks are then ordered by risk, using what the quick checks already found:
+
+| Warning sign | Why it matters |
+|---|---|
+| Plex couldn't analyse it | Plex already struggled to read it |
+| The quick check found something odd | e.g. a zero-filled block or no audio track |
+| Shorter than its expected runtime | per Sonarr/Radarr |
+| Another file in the same folder is corrupt | damage tends to cluster by season or download |
+| Much lower bitrate than the rest of its folder | a common sign of a cut-off or broken copy |
+| ffprobe printed warnings | the file's structure isn't quite right |
+| The same show has corrupt files | a small nudge, after the signs above |
+
+Everything else follows, newest first. Only the order changes, not the amount of work. The dashboard
+shows how many files with warning signs are waiting. To run just the quick pass (for example right
+after setup), use **Run now > Quick check everything now**, or `FrameMedic.exe run --quick`.
 
 ## Uninstalling
 
@@ -169,7 +189,7 @@ turned on automatic runs.
 ## Command line
 
 ```
-FrameMedic.exe run [--report-only] [--ignore-hours] [--minutes N] [--sample N]
+FrameMedic.exe run [--quick] [--report-only] [--ignore-hours] [--minutes N] [--sample N]
 FrameMedic.exe status
 FrameMedic.exe check "D:\TV\Show\Season 1\file.mkv"
 FrameMedic.exe export html|pdf|csv [--what flagged|all|replacements|runs|junk] [--out FILE]

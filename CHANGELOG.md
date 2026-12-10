@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.7
+
+- **Deep checks go where the damage is likely.** After the quick check of every file, deep checks
+  are ordered by risk instead of only by age:
+  - files Plex couldn't analyse
+  - files the quick check found odd
+  - files shorter than their expected runtime
+  - files in a folder that already has a corrupt file
+  - files with much lower bitrate than the rest of their folder
+  - files ffprobe warned about
+  - files in a show with corrupt files
+
+  Everything else follows, newest first.
+- **Quick check everything now:** a new Run option (and `run --quick`) that does only the fast pass
+  over every file, so you get the full picture of obviously broken files within hours.
+- **First scan prompt:** once library folders are set up, the dashboard offers *Start the first
+  scan* and explains what happens.
+- The scan-time tile shows how many files with warning signs are waiting to go first.
+
 ## 0.1.6
 
 - **Installer.** `FrameMedic-Setup.exe` installs FrameMedic properly:
