@@ -75,13 +75,14 @@ def status() -> dict:
 $t = Get-ScheduledTask -TaskName {_q(TASK_NAME)} -ErrorAction SilentlyContinue
 if (-not $t) {{ 'none'; exit }}
 $i = Get-ScheduledTaskInfo -TaskName {_q(TASK_NAME)}
-"$($t.State)|$($i.LastRunTime)|$($i.LastTaskResult)|$($i.NextRunTime)"
+"$($t.State)|$($i.LastRunTime)|$($i.LastTaskResult)|$($i.NextRunTime)|$($t.Actions[0].Execute)"
 """)
     if not ok or out.strip() in ("", "none"):
         return {"installed": False}
     parts = out.strip().splitlines()[-1].split("|")
     return {"installed": True, "state": parts[0], "last_run": parts[1] if len(parts) > 1 else "",
-            "last_result": parts[2] if len(parts) > 2 else "", "next_run": parts[3] if len(parts) > 3 else ""}
+            "last_result": parts[2] if len(parts) > 2 else "", "next_run": parts[3] if len(parts) > 3 else "",
+            "execute": parts[4] if len(parts) > 4 else ""}
 
 
 def run_now() -> tuple[bool, str]:

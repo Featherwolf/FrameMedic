@@ -42,6 +42,11 @@ class DashboardPage(QWidget):
 
         self.banners = QVBoxLayout()
         lay.addLayout(self.banners)
+        self.setup_card = Card("Setup check", "Things that are wrong with the setup, or could be better")
+        self.setup_rows = QVBoxLayout()
+        self.setup_rows.setSpacing(6)
+        self.setup_card.lay.addLayout(self.setup_rows)
+        lay.addWidget(self.setup_card)
 
         grid = QGridLayout()
         grid.setSpacing(12)
@@ -50,13 +55,17 @@ class DashboardPage(QWidget):
                                         ("deep", "Deep-checked"), ("hashed", "Checksummed"),
                                         ("corrupt", "Corrupt"), ("suspect", "Suspect"),
                                         ("progress", "Replacements in progress"), ("attention", "Needs attention"),
-                                        ("quarantine", "Quarantine"), ("junk", "Junk & leftovers"))):
+                                        ("speed", "Avg. scan time"), ("quarantine", "Quarantine"),
+                                        ("junk", "Junk & leftovers"))):
             t = StatTile(label)
             self.tiles[k] = t
-            grid.addWidget(t, i // 5, i % 5)
+            grid.addWidget(t, i // 4, i % 4)
+        self.tiles["speed"].setToolTip("Average time one worker spends on a deep check per file, measured over "
+                                       "recent runs, and how long the remaining deep checks will take.")
         jb = QPushButton("Review")
         jb.clicked.connect(lambda: self.review_junk and self.review_junk())
         self.tiles["junk"].layout().addWidget(jb)
+        self.junk_btn = jb
         self.review_junk = None
         lay.addLayout(grid)
 
@@ -112,6 +121,7 @@ class DashboardPage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page_scroll(inner))
         self.on_release_brake = None
+        self.on_refresh_request = None
 
     @staticmethod
     def _table(t: QTableWidget):
@@ -121,6 +131,80 @@ class DashboardPage(QWidget):
         t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         t.setShowGrid(False)
         t.setMinimumHeight(150)
+
+    def _fill_speed(self, s):
+        from .. import advisor, settings as settings_mod
+        t = s.get("timing") or {}
+        if not t.get("deep") and not t.get("probe"):
+            self.tiles["speed"].set("-", "measured after the first run")
+            return
+        main = f"{t['deep']:.1f} s" if t.get("deep") else f"{t['probe']:.1f} s"
+        bits = []
+        if t.get("deep") and t.get("probe"):
+            bits.append(f"quick check {t['probe']:.1f} s")
+        nights = advisor.estimate_nights(s, settings_mod.load())
+        left = (s.get("backlog") or {}).get("deep_left", 0)
+        if nights is not None:
+            bits.append(f"~{max(1, round(nights))} night{'s' if round(nights) != 1 else ''} for {left:,} left"
+                        if nights >= 0.5 else "backlog done tonight")
+        elif t.get("deep") and not left:
+            bits.append("deep backlog done")
+        if t.get("hash_mb_s"):
+            bits.append(f"checksums {t['hash_mb_s']:.0f} MB/s")
+        self.tiles["speed"].set(main + (" per file" if t.get("deep") else ""), "  ·  ".join(bits))
+
+    def _fill_setup(self, s, ctx):
+        from .. import advisor, settings as settings_mod
+        from . import theme
+        from .worker import run_job
+        while self.setup_rows.count():
+            item = self.setup_rows.takeAt(0)
+            w = item.widget() or (item.layout() and None)
+            if item.widget():
+                item.widget().deleteLater()
+        if ctx is None:
+            self.setup_card.hide()
+            return
+        fresh = advisor.task_cache_fresh()
+        found = advisor.findings(settings_mod.load(), ctx, s, check_task=fresh)
+        if not fresh and not getattr(self, "_task_job", False):
+            self._task_job = True
+
+            def again(_=None):
+                self._task_job = False
+                if self.on_refresh_request:
+                    self.on_refresh_request()
+            run_job(self, advisor._task_status, on_done=again, on_fail=lambda e: again())
+        colors = {"problem": theme.current["status"]["corrupt"], "warning": theme.current["status"]["suspect"],
+                  "tip": theme.current["accent"]}
+        names = {"problem": "Problem", "warning": "Warning", "tip": "Tip"}
+        pages = {"connections": "Connections", "settings": "Settings", "drives": "Drives", "logs": "Activity log"}
+        if not found:
+            ok = QLabel(f"<span style='color:{theme.current['status']['ok']}'>●</span> The setup looks good.")
+            ok.setTextFormat(Qt.RichText)
+            self.setup_rows.addWidget(ok)
+        for f in found[:12]:
+            row = QWidget()
+            h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            tag = QLabel(names[f["level"]])
+            ink = "#0b0b0b" if f["level"] == "warning" else "#ffffff"
+            if f["level"] == "tip":
+                ink = theme.current["accent_ink"]
+            tag.setStyleSheet(f"background:{colors[f['level']]}; color:{ink}; border-radius:9px; padding:1px 8px; "
+                              "font-weight:600;")
+            tag.setFixedWidth(78)
+            tag.setAlignment(Qt.AlignCenter)
+            h.addWidget(tag, 0, Qt.AlignTop)
+            txt = QLabel(f["text"])
+            txt.setWordWrap(True)
+            h.addWidget(txt, 1)
+            if f.get("page") in pages:
+                b = QPushButton(f"Open {pages[f['page']]}")
+                b.clicked.connect(lambda _=False, p=f["page"]: self.navigate.emit(p))
+                h.addWidget(b, 0, Qt.AlignTop)
+            self.setup_rows.addWidget(row)
+        self.setup_card.show()
 
     def _run_status(self, s, running: bool):
         """A banner explaining the last run when it didn't simply finish."""
@@ -227,9 +311,12 @@ class DashboardPage(QWidget):
         self.tiles["files"].set(compact(tot), human_size(s["bytes"]))
         self.tiles["probed"].set(f"{100 * s['probed'] / max(tot, 1):.0f}%", f"{s['probed']:,} files")
         self.tiles["deep"].set(f"{100 * s['deep'] / max(tot, 1):.0f}%", f"{s['deep']:,} files")
+        self._fill_speed(s)
+        self._fill_setup(s, ctx)
         self.tiles["hashed"].set(f"{100 * s['hashed'] / max(tot, 1):.0f}%",
                                  f"{s['hashed']:,} files" + (f", {s['bitrot']} changed" if s["bitrot"] else ""))
         nj = sum(s["junk"].values())
+        self.junk_btn.setVisible(bool(nj))
         self.tiles["junk"].set(f"{nj:,}", f"{s['junk'].get('dangerous', 0)} programs/shortcuts" if nj else "none found")
         self.tiles["corrupt"].set(f"{c['corrupt']:,}", "eligible for replacement")
         self.tiles["suspect"].set(f"{c['suspect']:,}", "reported only")

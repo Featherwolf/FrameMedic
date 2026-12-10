@@ -1,0 +1,156 @@
+"""Setup check: things that are wrong with the setup, or could be better, in plain words.
+
+Each finding is {"level": "problem" | "warning" | "tip", "text": ..., "page": <page to fix it> | None}.
+Everything here is local and quick (no network calls); the scheduled-task lookup is cached."""
+from __future__ import annotations
+
+import ctypes
+import datetime as dt
+import os
+import shutil
+import time
+
+from . import active_hours, credstore, scheduler
+
+_task_cache: dict = {"at": 0.0, "value": None}
+
+
+def _task_status() -> dict:
+    if time.time() - _task_cache["at"] > 120 or _task_cache["value"] is None:
+        try:
+            _task_cache["value"] = scheduler.status()
+        except Exception:
+            _task_cache["value"] = {"installed": False, "error": True}
+        _task_cache["at"] = time.time()
+    return _task_cache["value"]
+
+
+def task_cache_fresh() -> bool:
+    return _task_cache["value"] is not None and time.time() - _task_cache["at"] <= 120
+
+
+def refresh_task_status() -> None:
+    _task_cache["at"] = 0.0
+
+
+def is_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def estimate_nights(summary: dict, s: dict) -> float | None:
+    """How many active-hours windows the deep-check backlog still needs at the measured pace."""
+    avg = (summary.get("timing") or {}).get("deep")
+    left = (summary.get("backlog") or {}).get("deep_left", 0)
+    if not avg or not left:
+        return None
+    workers = max(1, int(s["schedule"].get("workers", 2)))
+    mins = active_hours.window_minutes(s["schedule"]["start_at"], s["schedule"].get("end_at")) or 24 * 60
+    per_window = workers * mins * 60 / avg
+    return left / per_window if per_window else None
+
+
+def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]:
+    out: list[dict] = []
+
+    def add(level, text, page=None):
+        out.append({"level": level, "text": text, "page": page})
+
+    conns = [c for c in s["connections"] if c.get("enabled", True)]
+    # demo data (tools/demo_data.py) uses invented folders and no keys: skip checks of this PC
+    demo = os.environ.get("FRAMEMEDIC_DEMO") == "1"
+    if demo:
+        check_task = False
+    # --- connections and libraries
+    if not conns:
+        add("problem", "No Sonarr or Radarr connection yet, so there's nothing to scan.", "connections")
+    for c in ([] if demo else conns):
+        if not credstore.connection_key(c["id"]):
+            add("problem", f"{c['name']} has no API key saved; FrameMedic can't match or replace its files.",
+                "connections")
+        libs = [lib for lib in c.get("libraries", []) if lib.get("enabled", True)]
+        if not libs:
+            add("warning", f"{c['name']} has no library folders selected for scanning.", "connections")
+        missing = [lib.get("local") or lib.get("path") for lib in libs
+                   if (lib.get("local") or lib.get("path")) and not os.path.isdir(lib.get("local") or lib.get("path"))]
+        if missing:
+            what = "folder isn't" if len(missing) == 1 else f"{len(missing)} library folders aren't"
+            add("problem", f"{c['name']}: library {what} reachable from this PC ({', '.join(missing)}). Is the "
+                           "drive offline, or does it need a 'same folder on this PC' path?", "connections")
+    # --- free space on library drives (replacement downloads need room)
+    seen = set()
+    for root in ctx.cfg["general"]["roots"]:
+        drive = os.path.splitdrive(root)[0] or root
+        if drive in seen or not os.path.isdir(root):
+            continue
+        seen.add(drive)
+        try:
+            du = shutil.disk_usage(root)
+        except OSError:
+            continue
+        if du.free < 50 * 1024 ** 3 or du.free / max(du.total, 1) < 0.03:
+            add("warning", f"{drive} has only {du.free / 1024 ** 3:.0f} GB free; replacement downloads may fail.",
+                None)
+    # --- schedule
+    sch = s["schedule"]
+    if not sch.get("enabled"):
+        add("tip", "Automatic runs are off. Turn on 'Run automatically every day' under FrameMedic active hours "
+                   "so checks keep going on their own.", "settings")
+    elif check_task:
+        st = _task_status()
+        if not st.get("installed") and not st.get("error"):
+            add("problem", "Automatic runs are on, but the Windows scheduled task is missing. Open Settings and "
+                           "press Save to create it again.", "settings")
+        elif st.get("installed"):
+            exe = (st.get("execute") or "").strip().strip('"')
+            mine, _args, _wd = scheduler.launch_command()
+            if exe and os.path.normcase(exe) != os.path.normcase(mine):
+                add("warning", "The scheduled task starts a different copy of FrameMedic (it may have been moved). "
+                               "Open Settings and press Save to point it at this one.", "settings")
+    mins = active_hours.window_minutes(sch["start_at"], sch.get("end_at"))
+    if mins is not None and mins < 60:
+        add("warning", f"FrameMedic active hours are only {mins} minutes a day; large libraries will take a very "
+                       "long time.", "settings")
+    runs = summary.get("runs") or []
+    if sch.get("enabled") and runs:
+        last = runs[-1]["started"] or 0
+        if time.time() - last > 2.5 * 86400:
+            add("warning", f"No run since {dt.datetime.fromtimestamp(last):%Y-%m-%d}. Is the PC switched off at the "
+                           "start time, or is the scheduled task failing? Check the Activity log.", "logs")
+    # --- pace
+    nights = estimate_nights(summary, s)
+    if nights and nights > 30:
+        unit = "nights" if mins else "days of continuous running"
+        add("tip", f"At the measured pace the deep checks still need about {nights:.0f} {unit}. To speed up: "
+                   "check more files at once (Performance), widen FrameMedic active hours, or make sure GPU "
+                   "decoding is on.", "settings")
+    if not s["checks"].get("hwaccel"):
+        add("tip", "GPU decoding is off. Turning it on makes HD/4K checks several times faster and leaves the "
+                   "CPU free for Plex.", "settings")
+    # --- replacement mode
+    corrupt = (summary.get("counts") or {}).get("corrupt", 0)
+    if s["mode"] != "replace" and corrupt and conns:
+        add("tip", f"{corrupt} corrupt file(s) are waiting. When you're happy with what FrameMedic flags, switch "
+                   "Settings > Mode to Auto-replace to have Sonarr/Radarr download new copies.", "settings")
+    # --- optional features
+    if not s["plex"].get("enabled"):
+        add("tip", "Connect Plex to check files Plex couldn't play first, and to pause while Plex is transcoding.",
+            "connections")
+    if not s["fingerprint"].get("enabled"):
+        add("tip", "Checksums are off, so silent corruption (bitrot) can't be detected.", "settings")
+    # --- drives
+    drives = summary.get("drives") or []
+    for d in drives:
+        if d["status"] == "failing":
+            add("problem", f"Drive {d['model'] or d['disk']} reports it's failing: {d['detail']}. Back up its "
+                           "contents; replacements are paused while it's failing.", "drives")
+        elif d["status"] == "warning":
+            add("warning", f"Drive {d['model'] or d['disk']}: {d['detail']}.", "drives")
+    if ctx.tools.get("smartctl") and not is_admin() and drives and any("Windows]" in (d["detail"] or "") for d in drives):
+        add("tip", "Some disks only have basic health data. Start FrameMedic as administrator once in a while "
+                   "for full SMART readings.", "drives")
+    order = {"problem": 0, "warning": 1, "tip": 2}
+    out.sort(key=lambda f: order[f["level"]])
+    return out

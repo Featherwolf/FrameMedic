@@ -381,7 +381,10 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
     c = cfg["checks"]
     stats = stats if stats is not None else {}
     stats.update({"probed": 0, "deep_checked": 0, "new_corrupt": [], "new_suspect": [], "stopped_early": False,
-                  "abandoned": 0, "fingerprinted": 0, "verified": 0, "bitrot": 0})
+                  "abandoned": 0, "fingerprinted": 0, "verified": 0, "bitrot": 0,
+                  # seconds spent per kind of check (one worker's time), for average scan time
+                  "time": {"probe": 0.0, "deep": 0.0, "hash": 0.0, "verify": 0.0},
+                  "bytes_hashed": 0})
     newcut = now() - 86400 * c["new_file_days"]
     agecut = now() - 60 * c["min_file_age_minutes"]
     recheck = _recheck_clause(cfg)
@@ -444,6 +447,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
             log.info("phase: %s %s files: %d", task, "new/flagged" if new_only else "backlog", len(keys))
             it = iter(keys)
             running: dict = {}
+            started_at: dict = {}
             done_count = 0
             exhausted = False
             stop_since = None
@@ -469,6 +473,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         fut = pool.submit(checks.deep_check, cfg, r["path"], r["duration"] or 0,
                                           json.loads(r["info"] or "{}"), (r["mtime"] or 0) >= newcut)
                     running[fut] = r
+                    started_at[fut] = time.monotonic()
                 if not running:
                     break
                 # also notice the deadline while every worker is busy (no free slot to try)
@@ -484,6 +489,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                 finished, _ = cf.wait(running, timeout=2, return_when=cf.FIRST_COMPLETED)
                 for fut in finished:
                     r = running.pop(fut)
+                    elapsed = time.monotonic() - started_at.pop(fut, time.monotonic())
                     k = r["pkey"]
                     try:
                         res = fut.result()
@@ -492,7 +498,9 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         continue
                     except Exception as e:
                         res = {"status": "error", "detail": f"check failed: {e}"}
+                    stats["time"][task] += elapsed
                     if task in ("hash", "verify") and "hash" in res:
+                        stats["bytes_hashed"] += res.get("size", 0)
                         res = _apply_fingerprint(con, r, res, fp)
                         stats["fingerprinted" if task == "hash" else "verified"] += 1
                         stats["bitrot"] += res.get("bitrot", 0)

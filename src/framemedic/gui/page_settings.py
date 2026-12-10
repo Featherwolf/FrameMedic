@@ -126,7 +126,8 @@ class SettingsPage(QWidget):
         self.grace.setRange(0, 60)
         self.grace.setMaximumWidth(140)
         form.addRow("Let checks in progress finish for (minutes)", self.grace)
-        self.logged_off = QCheckBox("Also run when nobody is logged in (needs the app started as administrator once)")
+        self.logged_off = QCheckBox("Also run when nobody is logged in")
+        self.logged_off.setToolTip("Needs the app to be started as administrator once, when you save.")
         form.addRow("", self.logged_off)
         self.task_status = QLabel("")
         self.task_status.setObjectName("muted")
@@ -159,8 +160,21 @@ class SettingsPage(QWidget):
                     bl.addWidget(h)
                     form.addRow(lbl, box)
                 elif kind == "bool":
-                    w.setText(label + (f"  ({help_})" if help_ else ""))
-                    form.addRow("", w)
+                    w.setText(label)
+                    if help_:
+                        box = QWidget()
+                        bl = QVBoxLayout(box)
+                        bl.setContentsMargins(0, 0, 0, 0)
+                        bl.setSpacing(1)
+                        bl.addWidget(w)
+                        h = QLabel(help_)
+                        h.setObjectName("muted")
+                        h.setWordWrap(True)
+                        h.setContentsMargins(22, 0, 0, 0)
+                        bl.addWidget(h)
+                        form.addRow("", box)
+                    else:
+                        form.addRow("", w)
                 else:
                     form.addRow(lbl, w)
             lay.addWidget(g)
@@ -372,6 +386,8 @@ class SettingsPage(QWidget):
                 st = scheduler.status()
                 if st.get("installed"):
                     scheduler.remove()
+        from .. import advisor
+        advisor.refresh_task_status()
         self.reload()
         self.changed.emit()
         info(self, "Settings", "Saved.")

@@ -1,9 +1,15 @@
-"""The app icon, drawn in code (no third-party artwork): a rounded tile with a heartbeat line
-over a film strip."""
+"""The FrameMedic icon: a flat teal tile with a white "FM" monogram.
+
+Drawn entirely from simple shapes (no font, no third-party artwork) so it stays crisp from 16 px
+up to 256 px and looks the same on every machine."""
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
+
+BRAND = "#0f766e"        # teal 700: the tile
+BRAND_LIGHT = "#14b8a6"  # teal 500: the accent bar under the letters
+INK = "#ffffff"
 
 
 def render(size: int = 256) -> QImage:
@@ -12,34 +18,45 @@ def render(size: int = 256) -> QImage:
     p = QPainter(img)
     p.setRenderHint(QPainter.Antialiasing)
     s = size / 256.0
-    g = QLinearGradient(0, 0, 0, size)
-    g.setColorAt(0, QColor("#2f8bf0"))
-    g.setColorAt(1, QColor("#1b5fb8"))
+    p.scale(s, s)
+    # tile
     p.setPen(Qt.NoPen)
-    p.setBrush(g)
-    p.drawRoundedRect(QRectF(8 * s, 8 * s, 240 * s, 240 * s), 52 * s, 52 * s)
-    # film-strip perforations
-    p.setBrush(QColor(255, 255, 255, 70))
-    for i in range(5):
-        x = (40 + i * 40) * s
-        p.drawRoundedRect(QRectF(x, 40 * s, 20 * s, 16 * s), 4 * s, 4 * s)
-        p.drawRoundedRect(QRectF(x, 200 * s, 20 * s, 16 * s), 4 * s, 4 * s)
-    # pulse line
-    path = QPainterPath(QPointF(36 * s, 132 * s))
-    for x, y in ((92, 132), (112, 92), (136, 172), (158, 112), (172, 132), (220, 132)):
-        path.lineTo(QPointF(x * s, y * s))
-    pen = QPen(QColor("#ffffff"), 16 * s)
+    p.setBrush(QColor(BRAND))
+    p.drawRoundedRect(QRectF(8, 8, 240, 240), 56, 56)
+    # letters (coordinates in a 256 x 256 grid); stroke weight 26
+    w = 26.0
+    top, h = 66.0, 108.0
+    p.setBrush(QColor(INK))
+    # F
+    p.drawRect(QRectF(38, top, w, h))                 # stem
+    p.drawRect(QRectF(38, top, 70, w))                # top bar
+    p.drawRect(QRectF(38, top + 44, 58, w - 2))       # middle bar
+    # M
+    mx, mw = 120.0, 100.0
+    p.drawRect(QRectF(mx, top, w, h))                 # left stem
+    p.drawRect(QRectF(mx + mw - w, top, w, h))        # right stem
+    v = QPainterPath(QPointF(mx, top))
+    v.lineTo(mx + w, top)
+    v.lineTo(mx + mw / 2, top + 62)
+    v.lineTo(mx + mw - w, top)
+    v.lineTo(mx + mw, top)
+    v.lineTo(mx + mw, top + 18)
+    v.lineTo(mx + mw / 2 + 9, top + 92)
+    v.lineTo(mx + mw / 2 - 9, top + 92)
+    v.lineTo(mx, top + 18)
+    v.closeSubpath()
+    p.drawPath(v)
+    # accent bar (a "pulse" baseline) under the monogram
+    pen = QPen(QColor(BRAND_LIGHT), 14)
     pen.setCapStyle(Qt.RoundCap)
-    pen.setJoinStyle(Qt.RoundJoin)
     p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
-    p.drawPath(path)
+    p.drawLine(QPointF(46, 204), QPointF(210, 204))
     p.end()
     return img
 
 
 def app_icon() -> QIcon:
     ic = QIcon()
-    for sz in (16, 24, 32, 48, 64, 128, 256):
+    for sz in (16, 20, 24, 32, 40, 48, 64, 128, 256):
         ic.addPixmap(QPixmap.fromImage(render(sz)))
     return ic

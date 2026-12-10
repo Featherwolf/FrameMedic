@@ -6,19 +6,20 @@ from PySide6.QtGui import QColor, QGuiApplication, QPalette
 
 from .. import reports
 
+# FrameMedic brand: teal. Light: white text on teal 700 (5.4:1). Dark: near-black text on teal 400.
 LIGHT = {
-    "page": "#f6f6f7", "surface": "#ffffff", "ink": "#191919", "ink2": "#666666", "grid": "#e7e7e7",
-    "axis": "#c2c2c2", "border": "#e3e3e5", "accent": "#257de0", "accent_ink": "#ffffff",
-    "nav": "#eeeff1", "nav_sel": "#dfe7f5", "hover": "#f0f2f5",
+    "page": "#f4f7f7", "surface": "#ffffff", "ink": "#172120", "ink2": "#5f6b6a", "grid": "#e5eaea",
+    "axis": "#c0c9c8", "border": "#dfe6e5", "accent": "#0f766e", "accent_ink": "#ffffff",
+    "nav": "#e9f0ef", "nav_sel": "#cdeae6", "hover": "#eef4f3", "brand": "#0f766e",
     "status": reports.STATUS, "series": reports.SERIES,
-    "banner_warn": "#fff4d6", "banner_err": "#fde3e3", "banner_info": "#e6f0fc",
+    "banner_warn": "#fff4d6", "banner_err": "#fde3e3", "banner_info": "#e3f3f1",
 }
 DARK = {
-    "page": "#0b0b0b", "surface": "#191919", "ink": "#efefef", "ink2": "#9c9c9c", "grid": "#303030",
-    "axis": "#474747", "border": "#2a2a2a", "accent": "#338ced", "accent_ink": "#ffffff",
-    "nav": "#121212", "nav_sel": "#1d2a3d", "hover": "#222222",
+    "page": "#0a0e0e", "surface": "#161c1c", "ink": "#e9efee", "ink2": "#95a3a1", "grid": "#2b3433",
+    "axis": "#45504f", "border": "#26302f", "accent": "#2bb3a3", "accent_ink": "#06201d",
+    "nav": "#0f1514", "nav_sel": "#123a36", "hover": "#1d2625", "brand": "#2bb3a3",
     "status": reports.STATUS_DARK, "series": reports.SERIES_DARK,
-    "banner_warn": "#3a2f10", "banner_err": "#3d1a1a", "banner_info": "#16253a",
+    "banner_warn": "#3a2f10", "banner_err": "#3d1a1a", "banner_info": "#11302c",
 }
 
 current = dict(LIGHT)
@@ -51,6 +52,24 @@ def _arrow_images(t: dict) -> dict:
         f = os.path.join(paths.tmp_dir(), f"arrow-{name}-{t['ink2'].lstrip('#')}.png")
         img.save(f)
         out[name] = f.replace("\\", "/")
+    # tick for checked checkboxes, in the accent's text colour
+    from PySide6.QtGui import QPen, QPainterPath
+    img = QImage(28, 28, QImage.Format_ARGB32)
+    img.fill(Qt.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(t["accent_ink"]), 3.6)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    path = QPainterPath(QPointF(6.5, 14.5))
+    path.lineTo(11.5, 19.5)
+    path.lineTo(21.5, 8.5)
+    p.drawPath(path)
+    p.end()
+    f = os.path.join(paths.tmp_dir(), f"check-{t['accent_ink'].lstrip('#')}.png")
+    img.save(f)
+    out["check"] = f.replace("\\", "/")
     return out
 
 
@@ -88,7 +107,8 @@ QMainWindow, QScrollArea, QScrollArea > QWidget > QWidget {{ background: {t['pag
 #nav::item {{ padding: 9px 14px; border-radius: 6px; margin: 1px 8px; color: {t['ink']}; }}
 #nav::item:selected {{ background: {t['nav_sel']}; color: {t['ink']}; font-weight: 600; }}
 #nav::item:hover:!selected {{ background: {t['hover']}; }}
-#brand {{ font-size: 12pt; font-weight: 700; padding: 14px 18px 4px 18px; background: {t['nav']}; }}
+#brand {{ font-size: 12pt; font-weight: 700; background: {t['nav']}; color: {t['ink']}; }}
+#brandBox {{ background: {t['nav']}; }}
 #card {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 10px; }}
 #cardTitle {{ font-size: 11pt; font-weight: 600; }}
 #muted {{ color: {t['ink2']}; }}
@@ -121,6 +141,11 @@ QHeaderView::section {{ background: {t['surface']}; color: {t['ink2']}; border: 
   padding: 6px 8px; font-weight: 600; }}
 QProgressBar {{ border: none; background: {t['grid']}; border-radius: 3px; height: 6px; text-align: center; }}
 QProgressBar::chunk {{ background: {t['accent']}; border-radius: 3px; }}
+QCheckBox::indicator:checked {{ background: {t['accent']}; border: 1px solid {t['accent']}; image: url({t['arrows']['check']}); }}
+QRadioButton::indicator:checked {{ background: {t['accent']}; border: 3px solid {t['surface']}; outline: 1px solid {t['accent']}; }}
+QCheckBox::indicator, QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {t['axis']}; background: {t['surface']}; }}
+QCheckBox::indicator {{ border-radius: 3px; }}
+QRadioButton::indicator {{ border-radius: 8px; }}
 QStatusBar {{ background: {t['surface']}; border-top: 1px solid {t['border']}; }}
 QToolTip {{ background: {t['surface']}; color: {t['ink']}; border: 1px solid {t['border']}; padding: 4px 6px; }}
 """

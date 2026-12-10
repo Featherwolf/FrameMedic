@@ -41,6 +41,7 @@ def summary(con, ctx=None) -> dict:
     libraries = [{"root": r, "service": names.get(os.path.normcase(r or ""), ""), "counts": c,
                   "total": sum(c.values())} for r, c in sorted(libs.items(), key=lambda x: x[0] or "")]
     runs = []
+    tsum = {"probe": [0.0, 0], "deep": [0.0, 0], "hash": [0.0, 0], "bytes": [0, 0.0]}
     for r in con.execute("SELECT * FROM runs WHERE COALESCE(status,'') != 'outside_hours' "
                          "ORDER BY id DESC LIMIT 60").fetchall()[::-1]:
         try:
@@ -48,6 +49,13 @@ def summary(con, ctx=None) -> dict:
         except json.JSONDecodeError:
             st = {}
         outs = st.get("outcomes") or []
+        tm = st.get("time") or {}
+        if tm:
+            tsum["probe"][0] += tm.get("probe", 0); tsum["probe"][1] += st.get("probed", 0)
+            tsum["deep"][0] += tm.get("deep", 0); tsum["deep"][1] += st.get("deep_checked", 0)
+            ht = tm.get("hash", 0) + tm.get("verify", 0)
+            tsum["hash"][0] += ht; tsum["hash"][1] += st.get("fingerprinted", 0) + st.get("verified", 0)
+            tsum["bytes"][0] += st.get("bytes_hashed", 0); tsum["bytes"][1] += ht
         runs.append({"id": r["id"], "started": r["started"], "ended": r["ended"], "mode": r["mode"],
                      "status": r["status"] or "completed", "reason": r["reason"] or "", "resume_at": r["resume_at"],
                      "updated": r["updated"], "unchecked": st.get("unchecked"), "deep_left": st.get("deep_left"),
@@ -56,6 +64,15 @@ def summary(con, ctx=None) -> dict:
                      "new_corrupt": len(st.get("new_corrupt") or []), "new_suspect": len(st.get("new_suspect") or []),
                      "replaced": sum(1 for o in outs if o.get("outcome") == "replaced"),
                      "minutes": st.get("minutes", 0), "cancelled": st.get("cancelled", False)})
+    timing = {k: (v[0] / v[1] if v[1] else None) for k, v in tsum.items() if k != "bytes"}
+    timing["hash_mb_s"] = (tsum["bytes"][0] / 1e6 / tsum["bytes"][1]) if tsum["bytes"][1] else None
+    backlog = {
+        "unchecked": con.execute("SELECT COUNT(*) FROM files WHERE probe_status IS NULL").fetchone()[0],
+        "deep_left": con.execute("SELECT COUNT(*) FROM files WHERE probe_status IN ('ok','suspect') "
+                                 "AND deep_status IS NULL").fetchone()[0],
+        "hash_left_bytes": con.execute("SELECT COALESCE(SUM(size),0) FROM files WHERE hash IS NULL "
+                                       "AND verdict IN ('ok','pending')").fetchone()[0],
+    }
     acts = {s: n for s, n in con.execute("SELECT status, COUNT(*) FROM actions GROUP BY 1")}
     attention = [dict(a) for a in con.execute(
         "SELECT * FROM actions WHERE status='needs_attention' OR (strike>=2 AND status IN ('pending','replaced')) "
@@ -76,6 +93,7 @@ def summary(con, ctx=None) -> dict:
                          "AND hash_status IN ('suspect','corrupt')").fetchone()[0]
     junk = {k: n for k, n in con.execute("SELECT kind, COUNT(*) FROM junk GROUP BY 1")}
     return {"generated": now(), "files": tot[0], "bytes": tot[1], "counts": counts, "probed": probed,
+            "timing": timing, "backlog": backlog,
             "hashed": hashed, "bitrot": bitrot, "junk": junk,
             "deep": deep, "libraries": libraries, "runs": runs, "actions": acts, "attention": attention,
             "in_progress": in_progress, "quarantine_count": qcount, "quarantine_bytes": qsize,
@@ -311,6 +329,7 @@ def build_html(con, ctx=None, title: str = "Library health report") -> str:
              ("Quick-checked", f"{100 * s['probed'] / max(tot, 1):.0f}%", f"{s['probed']:,} files"),
              ("Deep-checked", f"{100 * s['deep'] / max(tot, 1):.0f}%", f"{s['deep']:,} files"),
              ("Checksummed", f"{100 * s['hashed'] / max(tot, 1):.0f}%", f"{s['hashed']:,} files"),
+             ("Avg. deep check", f"{s['timing']['deep']:.1f} s" if s["timing"].get("deep") else "-", "per file"),
              ("Corrupt", f"{c['corrupt']:,}", "eligible for replacement"),
              ("Suspect", f"{c['suspect']:,}", "reported only"),
              ("Replacements in progress", f"{len(s['in_progress']):,}", ""),

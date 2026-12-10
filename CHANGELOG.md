@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.3
+
+- New app icon: a flat teal tile with a white "FM" monogram, drawn in code.
+- New teal colour theme, light and dark (status and chart colours unchanged).
+- The sidebar shows the icon. Checkbox and radio styling matches the theme.
+- Settings: long checkbox descriptions now wrap instead of widening the page.
+- **Average scan time.** Each check is timed. A dashboard tile shows the average per file (deep and
+  quick, plus checksum speed) and estimates how many nights the remaining deep checks need with the
+  current active hours and worker count.
+- **Setup check.** A dashboard card lists anything wrong or improvable, each with a button to the
+  page that fixes it:
+  - missing API keys and unreachable library folders
+  - automatic runs off, a missing or moved scheduled task, or no run for days
+  - very short active hours or a slow backlog
+  - GPU decoding off
+  - corrupt files waiting while in Report-only mode
+  - Plex or checksums off
+  - failing or warning drives, limited SMART data, and low free space
+
 ## 0.1.2
 
 - **Checksums against silent corruption (bitrot).**

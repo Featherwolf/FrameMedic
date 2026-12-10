@@ -79,6 +79,7 @@ def main():
         st = {"probed": 23300 if d == 0 else rnd.randint(20, 90), "deep_checked": rnd.randint(1800, 2600),
               "new_corrupt": ["x"] * found, "new_suspect": ["x"] * rnd.randint(0, 3),
               "outcomes": [{"outcome": "replaced"}] * rep, "minutes": 300}
+        st["time"] = {"probe": st["probed"] * 0.31, "deep": st["deep_checked"] * 14.6, "hash": 0.0, "verify": 0.0}
         last = d == 20
         if last:
             st.update(unchecked=0, deep_left=8818, abandoned=1)

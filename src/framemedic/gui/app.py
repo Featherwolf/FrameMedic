@@ -44,9 +44,18 @@ class MainWindow(QMainWindow):
         side.setFixedWidth(210)
         sl = QVBoxLayout(side)
         sl.setContentsMargins(0, 0, 0, 12)
+        bb = QWidget()
+        bb.setObjectName("brandBox")
+        bl = QHBoxLayout(bb)
+        bl.setContentsMargins(16, 14, 16, 6)
+        bl.setSpacing(10)
+        logo = QLabel()
+        logo.setPixmap(icon.app_icon().pixmap(28, 28))
         brand = QLabel(APP_NAME)
         brand.setObjectName("brand")
-        sl.addWidget(brand)
+        bl.addWidget(logo)
+        bl.addWidget(brand, 1)
+        sl.addWidget(bb)
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
         for _, label in PAGES:
@@ -104,6 +113,7 @@ class MainWindow(QMainWindow):
         d.navigate.connect(lambda k: self.nav.setCurrentRow([p[0] for p in PAGES].index(k)))
         d.on_release_brake = self.release_brake
         d.review_junk = self.review_junk
+        d.on_refresh_request = lambda: self.stack.currentIndex() == 0 and self.refresh_current()
         for k in ("files", "replacements", "connections", "settings"):
             self.pages[k].changed.connect(self.settings_changed)
 

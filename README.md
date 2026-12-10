@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/icon.png" width="96" alt="FrameMedic icon"></p>
+
 # FrameMedic
 
 Finds video files in your media library that are corrupt, truncated or won't decode, and (if you
@@ -40,7 +42,15 @@ gently, and works through even very large libraries a little at a time.
   5. A safety brake stops everything if a run suddenly finds many new problems (usually a drive
      issue), and so does a failing disk.
 - **Dashboard and reports.** Health overview, per-library breakdown, problems per night,
-  coverage over time. Export to HTML, PDF or CSV.
+  coverage over time. Also the average time to scan a file, with an estimate of how many nights
+  the remaining checks need. Export to HTML, PDF or CSV.
+- **Setup check.** The dashboard lists anything wrong or improvable in the setup, each with a
+  button to the page that fixes it. For example:
+  - a missing API key or an unreachable library folder
+  - automatic runs switched off, or a missing scheduled task
+  - a drive reporting problems, or low free space
+  - a backlog that will take months at the current pace
+  - corrupt files waiting while replacement is off
 - **Connections.**
   - Any number of Sonarr and Radarr instances, with remote-to-local path mapping for Docker or
     another machine.
@@ -87,6 +97,9 @@ gently, and works through even very large libraries a little at a time.
 ## Getting started
 
 1. Download `FrameMedic.exe` from Releases (or build it, below) and run it. No installer is needed.
+   The exe isn't code-signed, so Windows SmartScreen may warn the first time. Choose *More info >
+   Run anyway*, check the download against the `.sha256` file published with it, or build from
+   source.
 2. **Connections**: add Sonarr and/or Radarr (URL + API key from *Settings > General*). Press
    **Test and fetch library folders** and tick the folders to scan. If Sonarr/Radarr see the
    folders under a different path than this PC (Docker, another machine), fill in the "Same

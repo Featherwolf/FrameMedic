@@ -17,6 +17,7 @@ def main():
     out = sys.argv[1] if len(sys.argv) > 1 else "screenshots"
     os.makedirs(out, exist_ok=True)
     dark = "--dark" in sys.argv
+    os.environ["FRAMEMEDIC_DEMO"] = "1"     # demo folders don't exist on this PC: skip those setup checks
     app = QApplication(sys.argv[:1])
     if dark:
         app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
