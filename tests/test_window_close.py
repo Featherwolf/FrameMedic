@@ -13,6 +13,9 @@ except ImportError:
     QApplication = None
 
 
+_KEEP = []
+
+
 @unittest.skipIf(QApplication is None, "PySide6 not installed")
 class TestWindowClose(unittest.TestCase):
     @classmethod
@@ -34,6 +37,11 @@ class TestWindowClose(unittest.TestCase):
         self.quits = []
         self._quit = QApplication.quit
         QApplication.quit = staticmethod(lambda: self.quits.append(1))
+
+    def _done(self, w):
+        """Wait for the window's background helpers and delete it now, while the application exists."""
+        self.gapp.shutdown_window(w)
+        _KEEP.append(w)            # deleted with the application at exit, not by Python's garbage collector
 
     def tearDown(self):
         QApplication.quit = self._quit
@@ -59,6 +67,7 @@ class TestWindowClose(unittest.TestCase):
         self.assertTrue(w.isVisible())
         w.quit_app()
         self.assertEqual(self.quits, [1])
+        self._done(w)
 
     def test_close_quits_when_tray_is_switched_off(self):
         from framemedic import settings
@@ -69,6 +78,7 @@ class TestWindowClose(unittest.TestCase):
         w.show()
         w.close()
         self.assertEqual(self.quits, [1])
+        self._done(w)
 
     def test_dismissed_tip_is_saved(self):
         from framemedic import settings
@@ -76,6 +86,7 @@ class TestWindowClose(unittest.TestCase):
         w.pages["dashboard"]._dismiss_tip("plex_off")
         self.assertIn("plex_off", settings.load()["ui"]["dismissed_tips"])
         w.quit_app(force=True)
+        self._done(w)
 
 
 if __name__ == "__main__":

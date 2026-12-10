@@ -724,7 +724,7 @@ def _notices() -> str:
     return "Third-party notices: see THIRD_PARTY_NOTICES.md in the source repository."
 
 
-def QSystemTrayIcon_Information():
+def QSystemTrayIcon_Information():  # noqa: N802 (Qt naming)
     from PySide6.QtWidgets import QSystemTrayIcon
     return QSystemTrayIcon.Information
 
@@ -760,4 +760,17 @@ def main() -> int:
     w._show_watch = QTimer(w, interval=400, timeout=lambda: instance.show_requested() and w.show_window())
     w._show_watch.start()
     w.show()
-    return app.exec()
+    rc = app.exec()
+    shutdown_window(w)
+    return rc
+
+
+def shutdown_window(w) -> None:
+    """Let background helpers (tool and connection checks) finish before Qt goes away; a thread still
+    running at exit makes Qt abort, which Windows reports as a crash."""
+    from PySide6.QtCore import QThread
+    for t in w.findChildren(QThread):
+        if t.isRunning():
+            t.wait(15000)
+    if getattr(w, "tray", None):
+        w.tray.hide()

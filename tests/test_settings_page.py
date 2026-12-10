@@ -45,12 +45,22 @@ class TestSettingsPage(unittest.TestCase):
             self.assertEqual(after[sec][key], before[sec][key], f"{sec}.{key}")
         self.assertEqual(after["schedule"], before["schedule"])
         self.assertEqual(after["mode"], before["mode"])
+        self._done(page)
 
     def test_tools_link_opens_tools_tab(self):
         from framemedic.gui import page_settings
         page = page_settings.SettingsPage()
         page.focus_tools()
         self.assertEqual(page.tabs.tabText(page.tabs.currentIndex()), "Tools")
+        self._done(page)
+
+    @staticmethod
+    def _done(page):
+        import shiboken6
+        from PySide6.QtCore import QThread
+        for t in page.findChildren(QThread):
+            t.wait(15000)
+        shiboken6.delete(page)
 
 
 if __name__ == "__main__":
