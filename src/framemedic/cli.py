@@ -176,10 +176,39 @@ def cmd_tools(a):
             print(f"{'':30s}problem: {r['custom_problem']}")
 
 
+def cmd_uninstall_cleanup(a):
+    """Called by the uninstaller: remove the scheduled task; with --all also the saved keys and data."""
+    import logging
+    import shutil
+    for h in list(engine.log.handlers):          # release the log file before deleting the data folder
+        engine.log.removeHandler(h)
+        try:
+            h.close()
+        except Exception:
+            pass
+    logging.shutdown()
+    st = scheduler.status()
+    if st.get("installed"):
+        scheduler.remove()
+        print("removed the scheduled task")
+    if not a.all:
+        return
+    try:
+        s = settings_mod.load()
+        for c in s.get("connections", []):
+            credstore.delete_secret(f"conn:{c['id']}")
+    except Exception:
+        pass
+    credstore.delete_secret("plex")
+    home = paths.home()
+    shutil.rmtree(home, ignore_errors=True)
+    print(f"removed saved keys and {home}")
+
+
 def cmd_update(a):
     from . import updater
     info = updater.latest()
-    if not updater.is_newer(info["version"]):
+    if not updater.is_newer(info["version"]) and not a.force:
         print(f"up to date ({__version__})")
         return
     print(f"FrameMedic {info['version']} is available (you have {__version__}): {info['page']}")
@@ -188,6 +217,11 @@ def cmd_update(a):
     exe = updater.current_exe()
     if not exe:
         sys.exit("running from source: update with git pull")
+    if updater.install_dir() and info.get("setup_url"):
+        path = updater.download(info, lambda d, t: None, kind="setup")
+        updater.run_setup(path, silent=True, restart_app=False)
+        print(f"started the {info['version']} installer (it closes FrameMedic, updates it and finishes on its own)")
+        return
     path = updater.download(info, lambda d, t: None)
     updater.apply(path, exe)
     print(f"installed {info['version']}; it starts with the next run")
@@ -229,6 +263,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="go back to finding it automatically")
     p = sub.add_parser("update", help="check for (and optionally install) a new version")
     p.add_argument("--install", action="store_true")
+    p.add_argument("--force", action="store_true", help="reinstall the latest version even if it's not newer")
+    p = sub.add_parser("uninstall-cleanup", help=argparse.SUPPRESS)
+    p.add_argument("--all", action="store_true")
     p = sub.add_parser("set-key", help="store an API key / token in Windows Credential Manager")
     p.add_argument("target", help="connection name or id, or 'plex'")
     return ap
@@ -248,6 +285,7 @@ def main(argv: list[str]) -> int:
                 "quarantine": cmd_quarantine, "restore": cmd_restore, "recheck": cmd_recheck,
                 "unbrake": cmd_unbrake, "import-db": cmd_import_db, "schedule": cmd_schedule,
                 "set-key": cmd_set_key, "update": cmd_update, "tools": cmd_tools,
+                "uninstall-cleanup": cmd_uninstall_cleanup,
                 "ignore": lambda x: cmd_mark(x, "ignore"), "replace": lambda x: cmd_mark(x, "replace"),
                 "unmark": lambda x: cmd_mark(x, None)}
     try:

@@ -16,6 +16,7 @@ from .worker import run_job
 
 class UpdateDialog(QDialog):
     restart_requested = Signal(str)        # path of the exe to start after quitting
+    quit_requested = Signal()              # the installer takes over: just close the app
     _progress = Signal(int, int)
 
     def __init__(self, parent=None, info: dict | None = None, scan_running=lambda: False):
@@ -26,6 +27,7 @@ class UpdateDialog(QDialog):
         self.scan_running = scan_running
         self.cancel = threading.Event()
         self.new_exe = None
+        self.kind = "exe"
         lay = QVBoxLayout(self)
         self.title = QLabel("")
         self.title.setObjectName("pageTitle")
@@ -95,7 +97,9 @@ class UpdateDialog(QDialog):
             self._set_buttons(("Close", self.accept, True))
             return
         self.title.setText(f"FrameMedic {info['version']} is available")
-        size = f"{info['size'] / 1024 ** 2:.0f} MB" if info.get("size") else ""
+        self.kind = "setup" if (updater.install_dir() and info.get("setup_url")) else "exe"
+        sz = info.get("setup_size") if self.kind == "setup" else info.get("size")
+        size = f"{sz / 1024 ** 2:.0f} MB" if sz else ""
         self.text.setText(f"You have {__version__}. What's new ({size} download, "
                           f"<a href='{info['page']}'>release page</a>):")
         self.notes.setPlainText(info["notes"].strip() or "No release notes.")
@@ -122,7 +126,8 @@ class UpdateDialog(QDialog):
         self.bar.setRange(0, 0)
         self.cancel.clear()
         self._set_buttons(("Cancel", self.cancel.set, False))
-        run_job(self, lambda: updater.download(self.info, lambda d, t: self._progress.emit(d, t), self.cancel),
+        run_job(self, lambda: updater.download(self.info, lambda d, t: self._progress.emit(d, t), self.cancel,
+                                               kind=self.kind),
                 on_done=self.downloaded, on_fail=self._error)
 
     def _on_progress(self, done, total):
@@ -136,6 +141,13 @@ class UpdateDialog(QDialog):
         exe = updater.current_exe()
         folder = os.path.dirname(exe)
         self.stack.setCurrentIndex(0)
+        if self.kind == "setup":
+            self.title.setText("Ready to install")
+            self.text.setText(f"FrameMedic {self.info['version']} has been downloaded and verified. The installer "
+                              "closes FrameMedic, updates it in place and starts it again. Your settings, results "
+                              "and the scheduled task are kept.")
+            self._set_buttons(("Later", self.reject, False), ("Install and restart", self.install, True))
+            return
         if not updater.folder_writable(folder):
             self.title.setText("Downloaded and verified")
             self.text.setText(f"FrameMedic can't replace itself in {folder} (no permission to write there). "
@@ -158,6 +170,15 @@ class UpdateDialog(QDialog):
     def install(self):
         if self.scan_running():
             self.text.setText("A scan is running. Stop it first (its progress is saved), then install.")
+            return
+        if self.kind == "setup":
+            try:
+                updater.run_setup(self.new_exe, silent=True, restart_app=True)
+            except OSError as e:
+                self._error(f"Couldn't start the installer: {e}")
+                return
+            self.quit_requested.emit()
+            self.accept()
             return
         try:
             updater.apply(self.new_exe, updater.current_exe())

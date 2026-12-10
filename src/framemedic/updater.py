@@ -24,6 +24,8 @@ API = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
 PAGE = f"https://github.com/{UPDATE_REPO}/releases/latest"
 DOWNLOAD_PREFIX = f"https://github.com/{UPDATE_REPO}/releases/download/"
 EXE_NAME = "FrameMedic.exe"
+SETUP_NAME = "FrameMedic-Setup.exe"
+APP_ID = "{93E3F1F9-9958-4B6F-86F2-12217A6C82A2}"     # the installer's AppId
 
 
 class UpdateError(RuntimeError):
@@ -53,15 +55,21 @@ def _get(url: str, timeout: float = 20):
 def parse_release(data: dict) -> dict:
     assets = {a.get("name"): a for a in data.get("assets", [])}
     exe, sha = assets.get(EXE_NAME), assets.get(EXE_NAME + ".sha256")
+    setup, setup_sha = assets.get(SETUP_NAME), assets.get(SETUP_NAME + ".sha256")
     if not exe or not sha:
         raise UpdateError("the latest release doesn't include FrameMedic.exe and its checksum")
-    for a in (exe, sha):
-        if not str(a.get("browser_download_url", "")).startswith(DOWNLOAD_PREFIX):
+    for a in (exe, sha, setup, setup_sha):
+        if a and not str(a.get("browser_download_url", "")).startswith(DOWNLOAD_PREFIX):
             raise UpdateError("unexpected download address in the release")
-    return {"version": data.get("tag_name", "").lstrip("vV"), "tag": data.get("tag_name", ""),
+    info = {"version": data.get("tag_name", "").lstrip("vV"), "tag": data.get("tag_name", ""),
             "notes": data.get("body") or "", "published": data.get("published_at", ""),
             "exe_url": exe["browser_download_url"], "sha_url": sha["browser_download_url"],
-            "size": exe.get("size") or 0, "page": data.get("html_url") or PAGE}
+            "size": exe.get("size") or 0, "page": data.get("html_url") or PAGE,
+            "setup_url": "", "setup_sha_url": "", "setup_size": 0}
+    if setup and setup_sha:
+        info.update(setup_url=setup["browser_download_url"], setup_sha_url=setup_sha["browser_download_url"],
+                    setup_size=setup.get("size") or 0)
+    return info
 
 
 def latest(fetch=None) -> dict:
@@ -91,16 +99,24 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def download(info: dict, progress=None, cancel: threading.Event | None = None, opener=None) -> str:
-    """Download and verify the new exe. Returns its path in the updates folder."""
+def download(info: dict, progress=None, cancel: threading.Event | None = None, opener=None,
+             kind: str = "exe") -> str:
+    """Download and verify the new exe (kind="exe") or installer (kind="setup")."""
     opener = opener or _get
     d = paths.sub("updates")
-    dest = os.path.join(d, f"FrameMedic-{info['version']}.exe")
-    with opener(info["sha_url"]) as r:
+    if kind == "setup":
+        url, sha_url, size = info["setup_url"], info["setup_sha_url"], info.get("setup_size")
+        dest = os.path.join(d, f"FrameMedic-Setup-{info['version']}.exe")
+    else:
+        url, sha_url, size = info["exe_url"], info["sha_url"], info.get("size")
+        dest = os.path.join(d, f"FrameMedic-{info['version']}.exe")
+    if not url:
+        raise UpdateError("this release has no installer")
+    with opener(sha_url) as r:
         want = expected_sha256(r.read().decode("utf-8", "replace"))
     part = dest + ".part"
-    with opener(info["exe_url"]) as r, open(part, "wb") as f:
-        total = int(r.headers.get("Content-Length") or info.get("size") or 0)
+    with opener(url) as r, open(part, "wb") as f:
+        total = int(r.headers.get("Content-Length") or size or 0)
         done = 0
         while True:
             if cancel is not None and cancel.is_set():
@@ -120,6 +136,40 @@ def download(info: dict, progress=None, cancel: threading.Event | None = None, o
         raise UpdateError("the download doesn't match its published checksum; nothing was changed")
     os.replace(part, dest)
     return dest
+
+
+def install_dir() -> str | None:
+    """The folder FrameMedic was installed to by its installer, if this copy is that installation."""
+    exe = current_exe()
+    if not exe or os.name != "nt":
+        return None
+    import winreg
+    key = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_ID}_is1"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (0, winreg.KEY_WOW64_64KEY):
+            try:
+                with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | view) as k:
+                    loc, _ = winreg.QueryValueEx(k, "InstallLocation")
+            except OSError:
+                continue
+            if loc and os.path.normcase(os.path.normpath(loc)) == os.path.normcase(os.path.dirname(exe)):
+                return loc
+    return None
+
+
+def run_setup(setup_path: str, silent: bool = True, restart_app: bool = True) -> None:
+    """Start the installer as its own process. Silent mode shows only a progress window; it closes the
+    running FrameMedic, upgrades it in place (keeping settings and the scheduled task) and, with
+    restart_app, starts the new version."""
+    args = [setup_path]
+    if silent:
+        args += ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"]
+        if restart_app:
+            args.append("/RESTARTAPP=1")
+    flags = 0x00000008 | 0x00000200               # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    env = dict(os.environ)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    subprocess.Popen(args, env=env, creationflags=flags, close_fds=True, cwd=os.path.dirname(setup_path))
 
 
 def current_exe() -> str | None:

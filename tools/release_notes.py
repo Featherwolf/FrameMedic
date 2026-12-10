@@ -15,9 +15,10 @@ def section(version: str) -> str:
         text = f.read()
     m = re.search(rf"^## {re.escape(version)}\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
     body = m.group(1).strip() if m else "See CHANGELOG.md."
-    return (f"{body}\n\nDownload `FrameMedic.exe` below and run it (no installer). FrameMedic also updates "
-            "itself from About > Check for updates. Requires FFmpeg and smartmontools; see the README. "
-            "Verify the download with `FrameMedic.exe.sha256`.\n")
+    return (f"{body}\n\n**Install:** download `FrameMedic-Setup.exe` below (per-user install, no admin needed). "
+            "Prefer a portable app? Download `FrameMedic.exe` instead. FrameMedic updates itself from About > "
+            "Check for updates. Requires FFmpeg and smartmontools; see the README. Verify downloads with the "
+            "`.sha256` files.\n")
 
 
 if __name__ == "__main__":

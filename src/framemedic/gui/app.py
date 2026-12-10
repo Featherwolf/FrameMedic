@@ -359,6 +359,18 @@ class MainWindow(QMainWindow):
         row.addWidget(k)
         row.addStretch(1)
         lay.addLayout(row)
+        self.install_state = QLabel("")
+        self.install_state.setObjectName("muted")
+        self.install_state.setWordWrap(True)
+        lay.addWidget(self.install_state)
+        self.install_btn = QPushButton("Install FrameMedic")
+        self.install_btn.setToolTip("Download the installer: Start menu shortcut, uninstall entry, updates in place")
+        self.install_btn.clicked.connect(self.install_from_portable)
+        irow = QHBoxLayout()
+        irow.addWidget(self.install_btn)
+        irow.addStretch(1)
+        lay.addLayout(irow)
+        self._show_install_state()
         thanks = QLabel("FrameMedic is free and open source. If it saves you from broken files, please consider "
                         f"<a href='{SUPPORT_URL}'>buying me a coffee on Ko-fi</a>. It keeps the project going.")
         thanks.setObjectName("muted")
@@ -371,6 +383,49 @@ class MainWindow(QMainWindow):
         t.setPlainText(_notices())
         lay.addWidget(t, 1)
         return w
+
+    def _show_install_state(self):
+        from .. import updater
+        exe = updater.current_exe()
+        inst = updater.install_dir()
+        if not exe:
+            self.install_state.setText("Running from source.")
+            self.install_btn.hide()
+        elif inst:
+            self.install_state.setText(f"Installed in {inst}. Uninstall it from Windows Settings > Apps.")
+            self.install_btn.hide()
+        else:
+            self.install_state.setText(f"Portable copy, running from {os.path.dirname(exe)}. Installing adds a Start "
+                                       "menu shortcut and an uninstall entry; your settings and results are kept.")
+            self.install_btn.show()
+
+    def install_from_portable(self):
+        """Download the latest installer (checksum-verified) and start it normally."""
+        from .. import updater
+        from .worker import run_job
+        self.install_btn.setEnabled(False)
+        self.install_btn.setText("Downloading the installer...")
+
+        def work():
+            info = updater.latest()
+            if not info.get("setup_url"):
+                raise updater.UpdateError("the latest release has no installer yet")
+            path = updater.download(info, kind="setup")
+            updater.run_setup(path, silent=False)
+            return info["version"]
+
+        def done(v):
+            self.install_btn.setText("Install FrameMedic")
+            self.install_btn.setEnabled(True)
+            info(self, "Install FrameMedic", f"The FrameMedic {v} installer has started. When it's finished, start "
+                                             "FrameMedic from the Start menu; you can delete this portable copy.")
+
+        def fail(e):
+            self.install_btn.setText("Install FrameMedic")
+            self.install_btn.setEnabled(True)
+            error(self, "Install FrameMedic", f"Couldn't get the installer: {e}")
+
+        run_job(self, work, on_done=done, on_fail=fail)
 
     # ---- updates
     def background_update_check(self):
@@ -390,6 +445,7 @@ class MainWindow(QMainWindow):
         from .dialog_update import UpdateDialog
         d = UpdateDialog(self, info, scan_running=lambda: bool(self.worker and self.worker.isRunning()))
         d.restart_requested.connect(self.restart_into)
+        d.quit_requested.connect(lambda: QApplication.instance().quit())
         d.exec()
 
     def restart_into(self, exe):

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.6
+
+- **Installer.** `FrameMedic-Setup.exe` installs FrameMedic properly:
+  - per user by default (`%LOCALAPPDATA%\Programs\FrameMedic`, no admin), or for all users in
+    Program Files
+  - a Start menu shortcut, an optional desktop shortcut, and an uninstall entry in Windows Settings
+    > Apps
+  - upgrades in place, keeping settings, results and the scheduled task
+  - the uninstaller removes the nightly task and asks whether to also delete settings, results and
+    saved API keys; media files are never touched
+- The portable `FrameMedic.exe` is still published for those who prefer it. About shows whether a
+  copy is installed or portable, and a portable copy can be installed from there.
+- Installed copies update through the new installer (quietly, then restart); portable copies keep
+  swapping the exe in place. `FrameMedic.exe update --install --force` reinstalls the latest version.
+- Release builds now include the installer, ready to be signed together with the app.
+
 ## 0.1.5
 
 - **Custom tool locations.** If ffmpeg, ffprobe or smartctl isn't found automatically, set where it

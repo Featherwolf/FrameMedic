@@ -118,9 +118,14 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
 
 ## Getting started
 
-1. Download **`FrameMedic.exe`** from the [latest release](https://github.com/Featherwolf/FrameMedic/releases/latest)
-   and run it. No installer is needed. Windows SmartScreen may warn the first time while the exe is
-   unsigned: choose *More info > Run anyway*, or compare the download with the published `.sha256`.
+1. Download **`FrameMedic-Setup.exe`** from the [latest release](https://github.com/Featherwolf/FrameMedic/releases/latest)
+   and run it. It installs for your user account, with no admin prompt, into
+   `%LOCALAPPDATA%\Programs\FrameMedic`, and adds a Start menu shortcut and an uninstall entry. Choose
+   *Install for all users* in the first dialog if you prefer Program Files.
+   - **Prefer a portable app?** Download **`FrameMedic.exe`** instead and run it from anywhere. It
+     can be installed properly later from About.
+   - Windows SmartScreen may warn the first time while releases are unsigned: choose *More info >
+     Run anyway*, or compare the download with its published `.sha256`.
 2. **Connections:** add Sonarr and/or Radarr (URL + API key from *Settings > General* in each), press
    **Test and fetch library folders**, and tick the folders to scan. If Sonarr/Radarr see a folder
    under a different path than this PC (Docker, another machine), fill in *Same folder on this PC*.
@@ -142,6 +147,16 @@ Every threshold can be changed in Settings. The deep check samples about a minut
 the checksums cover the whole file, so once a file's checksum is taken, any later change is caught.
 Not detected: audio slightly out of sync, poor-quality or fake (upscaled) releases, and wrong
 language tracks.
+
+## Uninstalling
+
+Use **Windows Settings > Apps > FrameMedic > Uninstall**. The uninstaller:
+- removes the program and its nightly scheduled task
+- asks whether to also delete your settings, results and saved API keys
+
+Media files on your library drives, including the quarantine folders, are never touched. A
+portable copy is just one file: delete it, and use `FrameMedic.exe schedule remove` first if you
+turned on automatic runs.
 
 ## Where things are kept
 
@@ -169,7 +184,8 @@ FrameMedic.exe update [--install]
 
 ## Updates
 
-When a new version is out, an **Update to x.y** button appears in the status bar. FrameMedic checks
+When a new version is out, an **Update to x.y** button appears in the status bar. Installed copies
+update by running the new installer quietly; portable copies swap the exe in place. FrameMedic checks
 at most once a day; you can turn that off in Settings > Updates. You can also use **About > Check
 for updates**. The wizard:
 

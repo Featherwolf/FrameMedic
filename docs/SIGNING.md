@@ -26,8 +26,12 @@ SignPath reviews the project. That can take a while.
 - Check the project slug (the workflow assumes `FrameMedic`) and the signing policy slug (the
   workflow assumes `release-signing`).
 - Connect GitHub as the *trusted build system* for the project.
-- Make sure the artifact configuration signs the Windows executable inside the uploaded artifact
-  (GitHub artifacts arrive as a zip containing `FrameMedic.exe`).
+- Make sure the artifact configuration signs the Windows executable inside the uploaded artifact.
+  GitHub artifacts arrive as a zip. The workflow sends two signing requests per release:
+  1. one containing `FrameMedic.exe`
+  2. one containing `FrameMedic-Setup.exe` (the installer, which bundles the already-signed app)
+
+  An artifact configuration that signs any `.exe` in the zip covers both.
 - Create an **API token** for a CI user that may submit signing requests.
 
 ## 4. In the GitHub repository

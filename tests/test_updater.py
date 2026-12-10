@@ -48,6 +48,20 @@ class TestRelease(unittest.TestCase):
         with self.assertRaises(updater.UpdateError):
             updater.parse_release(release(with_sha=False))
 
+    def test_installer_assets_are_optional(self):
+        self.assertEqual(updater.parse_release(release())["setup_url"], "")
+        data = release()
+        data["assets"] += [{"name": "FrameMedic-Setup.exe", "size": 9, "browser_download_url": PREFIX + "v9.9.9/FrameMedic-Setup.exe"},
+                           {"name": "FrameMedic-Setup.exe.sha256", "browser_download_url": PREFIX + "v9.9.9/FrameMedic-Setup.exe.sha256"}]
+        info = updater.parse_release(data)
+        self.assertTrue(info["setup_url"].endswith("FrameMedic-Setup.exe"))
+        data["assets"][2]["browser_download_url"] = "https://evil.example/FrameMedic-Setup.exe"
+        with self.assertRaises(updater.UpdateError):
+            updater.parse_release(data)
+
+    def test_not_installed_when_running_from_source(self):
+        self.assertIsNone(updater.install_dir())
+
     def test_sha_file(self):
         h = "a" * 64
         self.assertEqual(updater.expected_sha256(f"{h.upper()}  FrameMedic.exe\n"), h)
@@ -75,6 +89,17 @@ class TestDownload(unittest.TestCase):
         with self.assertRaises(updater.UpdateError):
             updater.download(info, opener=self._opener(b"tampered", "0" * 64))
         self.assertFalse(any(n.endswith(".exe") for n in os.listdir(os.path.dirname(updater.paths.sub("updates")) + "/updates")))
+
+    def test_setup_download(self):
+        data = release()
+        data["assets"] += [{"name": "FrameMedic-Setup.exe", "size": 9, "browser_download_url": PREFIX + "v9.9.9/FrameMedic-Setup.exe"},
+                           {"name": "FrameMedic-Setup.exe.sha256", "browser_download_url": PREFIX + "v9.9.9/FrameMedic-Setup.exe.sha256"}]
+        info = updater.parse_release(data)
+        payload = b"setup bytes"
+        p = updater.download(info, opener=self._opener(payload, hashlib.sha256(payload).hexdigest()), kind="setup")
+        self.assertTrue(os.path.basename(p).startswith("FrameMedic-Setup-"))
+        with self.assertRaises(updater.UpdateError):
+            updater.download(updater.parse_release(release()), kind="setup")      # no installer in release
 
     def test_cancel(self):
         info = updater.parse_release(release())

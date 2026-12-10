@@ -2,12 +2,39 @@
 #
 #   powershell -ExecutionPolicy Bypass -File build.ps1           # single exe -> dist\FrameMedic.exe
 #   powershell -ExecutionPolicy Bypass -File build.ps1 -OneDir   # folder build -> dist\FrameMedic\
+#   powershell -ExecutionPolicy Bypass -File build.ps1 -Installer      # exe + dist\FrameMedic-Setup.exe (needs Inno Setup 6)
+#   powershell -ExecutionPolicy Bypass -File build.ps1 -InstallerOnly  # installer from the existing dist\FrameMedic.exe
 #
 # Needs Python 3.11+ on PATH. Creates .venv, installs the pinned build requirements, runs the tests,
 # draws the icon and runs PyInstaller with framemedic.spec.
-param([switch]$OneDir, [switch]$SkipTests)
+param([switch]$OneDir, [switch]$SkipTests, [switch]$Installer, [switch]$InstallerOnly)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
+
+function Write-Checksum($file) {
+    $hash = (Get-FileHash $file -Algorithm SHA256).Hash
+    "$hash  $(Split-Path $file -Leaf)" | Set-Content -Encoding ASCII "$file.sha256"
+    return $hash
+}
+
+function Build-Installer {
+    $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+              "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $iscc) { throw "Inno Setup 6 (ISCC.exe) not found: install it from jrsoftware.org to build the installer" }
+    if (-not (Test-Path dist\FrameMedic.exe)) { throw "dist\FrameMedic.exe is missing: build the exe first" }
+    if (-not (Test-Path assets\app.ico)) { & .venv\Scripts\python.exe tools\make_icon.py }
+    $v = (& .venv\Scripts\python.exe -c "import sys; sys.path.insert(0,'src'); import framemedic; print(framemedic.__version__)").Trim()
+    & $iscc /Q "/DAppVersion=$v" installer\FrameMedic.iss
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+    $h = Write-Checksum "dist\FrameMedic-Setup.exe"
+    Write-Host "Built dist\FrameMedic-Setup.exe ($([math]::Round((Get-Item dist\FrameMedic-Setup.exe).Length / 1MB, 1)) MB)  SHA256 $h"
+}
+
+if ($InstallerOnly) {
+    if (-not (Test-Path .venv\Scripts\python.exe)) { python -m venv .venv }
+    Build-Installer
+    return
+}
 
 if (-not (Test-Path .venv\Scripts\python.exe)) { python -m venv .venv }
 $py = Resolve-Path .venv\Scripts\python.exe
@@ -41,6 +68,6 @@ $env:ONEDIR = if ($OneDir) { "1" } else { "0" }
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 
 $out = if ($OneDir) { "dist\FrameMedic\FrameMedic.exe" } else { "dist\FrameMedic.exe" }
-$hash = (Get-FileHash $out -Algorithm SHA256).Hash
-"$hash  $(Split-Path $out -Leaf)" | Set-Content -Encoding ASCII "$out.sha256"
+$hash = Write-Checksum $out
 Write-Host "Built $out ($([math]::Round((Get-Item $out).Length / 1MB, 1)) MB)  SHA256 $hash"
+if ($Installer -and -not $OneDir) { Build-Installer }

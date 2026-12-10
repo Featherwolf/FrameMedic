@@ -12,6 +12,7 @@ not include code copied from other media tools.
 | Shiboken6 | 6.12.1 | LGPL-3.0-only (also GPL-2.0/3.0) | Used under the LGPL-3.0. Part of Qt for Python. |
 | Qt 6 libraries (QtCore, QtGui, QtWidgets and platform/image plugins), shipped with PySide6 | 6.12.1 | LGPL-3.0-only | Source: https://code.qt.io |
 | PyInstaller bootloader | 6.22.3 | GPL-2.0-or-later with the bootloader exception | The exception allows distributing the bundled program under any license. |
+| Inno Setup (setup and uninstall programs in `FrameMedic-Setup.exe`) | 6 | Inno Setup License (free, including commercial use) | https://jrsoftware.org/files/is/license.txt |
 
 **About the LGPL components.** Qt and PySide6 are used unmodified and loaded as separate dynamic
 libraries. You may replace them with your own builds:
@@ -30,6 +31,7 @@ Qt Charts is **not** used (it isn't LGPL-licensed). Every chart is drawn by the 
 | Tool | License |
 |---|---|
 | PyInstaller 6.22.3 | GPL-2.0-or-later with the bootloader exception |
+| Inno Setup 6 compiler | Inno Setup License |
 | pyinstaller-hooks-contrib | Apache-2.0 / GPL-2.0 (dual) |
 | altgraph 0.17.5 | MIT |
 | pefile 2024.8.26 | MIT |
