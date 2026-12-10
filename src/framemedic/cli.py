@@ -149,6 +149,23 @@ def cmd_set_key(a):
     print("saved to Windows Credential Manager")
 
 
+def cmd_update(a):
+    from . import updater
+    info = updater.latest()
+    if not updater.is_newer(info["version"]):
+        print(f"up to date ({__version__})")
+        return
+    print(f"FrameMedic {info['version']} is available (you have {__version__}): {info['page']}")
+    if not a.install:
+        return
+    exe = updater.current_exe()
+    if not exe:
+        sys.exit("running from source: update with git pull")
+    path = updater.download(info, lambda d, t: None)
+    updater.apply(path, exe)
+    print(f"installed {info['version']}; it starts with the next run")
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog=APP_NAME.replace(" ", ""), description=f"{APP_NAME} {__version__} (headless)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -179,6 +196,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path")
     p = sub.add_parser("schedule")
     p.add_argument("action", choices=["install", "remove", "status"])
+    p = sub.add_parser("update", help="check for (and optionally install) a new version")
+    p.add_argument("--install", action="store_true")
     p = sub.add_parser("set-key", help="store an API key / token in Windows Credential Manager")
     p.add_argument("target", help="connection name or id, or 'plex'")
     return ap
@@ -191,16 +210,17 @@ def main(argv: list[str]) -> int:
     handlers = {"run": cmd_run, "check": cmd_check, "status": cmd_status, "export": cmd_export,
                 "quarantine": cmd_quarantine, "restore": cmd_restore, "recheck": cmd_recheck,
                 "unbrake": cmd_unbrake, "import-db": cmd_import_db, "schedule": cmd_schedule,
-                "set-key": cmd_set_key,
+                "set-key": cmd_set_key, "update": cmd_update,
                 "ignore": lambda x: cmd_mark(x, "ignore"), "replace": lambda x: cmd_mark(x, "replace"),
                 "unmark": lambda x: cmd_mark(x, None)}
     try:
         handlers[a.cmd](a)
-    except engine.SetupError as e:
+    except Exception as e:
+        from .updater import UpdateError
+        if not isinstance(e, (engine.SetupError, UpdateError)):
+            engine.log.exception("command failed")
+            raise
         print(f"error: {e}", file=sys.stderr)
         engine.log.error("%s", e)
         return 2
-    except Exception:
-        engine.log.exception("command failed")
-        raise
     return 0

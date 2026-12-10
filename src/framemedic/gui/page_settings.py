@@ -61,6 +61,10 @@ SPEC = {
         ("junk", "enabled", "bool", "List programs, shortcuts, partial downloads and leftover archives found in library folders",
          "Nothing is deleted or moved automatically.", None),
     ],
+    "Updates": [
+        ("updates", "check_on_start", "bool", "Check for new versions when the app starts",
+         "At most once a day, from the project's GitHub releases. Nothing is installed without asking.", None),
+    ],
     "Re-checking": [
         ("recheck", "suspect_days", "int", "Re-check suspect files every (days)", "0 = never.", (0, 3650)),
         ("recheck", "ok_days", "int", "Re-check OK files every (days)", "New random sample points each time. 0 = never.", (0, 3650)),

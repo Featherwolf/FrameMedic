@@ -7,7 +7,7 @@ not include code copied from other media tools.
 
 | Component | Version | License | Notes |
 |---|---|---|---|
-| Python runtime | 3.15 | PSF License 2.0 | https://docs.python.org/3/license.html |
+| Python runtime | 3.13 or later (the version used for the build) | PSF License 2.0 | https://docs.python.org/3/license.html |
 | Qt for Python (PySide6-Essentials) | 6.12.1 | LGPL-3.0-only (also GPL-2.0/3.0) | Used under the LGPL-3.0. https://www.qt.io/qt-for-python |
 | Shiboken6 | 6.12.1 | LGPL-3.0-only (also GPL-2.0/3.0) | Used under the LGPL-3.0. Part of Qt for Python. |
 | Qt 6 libraries (QtCore, QtGui, QtWidgets and platform/image plugins), shipped with PySide6 | 6.12.1 | LGPL-3.0-only | Source: https://code.qt.io |

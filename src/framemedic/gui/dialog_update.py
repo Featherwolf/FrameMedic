@@ -1,0 +1,168 @@
+"""Update wizard: check -> what's new -> download (verified) -> install and restart."""
+from __future__ import annotations
+
+import os
+import shutil
+import threading
+import webbrowser
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton,
+                               QStackedWidget, QVBoxLayout, QWidget)
+
+from .. import __version__, updater
+from .worker import run_job
+
+
+class UpdateDialog(QDialog):
+    restart_requested = Signal(str)        # path of the exe to start after quitting
+    _progress = Signal(int, int)
+
+    def __init__(self, parent=None, info: dict | None = None, scan_running=lambda: False):
+        super().__init__(parent)
+        self.setWindowTitle("Update FrameMedic")
+        self.resize(620, 440)
+        self.info = info
+        self.scan_running = scan_running
+        self.cancel = threading.Event()
+        self.new_exe = None
+        lay = QVBoxLayout(self)
+        self.title = QLabel("")
+        self.title.setObjectName("pageTitle")
+        lay.addWidget(self.title)
+        self.text = QLabel("")
+        self.text.setWordWrap(True)
+        self.text.setTextFormat(Qt.RichText)
+        self.text.setOpenExternalLinks(True)
+        lay.addWidget(self.text)
+        self.stack = QStackedWidget()
+        self.notes = QPlainTextEdit()
+        self.notes.setReadOnly(True)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(True)
+        holder = QWidget()
+        hl = QVBoxLayout(holder)
+        hl.addStretch(1)
+        hl.addWidget(self.bar)
+        hl.addStretch(1)
+        self.stack.addWidget(QWidget())     # 0: empty
+        self.stack.addWidget(self.notes)    # 1: release notes
+        self.stack.addWidget(holder)        # 2: progress
+        lay.addWidget(self.stack, 1)
+        self.buttons = QHBoxLayout()
+        self.buttons.addStretch(1)
+        lay.addLayout(self.buttons)
+        self._progress.connect(self._on_progress)
+        if info:
+            self.show_result(info)
+        else:
+            self.check()
+
+    # ---- helpers
+    def _set_buttons(self, *specs):
+        while self.buttons.count() > 1:
+            w = self.buttons.takeAt(1).widget()
+            if w:
+                w.deleteLater()
+        for text, fn, primary in specs:
+            b = QPushButton(text)
+            if primary:
+                b.setObjectName("primary")
+            b.clicked.connect(fn)
+            self.buttons.addWidget(b)
+
+    def _error(self, msg: str):
+        self.title.setText("Couldn't update")
+        self.text.setText(f"{msg}<br><br>You can also download the new version from the "
+                          f"<a href='{updater.PAGE}'>releases page</a>.")
+        self.stack.setCurrentIndex(0)
+        self._set_buttons(("Try again", self.check, False), ("Close", self.reject, True))
+
+    # ---- steps
+    def check(self):
+        self.title.setText("Checking for updates...")
+        self.text.setText(f"You have FrameMedic {__version__}.")
+        self.stack.setCurrentIndex(0)
+        self._set_buttons(("Cancel", self.reject, False))
+        run_job(self, updater.latest, on_done=self.show_result, on_fail=self._error)
+
+    def show_result(self, info: dict):
+        self.info = info
+        if not updater.is_newer(info["version"]):
+            self.title.setText("FrameMedic is up to date")
+            self.text.setText(f"You have the latest version ({__version__}).")
+            self.stack.setCurrentIndex(0)
+            self._set_buttons(("Close", self.accept, True))
+            return
+        self.title.setText(f"FrameMedic {info['version']} is available")
+        size = f"{info['size'] / 1024 ** 2:.0f} MB" if info.get("size") else ""
+        self.text.setText(f"You have {__version__}. What's new ({size} download, "
+                          f"<a href='{info['page']}'>release page</a>):")
+        self.notes.setPlainText(info["notes"].strip() or "No release notes.")
+        self.stack.setCurrentIndex(1)
+        exe = updater.current_exe()
+        if not exe:
+            self.text.setText(self.text.text() + "<br><i>You're running FrameMedic from source: update with "
+                                                 "git pull (or download the exe from the release page).</i>")
+            self._set_buttons(("Open release page", lambda: webbrowser.open(info["page"]), False),
+                              ("Close", self.reject, True))
+            return
+        self._set_buttons(("Skip this version", self.skip, False), ("Later", self.reject, False),
+                          ("Download and install", self.start_download, True))
+
+    def skip(self):
+        updater.skip_version(self.info["version"])
+        self.reject()
+
+    def start_download(self):
+        self.title.setText(f"Downloading FrameMedic {self.info['version']}...")
+        self.text.setText("The download is checked against its published SHA-256 checksum before anything "
+                          "is replaced.")
+        self.stack.setCurrentIndex(2)
+        self.bar.setRange(0, 0)
+        self.cancel.clear()
+        self._set_buttons(("Cancel", self.cancel.set, False))
+        run_job(self, lambda: updater.download(self.info, lambda d, t: self._progress.emit(d, t), self.cancel),
+                on_done=self.downloaded, on_fail=self._error)
+
+    def _on_progress(self, done, total):
+        if total:
+            self.bar.setRange(0, total)
+            self.bar.setValue(done)
+            self.bar.setFormat(f"{done / 1024 ** 2:.0f} of {total / 1024 ** 2:.0f} MB")
+
+    def downloaded(self, path: str):
+        self.new_exe = path
+        exe = updater.current_exe()
+        folder = os.path.dirname(exe)
+        self.stack.setCurrentIndex(0)
+        if not updater.folder_writable(folder):
+            self.title.setText("Downloaded and verified")
+            self.text.setText(f"FrameMedic can't replace itself in {folder} (no permission to write there). "
+                              "Save the new version to your Downloads folder and replace the old exe by hand, "
+                              "or move FrameMedic to a folder you own.")
+            self._set_buttons(("Save to Downloads", self.save_to_downloads, True), ("Close", self.reject, False))
+            return
+        self.title.setText("Ready to install")
+        self.text.setText(f"FrameMedic {self.info['version']} has been downloaded and verified. Installing replaces "
+                          f"this copy in {folder} and restarts the app. Your settings, results and the "
+                          "scheduled task are kept.")
+        self._set_buttons(("Later", self.reject, False), ("Install and restart", self.install, True))
+
+    def save_to_downloads(self):
+        dest = os.path.join(os.path.expanduser("~"), "Downloads", f"FrameMedic-{self.info['version']}.exe")
+        shutil.copy2(self.new_exe, dest)
+        os.startfile(os.path.dirname(dest))
+        self.accept()
+
+    def install(self):
+        if self.scan_running():
+            self.text.setText("A scan is running. Stop it first (its progress is saved), then install.")
+            return
+        try:
+            updater.apply(self.new_exe, updater.current_exe())
+        except OSError as e:
+            self._error(f"Installing failed and nothing was changed: {e}")
+            return
+        self.restart_requested.emit(updater.current_exe())
+        self.accept()

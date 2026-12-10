@@ -113,6 +113,19 @@ gently, and works through even very large libraries a little at a time.
 
 The app starts in **Report only** mode and changes nothing until you switch on Auto-replace.
 
+## Updates
+
+FrameMedic updates itself. When a new version is out, a button appears in the status bar (it
+checks at most once a day; turn this off in Settings > Updates), or use **About > Check for
+updates**. The wizard:
+
+1. shows what's new
+2. downloads the new `FrameMedic.exe` from this repository's releases
+3. checks it against the published SHA-256 checksum
+4. swaps it in place and restarts
+
+Your settings, results and the scheduled task are kept. Headless: `FrameMedic.exe update --install`.
+
 ## Where things are kept
 
 - Settings, database, logs and reports: `%LOCALAPPDATA%\FrameMedic` (set `FRAMEMEDIC_HOME` to use
@@ -137,7 +150,16 @@ FrameMedic.exe ignore|replace|unmark "<path>"
 FrameMedic.exe recheck suspect corrupt
 FrameMedic.exe schedule install|remove|status
 FrameMedic.exe set-key <connection name>|plex
+FrameMedic.exe update [--install]
 ```
+
+## Releases and code signing
+
+Release builds are made by GitHub Actions from this repository whenever a version tag is pushed
+(`.github/workflows/release.yml`), so the published exe comes straight from the public source. Free
+code signing through the SignPath Foundation is being set up. See
+[CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and [docs/SIGNING.md](docs/SIGNING.md). Until it's
+approved, releases are unsigned.
 
 ## Build from source
 

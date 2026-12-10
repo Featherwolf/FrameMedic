@@ -136,6 +136,13 @@ class MainWindow(QMainWindow):
         self.refresh_timer = QTimer(self, interval=8000, timeout=self.refresh_live)
         self.nav.setCurrentRow(0)
         QTimer.singleShot(50, self.first_run_hint)
+        self.update_btn = QPushButton("")
+        self.update_btn.setObjectName("primary")
+        self.update_btn.hide()
+        self.update_btn.clicked.connect(lambda: self.open_updater(self._update_info))
+        self.status.addPermanentWidget(self.update_btn)
+        self._update_info = None
+        QTimer.singleShot(4000, self.background_update_check)
 
     # ---- helpers
     def ctx(self):
@@ -321,11 +328,45 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(24, 20, 24, 16)
         from .widgets import page_header
         lay.addWidget(page_header(f"About {APP_NAME}", f"Version {__version__}. MIT licensed."))
+        row = QHBoxLayout()
+        b = QPushButton("Check for updates")
+        b.setObjectName("primary")
+        b.clicked.connect(lambda: self.open_updater(None))
+        row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
         t = QPlainTextEdit()
         t.setReadOnly(True)
         t.setPlainText(_notices())
         lay.addWidget(t, 1)
         return w
+
+    # ---- updates
+    def background_update_check(self):
+        from .. import updater
+        if not settings_mod.load().get("updates", {}).get("check_on_start", True) or not updater.due_for_check():
+            return
+        from .worker import run_job
+
+        def found(info):
+            if updater.is_newer(info["version"]) and updater.load_state().get("skipped") != info["version"]:
+                self._update_info = info
+                self.update_btn.setText(f"Update to {info['version']}")
+                self.update_btn.show()
+        run_job(self, updater.latest, on_done=found, on_fail=lambda e: engine.log.info("update check: %s", e))
+
+    def open_updater(self, info):
+        from .dialog_update import UpdateDialog
+        d = UpdateDialog(self, info, scan_running=lambda: bool(self.worker and self.worker.isRunning()))
+        d.restart_requested.connect(self.restart_into)
+        d.exec()
+
+    def restart_into(self, exe):
+        from .. import updater
+        engine.log.info("restarting into the updated version")
+        updater.relaunch(exe)
+        self._restarting = True
+        QApplication.instance().quit()
 
     def closeEvent(self, e):
         if self.worker and self.worker.isRunning():
@@ -356,6 +397,11 @@ def main() -> int:
         except Exception:
             pass
     engine.setup_logging()
+    try:
+        from .. import updater
+        updater.cleanup_after_update()
+    except Exception:
+        pass
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setWindowIcon(icon.app_icon())

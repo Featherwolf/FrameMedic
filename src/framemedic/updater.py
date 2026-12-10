@@ -1,0 +1,215 @@
+"""In-app updates from the project's GitHub releases.
+
+Flow: check the latest release -> download FrameMedic.exe and its .sha256 -> verify the checksum ->
+rename the running exe to FrameMedic.old.exe (Windows allows renaming a running program, not
+overwriting it) -> move the new exe into place -> restart. The old copy is deleted on the next start.
+Only https://github.com/<repo>/releases/download/... URLs are accepted."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+
+from . import UPDATE_REPO, __version__, paths
+
+API = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+PAGE = f"https://github.com/{UPDATE_REPO}/releases/latest"
+DOWNLOAD_PREFIX = f"https://github.com/{UPDATE_REPO}/releases/download/"
+EXE_NAME = "FrameMedic.exe"
+
+
+class UpdateError(RuntimeError):
+    pass
+
+
+def parse_version(v: str) -> tuple:
+    nums = re.findall(r"\d+", (v or "").lstrip("vV").split("-")[0])
+    return tuple(int(n) for n in nums[:4]) or (0,)
+
+
+def is_newer(candidate: str, current: str = __version__) -> bool:
+    return parse_version(candidate) > parse_version(current)
+
+
+def _get(url: str, timeout: float = 20):
+    req = urllib.request.Request(url, headers={"User-Agent": f"FrameMedic/{__version__}",
+                                               "Accept": "application/vnd.github+json"})
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        raise UpdateError(f"GitHub answered HTTP {e.code}") from None
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        raise UpdateError(f"couldn't reach GitHub ({getattr(e, 'reason', e)})") from None
+
+
+def parse_release(data: dict) -> dict:
+    assets = {a.get("name"): a for a in data.get("assets", [])}
+    exe, sha = assets.get(EXE_NAME), assets.get(EXE_NAME + ".sha256")
+    if not exe or not sha:
+        raise UpdateError("the latest release doesn't include FrameMedic.exe and its checksum")
+    for a in (exe, sha):
+        if not str(a.get("browser_download_url", "")).startswith(DOWNLOAD_PREFIX):
+            raise UpdateError("unexpected download address in the release")
+    return {"version": data.get("tag_name", "").lstrip("vV"), "tag": data.get("tag_name", ""),
+            "notes": data.get("body") or "", "published": data.get("published_at", ""),
+            "exe_url": exe["browser_download_url"], "sha_url": sha["browser_download_url"],
+            "size": exe.get("size") or 0, "page": data.get("html_url") or PAGE}
+
+
+def latest(fetch=None) -> dict:
+    """The latest published release (raises UpdateError)."""
+    if fetch is None:
+        with _get(API) as r:
+            data = json.loads(r.read())
+    else:
+        data = fetch()
+    info = parse_release(data)
+    _save_state(last_check=time.time())
+    return info
+
+
+def expected_sha256(text: str) -> str:
+    m = re.search(r"\b([0-9a-fA-F]{64})\b", text or "")
+    if not m:
+        raise UpdateError("the checksum file is unreadable")
+    return m.group(1).lower()
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def download(info: dict, progress=None, cancel: threading.Event | None = None, opener=None) -> str:
+    """Download and verify the new exe. Returns its path in the updates folder."""
+    opener = opener or _get
+    d = paths.sub("updates")
+    dest = os.path.join(d, f"FrameMedic-{info['version']}.exe")
+    with opener(info["sha_url"]) as r:
+        want = expected_sha256(r.read().decode("utf-8", "replace"))
+    part = dest + ".part"
+    with opener(info["exe_url"]) as r, open(part, "wb") as f:
+        total = int(r.headers.get("Content-Length") or info.get("size") or 0)
+        done = 0
+        while True:
+            if cancel is not None and cancel.is_set():
+                f.close()
+                os.remove(part)
+                raise UpdateError("download cancelled")
+            b = r.read(256 * 1024)
+            if not b:
+                break
+            f.write(b)
+            done += len(b)
+            if progress:
+                progress(done, total)
+    got = sha256_file(part)
+    if got != want:
+        os.remove(part)
+        raise UpdateError("the download doesn't match its published checksum; nothing was changed")
+    os.replace(part, dest)
+    return dest
+
+
+def current_exe() -> str | None:
+    """The running FrameMedic.exe, or None when running from source."""
+    return sys.executable if getattr(sys, "frozen", False) else None
+
+
+def folder_writable(folder: str) -> bool:
+    try:
+        probe = os.path.join(folder, f".fm-write-test-{os.getpid()}")
+        with open(probe, "w"):
+            pass
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def apply(new_exe: str, current: str) -> str:
+    """Swap the running exe for the new one. Returns the path of the renamed old copy."""
+    folder = os.path.dirname(current)
+    old = os.path.join(folder, os.path.splitext(os.path.basename(current))[0] + ".old.exe")
+    if os.path.exists(old):
+        try:
+            os.remove(old)
+        except OSError:
+            old = old[:-8] + f".old-{int(time.time())}.exe"
+    os.replace(current, old)                     # allowed while running
+    try:
+        shutil.move(new_exe, current)            # copy across drives if needed
+    except OSError:
+        os.replace(old, current)                 # put the original back
+        raise
+    return old
+
+
+def relaunch(exe: str) -> None:
+    """Start the (new) exe as a fresh, independent process."""
+    env = dict(os.environ)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"    # don't inherit this instance's unpacked files
+    flags = 0x00000008 | 0x00000200               # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen([exe], env=env, creationflags=flags, close_fds=True, cwd=os.path.dirname(exe))
+
+
+def cleanup_after_update() -> None:
+    """On start: remove the previous version's renamed exe and finished downloads."""
+    exe = current_exe()
+    if exe:
+        folder = os.path.dirname(exe)
+        for name in os.listdir(folder):
+            if re.match(r"FrameMedic\.old(-\d+)?\.exe$", name, re.I):
+                try:
+                    os.remove(os.path.join(folder, name))
+                except OSError:
+                    pass
+    d = os.path.join(paths.home(), "updates")
+    if os.path.isdir(d):
+        for name in os.listdir(d):
+            try:
+                os.remove(os.path.join(d, name))
+            except OSError:
+                pass
+
+
+# ---- small state file: last check time, version the user chose to skip
+def _state_path() -> str:
+    return os.path.join(paths.sub("state"), "update.json")
+
+
+def load_state() -> dict:
+    try:
+        with open(_state_path(), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_state(**kw) -> None:
+    st = load_state()
+    st.update(kw)
+    try:
+        with open(_state_path(), "w", encoding="utf-8") as f:
+            json.dump(st, f)
+    except OSError:
+        pass
+
+
+def skip_version(version: str) -> None:
+    _save_state(skipped=version)
+
+
+def due_for_check(hours: float = 20) -> bool:
+    return time.time() - load_state().get("last_check", 0) > hours * 3600

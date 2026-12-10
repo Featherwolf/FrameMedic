@@ -89,6 +89,8 @@ def apply(app) -> dict:
     pal.setColor(QPalette.ButtonText, QColor(t["ink"]))
     pal.setColor(QPalette.Highlight, QColor(t["accent"]))
     pal.setColor(QPalette.HighlightedText, QColor(t["accent_ink"]))
+    pal.setColor(QPalette.Link, QColor(t["accent"]))
+    pal.setColor(QPalette.LinkVisited, QColor(t["accent"]))
     pal.setColor(QPalette.ToolTipBase, QColor(t["surface"]))
     pal.setColor(QPalette.ToolTipText, QColor(t["ink"]))
     pal.setColor(QPalette.PlaceholderText, QColor(t["ink2"]))

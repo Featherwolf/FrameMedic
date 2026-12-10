@@ -1,0 +1,113 @@
+"""In-app updater: version compare, release parsing, verified download, exe swap."""
+import hashlib
+import io
+import os
+import sys
+import tempfile
+import threading
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+os.environ.setdefault("FRAMEMEDIC_HOME", tempfile.mkdtemp(prefix="fm-upd-"))
+
+from framemedic import updater  # noqa: E402
+
+PREFIX = updater.DOWNLOAD_PREFIX
+
+
+def release(version="9.9.9", exe_url=None, with_sha=True):
+    assets = [{"name": "FrameMedic.exe", "size": 5, "browser_download_url": exe_url or PREFIX + "v9.9.9/FrameMedic.exe"}]
+    if with_sha:
+        assets.append({"name": "FrameMedic.exe.sha256", "browser_download_url": PREFIX + "v9.9.9/FrameMedic.exe.sha256"})
+    return {"tag_name": f"v{version}", "body": "notes", "html_url": "https://example.invalid/r", "assets": assets}
+
+
+class FakeResponse(io.BytesIO):
+    def __init__(self, data: bytes):
+        super().__init__(data)
+        self.headers = {"Content-Length": str(len(data))}
+
+
+class TestVersions(unittest.TestCase):
+    def test_compare(self):
+        self.assertTrue(updater.is_newer("0.1.10", "0.1.9"))
+        self.assertTrue(updater.is_newer("v1.0.0", "0.9.9"))
+        self.assertFalse(updater.is_newer("0.1.4", "0.1.4"))
+        self.assertFalse(updater.is_newer("0.1.3", "0.1.4"))
+
+
+class TestRelease(unittest.TestCase):
+    def test_parse(self):
+        info = updater.latest(fetch=lambda: release())
+        self.assertEqual(info["version"], "9.9.9")
+        self.assertTrue(info["exe_url"].startswith(PREFIX))
+
+    def test_rejects_foreign_urls_and_missing_assets(self):
+        with self.assertRaises(updater.UpdateError):
+            updater.parse_release(release(exe_url="https://evil.example/FrameMedic.exe"))
+        with self.assertRaises(updater.UpdateError):
+            updater.parse_release(release(with_sha=False))
+
+    def test_sha_file(self):
+        h = "a" * 64
+        self.assertEqual(updater.expected_sha256(f"{h.upper()}  FrameMedic.exe\n"), h)
+        with self.assertRaises(updater.UpdateError):
+            updater.expected_sha256("not a checksum")
+
+
+class TestDownload(unittest.TestCase):
+    def _opener(self, payload: bytes, sha: str):
+        def opener(url):
+            return FakeResponse(f"{sha}  FrameMedic.exe".encode() if url.endswith(".sha256") else payload)
+        return opener
+
+    def test_verified_download(self):
+        data = b"new exe bytes" * 1000
+        info = updater.parse_release(release())
+        seen = []
+        p = updater.download(info, lambda d, t: seen.append((d, t)), opener=self._opener(data, hashlib.sha256(data).hexdigest()))
+        with open(p, "rb") as f:
+            self.assertEqual(f.read(), data)
+        self.assertEqual(seen[-1], (len(data), len(data)))
+
+    def test_checksum_mismatch_keeps_nothing(self):
+        info = updater.parse_release(release())
+        with self.assertRaises(updater.UpdateError):
+            updater.download(info, opener=self._opener(b"tampered", "0" * 64))
+        self.assertFalse(any(n.endswith(".exe") for n in os.listdir(os.path.dirname(updater.paths.sub("updates")) + "/updates")))
+
+    def test_cancel(self):
+        info = updater.parse_release(release())
+        ev = threading.Event()
+        ev.set()
+        with self.assertRaises(updater.UpdateError):
+            updater.download(info, cancel=ev, opener=self._opener(b"x" * 10, hashlib.sha256(b"x" * 10).hexdigest()))
+
+
+class TestApply(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.cur = os.path.join(self.d, "FrameMedic.exe")
+        with open(self.cur, "wb") as f:
+            f.write(b"old")
+        self.new = os.path.join(tempfile.mkdtemp(), "FrameMedic-9.9.9.exe")
+        with open(self.new, "wb") as f:
+            f.write(b"new")
+
+    def test_swap(self):
+        old = updater.apply(self.new, self.cur)
+        with open(self.cur, "rb") as f:
+            self.assertEqual(f.read(), b"new")
+        with open(old, "rb") as f:
+            self.assertEqual(f.read(), b"old")
+
+    def test_rollback_when_new_file_missing(self):
+        os.remove(self.new)
+        with self.assertRaises(OSError):
+            updater.apply(self.new, self.cur)
+        with open(self.cur, "rb") as f:
+            self.assertEqual(f.read(), b"old")
+
+
+if __name__ == "__main__":
+    unittest.main()

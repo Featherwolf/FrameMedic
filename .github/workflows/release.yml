@@ -1,0 +1,70 @@
+# Builds FrameMedic.exe from this repository on every version tag (v*), signs it through SignPath
+# (once the SignPath secrets/variables are set, see docs/SIGNING.md) and publishes the GitHub release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build and test
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Upload unsigned build
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: FrameMedic-unsigned
+          path: dist/FrameMedic.exe
+          if-no-files-found: error
+
+      - name: Sign with SignPath
+        if: env.HAS_SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'FrameMedic' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Use the signed exe
+        if: env.HAS_SIGNPATH == 'true'
+        shell: pwsh
+        run: Copy-Item signed/FrameMedic.exe dist/FrameMedic.exe -Force
+
+      - name: Checksum and publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $hash = (Get-FileHash dist/FrameMedic.exe -Algorithm SHA256).Hash
+          "$hash  FrameMedic.exe" | Set-Content -Encoding ascii dist/FrameMedic.exe.sha256
+          python tools/release_notes.py $env:TAG | Set-Content -Encoding utf8 release-notes.md
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG dist/FrameMedic.exe dist/FrameMedic.exe.sha256 --clobber
+          } else {
+            gh release create $env:TAG dist/FrameMedic.exe dist/FrameMedic.exe.sha256 `
+              --title "FrameMedic $($env:TAG.TrimStart('v'))" --notes-file release-notes.md
+          }

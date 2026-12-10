@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.4
+
+- **Update wizard.** FrameMedic checks this project's GitHub releases (at most once a day; can be
+  turned off in Settings > Updates) and shows an "Update to x.y" button. About > Check for updates
+  opens the wizard:
+  1. shows what's new
+  2. downloads the new exe with progress and a Cancel button
+  3. verifies it against the published SHA-256 checksum
+  4. swaps it in place and restarts
+
+  Settings, results and the scheduled task are kept. The previous copy is removed on the next
+  start. It refuses to install while a scan is running, and if FrameMedic can't write to its folder
+  it offers to save the new exe to Downloads instead. On the command line:
+  `FrameMedic.exe update [--install]`.
+- **Release builds by GitHub Actions** on every version tag, ready for free code signing through the
+  SignPath Foundation. Adds `CODE_SIGNING_POLICY.md` and `docs/SIGNING.md`.
+
 ## 0.1.3
 
 - New app icon: a flat teal tile with a white "FM" monogram, drawn in code.

@@ -96,6 +96,8 @@ DEFAULTS: dict = {
         "suspect_days": 14,
     },
     "smart": {"enabled": True, "pause_replacements_if_failing": True},
+    # In-app updates from the project's GitHub releases
+    "updates": {"check_on_start": True},
 }
 
 
