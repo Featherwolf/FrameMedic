@@ -66,6 +66,41 @@ Register-ScheduledTask -TaskName {_q(TASK_NAME)} -Action $a -Trigger {triggers} 
     return ok, msg
 
 
+def install_from_settings(sch: dict) -> tuple[bool, str]:
+    return install(sch["start_at"], sch.get("end_at"), sch.get("run_when_logged_off", False),
+                   sch.get("grace_minutes", 3))
+
+
+def runs_other_copy(st: dict) -> str | None:
+    """The other program the task starts, if it isn't this copy of FrameMedic (None when it's this one)."""
+    exe = (st.get("execute") or "").strip().strip('"')
+    mine, _args, _wd = launch_command()
+    if not exe or os.path.normcase(os.path.normpath(exe)) == os.path.normcase(os.path.normpath(mine)):
+        return None
+    return exe
+
+
+def needs_repair(sch: dict, st: dict) -> bool:
+    """Automatic runs are on but the task is missing or starts a different copy."""
+    return bool(sch.get("enabled")) and (not st.get("installed") or runs_other_copy(st) is not None)
+
+
+def auto_repair(sch: dict) -> str | None:
+    """Repoint the task at this copy when the copy it starts no longer exists (FrameMedic was moved, or
+    switched from the portable exe to the installed one). Only for the built app, never when running
+    from source. Returns a message when it changed something."""
+    if not getattr(sys, "frozen", False) or not sch.get("enabled"):
+        return None
+    st = status()
+    other = runs_other_copy(st) if st.get("installed") else None
+    if not other or os.path.exists(other):
+        return None
+    ok, msg = install_from_settings(sch)
+    if not ok:
+        return f"couldn't repoint the scheduled task from {other}: {msg}"
+    return f"repointed the scheduled task from {other} (no longer there) to {launch_command()[0]}"
+
+
 def remove() -> tuple[bool, str]:
     return _ps(f"Unregister-ScheduledTask -TaskName {_q(TASK_NAME)} -Confirm:$false; 'ok'")
 

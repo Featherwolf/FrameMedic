@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.9
+
+- **The nightly task follows the copy of FrameMedic you use.** After switching from the portable exe
+  to the installed app (or moving FrameMedic), the scheduled task kept starting the old copy, and
+  pressing Save didn't fix it unless a schedule setting had changed. Now:
+  - FrameMedic repoints the task automatically when it starts, if the copy the task runs no longer
+    exists
+  - Save always repoints a task that's missing or starts another copy
+  - the Setup check shows which copy the task starts, flags it as a problem when that file is gone,
+    and has a one-click **Point it here** (or **Create it**) button
+- After an update of an all-users install, FrameMedic restarts with your normal rights instead of
+  the installer's admin rights.
+
 ## 0.1.8
 
 - **Update notice on the dashboard.** When a new version is out, the dashboard says so, with a button

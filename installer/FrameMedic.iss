@@ -61,7 +61,7 @@ Name: "{autodesktop}\FrameMedic"; Filename: "{app}\FrameMedic.exe"; Tasks: deskt
 ; normal install: offer to start the app on the last page
 Filename: "{app}\FrameMedic.exe"; Description: "Start FrameMedic"; Flags: nowait postinstall skipifsilent
 ; in-app update (/RESTARTAPP=1): start the new version straight away
-Filename: "{app}\FrameMedic.exe"; Flags: nowait; Check: RestartAfterUpdate
+Filename: "{app}\FrameMedic.exe"; Flags: nowait runasoriginaluser; Check: RestartAfterUpdate
 
 [Code]
 var

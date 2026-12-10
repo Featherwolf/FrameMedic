@@ -113,14 +113,13 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     elif check_task:
         st = _task_status()
         if not st.get("installed") and not st.get("error"):
-            add("problem", "Automatic runs are on, but the Windows scheduled task is missing. Open Settings and "
-                           "press Save to create it again.", "settings")
+            add("problem", "Automatic runs are on, but the Windows scheduled task is missing.", "fix:task")
         elif st.get("installed"):
-            exe = (st.get("execute") or "").strip().strip('"')
-            mine, _args, _wd = scheduler.launch_command()
-            if exe and os.path.normcase(exe) != os.path.normcase(mine):
-                add("warning", "The scheduled task starts a different copy of FrameMedic (it may have been moved). "
-                               "Open Settings and press Save to point it at this one.", "settings")
+            other = scheduler.runs_other_copy(st)
+            if other:
+                gone = "" if os.path.exists(other) else " (that file no longer exists, so automatic runs fail)"
+                add("problem" if gone else "warning",
+                    f"The scheduled task starts a different copy of FrameMedic: {other}{gone}.", "fix:task")
     tools = _task_cache.get("tools") if check_task else None
     if tools:
         for name, r in tools.items():

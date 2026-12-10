@@ -131,6 +131,7 @@ class MainWindow(QMainWindow):
         d.start_first_scan = lambda: self.start_scan(respect_hours=False, quick_only=True)
         d.open_update = lambda: self.open_updater(self._update_info)
         d.refresh_again = self.refresh_current
+        d.fix_task = self.fix_task
         d.on_refresh_request = lambda: self.stack.currentIndex() == 0 and self.refresh_current()
         for k in ("files", "replacements", "connections", "settings"):
             self.pages[k].changed.connect(self.settings_changed)
@@ -161,6 +162,7 @@ class MainWindow(QMainWindow):
         self.status.addPermanentWidget(self.update_btn)
         self._update_info = None
         QTimer.singleShot(4000, self.background_update_check)
+        QTimer.singleShot(2500, self.startup_task_repair)
 
     # ---- helpers
     def go_to(self, key: str):
@@ -433,6 +435,37 @@ class MainWindow(QMainWindow):
             error(self, "Install FrameMedic", f"Couldn't get the installer: {e}")
 
         run_job(self, work, on_done=done, on_fail=fail)
+
+    # ---- scheduled task
+    def fix_task(self):
+        from .. import advisor, scheduler
+        from .worker import run_job
+        sch = settings_mod.load()["schedule"]
+        if not sch.get("enabled"):
+            return
+
+        def done(res):
+            ok, msg = res
+            advisor.refresh_task_status()
+            if not ok:
+                error(self, "Scheduled task", f"Couldn't set up the scheduled task:\n{msg}")
+            else:
+                engine.log.info("scheduled task now starts %s", scheduler.launch_command()[0])
+            self.refresh_current()
+        run_job(self, lambda: scheduler.install_from_settings(sch), on_done=done,
+                on_fail=lambda e: error(self, "Scheduled task", str(e)))
+
+    def startup_task_repair(self):
+        from .. import advisor, scheduler
+        from .worker import run_job
+
+        def done(msg):
+            if msg:
+                engine.log.info(msg)
+                advisor.refresh_task_status()
+                self.refresh_current()
+        run_job(self, lambda: scheduler.auto_repair(settings_mod.load()["schedule"]), on_done=done,
+                on_fail=lambda e: engine.log.info("scheduled task check: %s", e))
 
     # ---- updates
     def set_update_available(self, info):

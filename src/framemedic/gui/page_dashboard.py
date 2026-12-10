@@ -126,6 +126,7 @@ class DashboardPage(QWidget):
         self.update_info = None
         self._show_all_banners = False
         self.refresh_again = None
+        self.fix_task = None
         self.on_refresh_request = None
 
     @staticmethod
@@ -208,7 +209,12 @@ class DashboardPage(QWidget):
             txt = QLabel(f["text"])
             txt.setWordWrap(True)
             h.addWidget(txt, 1)
-            if f.get("page") in pages:
+            if f.get("page") == "fix:task":
+                b = QPushButton("Point it here" if "different copy" in f["text"] else "Create it")
+                b.setToolTip("Set the nightly task to start this copy of FrameMedic with your current active hours")
+                b.clicked.connect(lambda: self.fix_task and self.fix_task())
+                h.addWidget(b, 0, Qt.AlignTop)
+            elif f.get("page") in pages:
                 b = QPushButton(f"Open {pages[f['page']]}")
                 b.clicked.connect(lambda _=False, p=f["page"]: self.navigate.emit(p))
                 h.addWidget(b, 0, Qt.AlignTop)

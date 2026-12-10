@@ -458,11 +458,11 @@ class SettingsPage(QWidget):
         settings_mod.save(s)
         sched_changed = any(s["schedule"].get(k) != old["schedule"].get(k)
                             for k in ("enabled", "start_at", "end_at", "grace_minutes", "run_when_logged_off"))
-        if sched_changed:
-            sch = s["schedule"]
+        sch = s["schedule"]
+        # also when nothing changed but the task is missing or starts another copy of FrameMedic
+        if sched_changed or (sch["enabled"] and scheduler.needs_repair(sch, scheduler.status())):
             if sch["enabled"]:
-                ok, msg = scheduler.install(sch["start_at"], sch["end_at"], sch["run_when_logged_off"],
-                                            sch["grace_minutes"])
+                ok, msg = scheduler.install_from_settings(sch)
                 if not ok:
                     error(self, "Scheduled task", f"Couldn't create the scheduled task:\n{msg}")
             else:
