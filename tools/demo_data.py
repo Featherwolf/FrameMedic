@@ -106,6 +106,21 @@ def main():
                                         ("Disk 3", "Samsung 990 EVO 1TB", "healthy", "no problems reported [931.5 GB, 41 C, 4,112 h on; smartctl]")):
         con.execute("INSERT INTO drive_health(at,disk,model,serial,status,detail) VALUES(?,?,?,?,?,?)",
                     (now - 3600, disk, model, "DEMO" + disk[-1], status, detail))
+    # checksums for most OK files, one of which has changed since (silent corruption)
+    ok = [r[0] for r in con.execute("SELECT pkey FROM files WHERE verdict='ok'")]
+    for k in ok[: int(len(ok) * 0.72)]:
+        con.execute("UPDATE files SET hash=?, hash_at=?, hash_status='ok' WHERE pkey=?",
+                    ("0" * 64, now - rnd.randint(1, 60) * 86400, k))
+    con.execute("UPDATE files SET hash_status='suspect', verdict='suspect', hash_detail=? WHERE pkey=?",
+                ("checksum changed (last verified 2026-09-02 03:14) although the file wasn't modified: "
+                 "silent corruption (bitrot)", ok[0]))
+    # junk and leftovers found in the library folders
+    for p, kind, size in ((r"D:\Media\TV\Glass Town\Season 2\Glass.Town.S02E04.1080p.WEB.mkv.lnk", "dangerous", 1840),
+                          (r"D:\Media\Movies\Blue Hour (2019)\setup.exe", "dangerous", 2_310_144),
+                          (r"E:\Media\Kids TV\Pocket Rockets\Season 1\Pocket Rockets - S01E09.mkv.part", "leftover", 412_090_368),
+                          (r"D:\Media\Movies\Snowline (2021)\snowline.r00", "leftover", 50_000_000)):
+        con.execute("INSERT OR REPLACE INTO junk VALUES(?,?,?,?,?,?,?)",
+                    (os.path.normcase(p), p, os.path.dirname(p), kind, size, now - 86400 * 3, now - 86400 * 3))
     con.commit()
     print("demo data in", os.path.abspath(home))
 

@@ -30,6 +30,22 @@ def main():
     w.resize(1280, 900)
     w.show()
     names = [p[0] for p in gapp.PAGES] + ["about"]
+    suffix = "-dark" if dark else ""
+
+    def dialogs():
+        """The update wizard (with example release data) and the junk review dialog."""
+        from framemedic import updater
+        from framemedic.gui.dialog_junk import JunkDialog
+        from framemedic.gui.dialog_update import UpdateDialog
+        updater.current_exe = lambda: r"C:\Apps\FrameMedic\FrameMedic.exe"
+        info = {"version": "0.2.0", "tag": "v0.2.0", "size": 40 * 1024 * 1024, "page": updater.PAGE,
+                "notes": "- Example: what's new in the next version.\n- Bug fixes and improvements.",
+                "exe_url": "", "sha_url": ""}
+        for name, dlg in (("update-wizard", UpdateDialog(w, info)), ("junk-review", JunkDialog(w.con, w.ctx(), w))):
+            dlg.show()
+            app.processEvents()
+            dlg.grab().save(os.path.join(out, f"{name}{suffix}.png"))
+            dlg.close()
     state = {"i": 0}
 
     def step():
@@ -37,6 +53,7 @@ def main():
         if i > 0:
             w.grab().save(os.path.join(out, f"{i:02d}-{names[i - 1]}{'-dark' if dark else ''}.png"))
         if i >= len(names):
+            dialogs()
             app.quit()
             return
         w.nav.setCurrentRow(i)

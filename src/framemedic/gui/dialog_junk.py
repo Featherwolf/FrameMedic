@@ -56,7 +56,7 @@ class JunkDialog(QDialog):
     def load(self):
         self.t.setRowCount(0)
         for j in self.con.execute("SELECT * FROM junk ORDER BY kind, path"):
-            if not os.path.exists(j["path"]):
+            if not os.path.exists(j["path"]) and os.environ.get("FRAMEMEDIC_DEMO") != "1":
                 continue
             i = self.t.rowCount()
             self.t.insertRow(i)

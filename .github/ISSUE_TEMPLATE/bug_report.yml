@@ -1,0 +1,38 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please don't paste API keys, tokens or other private details.
+        For security problems, use private vulnerability reporting instead (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: FrameMedic version
+      description: Shown on the About page
+      placeholder: "0.1.4"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: textarea
+    id: log
+    attributes:
+      label: Relevant log lines
+      description: From the Activity log page (remove any personal paths you'd rather not share)
+      render: text
+  - type: input
+    id: setup
+    attributes:
+      label: Setup
+      description: Windows version, Sonarr/Radarr versions, FFmpeg version
