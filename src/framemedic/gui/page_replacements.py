@@ -51,6 +51,13 @@ class ReplacementsPage(QWidget):
         self.filter.currentIndexChanged.connect(self.reload)
         bar.addWidget(self.filter)
         bar.addStretch(1)
+        self.updated = QLabel("")
+        self.updated.setObjectName("muted")
+        bar.addWidget(self.updated)
+        self.refresh_btn = QPushButton("\u21bb  Refresh")
+        self.refresh_btn.setToolTip("Reload both lists now (they also update by themselves while a run is going)")
+        self.refresh_btn.clicked.connect(self.reload)
+        bar.addWidget(self.refresh_btn)
         c.lay.addLayout(bar)
         self.acts = QTableWidget(0, 6)
         self.acts.setHorizontalHeaderLabels(["#", "Item", "Status", "Since", "Why", "Note"])
@@ -95,7 +102,33 @@ class ReplacementsPage(QWidget):
                 [("Try again", lambda: self.retry and self.retry()),
                  ("Open Connections", lambda: self.open_connections and self.open_connections())]))
 
+    @staticmethod
+    def _selected_ids(t) -> set[str]:
+        return {t.item(i.row(), 0).text() for i in t.selectionModel().selectedRows() if t.item(i.row(), 0)}
+
+    @staticmethod
+    def _reselect(t, ids: set[str]):
+        """Keep the same rows selected after a reload (a refresh mustn't lose what you picked)."""
+        if not ids:
+            return
+        from PySide6.QtCore import QItemSelectionModel
+        sm = t.selectionModel()
+        for r in range(t.rowCount()):
+            it = t.item(r, 0)
+            if it and it.text() in ids:
+                sm.select(t.model().index(r, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
+
     def reload(self):
+        import datetime as dt
+        keep_acts, keep_q = self._selected_ids(self.acts), self._selected_ids(self.q)
+        try:
+            self._reload()
+        finally:
+            self._reselect(self.acts, keep_acts)
+            self._reselect(self.q, keep_q)
+            self.updated.setText(f"Updated {dt.datetime.now():%H:%M:%S}")
+
+    def _reload(self):
         con = self.get_con()
         st = FILTERS[self.filter.currentIndex()][1]
         sql = "SELECT * FROM actions"

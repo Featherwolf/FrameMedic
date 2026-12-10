@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.16
+
+- **Refresh on the Replacements page.** A Refresh button reloads both lists and shows when they were
+  last updated; your selection is kept. While the nightly run is going, the Dashboard, Replacements
+  and Drives pages also update by themselves every 30 seconds.
+
 ## 0.1.15
 
 - **Choose what to run.** Run now's menu offers a full run, quick checks only, deep checks only,

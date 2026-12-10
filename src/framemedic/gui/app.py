@@ -686,6 +686,11 @@ class MainWindow(QMainWindow):
         except Exception as e:
             engine.log.info("sidebar status: %s", e)
         self.refresh_findings()
+        # a run in another process (the nightly task) changes things underneath the open page: keep it current
+        if not (self.worker and self.worker.isRunning()) and engine.run_active():
+            i = self.stack.currentIndex()
+            if i < len(PAGES) and PAGES[i][0] in ("dashboard", "replacements", "drives"):
+                self.refresh_current()
         try:
             errs = self.page_errors()
         except Exception as e:  # badges must never take the window down
