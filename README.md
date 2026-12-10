@@ -12,6 +12,7 @@
   <a href="https://github.com/Featherwolf/FrameMedic/actions/workflows/release.yml"><img alt="Release build" src="https://github.com/Featherwolf/FrameMedic/actions/workflows/release.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/Featherwolf/FrameMedic?color=0f766e"></a>
   <img alt="Windows 10/11" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0f766e">
+  <a href="https://ko-fi.com/feather_wolf"><img alt="Support FrameMedic on Ko-fi" src="https://img.shields.io/badge/Ko--fi-Support%20FrameMedic-FF5E5B?logo=kofi&logoColor=white"></a>
 </p>
 
 ![Dashboard](docs/screenshots/dashboard.png)
@@ -23,6 +24,9 @@ find them halfway through an episode. FrameMedic finds them first:
 1. It checks every file in your Sonarr and Radarr libraries, a little each night.
 2. It shows what's wrong on a dashboard.
 3. When you're ready, it quarantines the bad files and asks Sonarr/Radarr for new copies.
+
+> **FrameMedic is free and open source.** If it saves you from a broken episode or a dying drive,
+> please consider [buying me a coffee on Ko-fi](https://ko-fi.com/feather_wolf). It keeps the project going. ☕
 
 ## What it catches
 
@@ -106,8 +110,10 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
   - `winget install Gyan.FFmpeg`, or https://ffmpeg.org/download.html
   - `winget install smartmontools.smartmontools`, or https://www.smartmontools.org/wiki/Download
 
-  FrameMedic finds them on PATH or in common install folders, or you can set their location in
-  Settings > Tools. The dashboard shows a clear error, with links, while either is missing.
+  FrameMedic finds them on PATH or in common install folders. If yours live somewhere else, set the
+  program or its folder in **Settings > Tools** (or `FrameMedic.exe tools --set ...`). Each tool is
+  test-run and its version shown. The dashboard shows a clear error, with links and a *Set location*
+  button, while either is missing.
 - Sonarr v3/v4 and/or Radarr v3+ (API v3). Plex is optional.
 
 ## Getting started
@@ -157,6 +163,7 @@ FrameMedic.exe ignore|replace|unmark "<path>"
 FrameMedic.exe recheck suspect corrupt
 FrameMedic.exe schedule install|remove|status
 FrameMedic.exe set-key <connection name>|plex
+FrameMedic.exe tools [--set ffmpeg=C:\ffmpeg\bin] [--clear smartctl]
 FrameMedic.exe update [--install]
 ```
 
@@ -207,6 +214,16 @@ decoding, a wider active-hours window and more files at once all speed it up.
 
 **Does it work without Sonarr/Radarr?** It needs at least one of them to know which folders to scan
 and to fetch replacements.
+
+## Support FrameMedic
+
+FrameMedic is free, open source and built in spare time. If it's useful to you, you can help:
+
+- **[Support it on Ko-fi](https://ko-fi.com/feather_wolf).** Every coffee goes towards more checks, fixes and updates.
+- **Star the repo**, so other media collectors can find it.
+- **Report bugs and ideas** under [Issues](https://github.com/Featherwolf/FrameMedic/issues).
+
+<a href="https://ko-fi.com/feather_wolf"><img alt="Support FrameMedic on Ko-fi" src="https://img.shields.io/badge/Ko--fi-Buy%20me%20a%20coffee-FF5E5B?logo=kofi&logoColor=white&style=for-the-badge"></a>
 
 ## License
 

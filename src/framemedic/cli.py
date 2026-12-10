@@ -149,6 +149,33 @@ def cmd_set_key(a):
     print("saved to Windows Credential Manager")
 
 
+def cmd_tools(a):
+    """Show where ffmpeg/ffprobe/smartctl are taken from, or set/clear custom locations."""
+    from . import proc
+    s = settings_mod.load()
+    changed = False
+    for item in a.set or []:
+        name, _, path = item.partition("=")
+        if name not in proc.TOOLS or not path:
+            sys.exit(f"use --set NAME=PATH with NAME one of {', '.join(proc.TOOLS)}")
+        if not proc.resolve_configured(name, path):
+            sys.exit(f"{name}.exe isn't at {path} (or in its folder / 'bin' folder)")
+        s["tools"][name] = path
+        changed = True
+    for name in a.clear or []:
+        s["tools"][name] = ""
+        changed = True
+    if changed:
+        settings_mod.save(s)
+    for name, r in proc.tool_report(s["tools"]).items():
+        where = {"custom": "your location", "auto": "found automatically", "missing": "NOT FOUND"}[r["source"]]
+        print(f"{name:9s} {where:20s} {r['path'] or '-'}")
+        if r["version"]:
+            print(f"{'':30s}{r['version'][:80]}")
+        if r["custom_problem"]:
+            print(f"{'':30s}problem: {r['custom_problem']}")
+
+
 def cmd_update(a):
     from . import updater
     info = updater.latest()
@@ -196,6 +223,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path")
     p = sub.add_parser("schedule")
     p.add_argument("action", choices=["install", "remove", "status"])
+    p = sub.add_parser("tools", help="show or set where ffmpeg, ffprobe and smartctl are")
+    p.add_argument("--set", action="append", metavar="NAME=PATH", help="e.g. --set ffmpeg=C:\\ffmpeg\\bin")
+    p.add_argument("--clear", action="append", choices=["ffmpeg", "ffprobe", "smartctl"],
+                   help="go back to finding it automatically")
     p = sub.add_parser("update", help="check for (and optionally install) a new version")
     p.add_argument("--install", action="store_true")
     p = sub.add_parser("set-key", help="store an API key / token in Windows Credential Manager")
@@ -216,7 +247,7 @@ def main(argv: list[str]) -> int:
     handlers = {"run": cmd_run, "check": cmd_check, "status": cmd_status, "export": cmd_export,
                 "quarantine": cmd_quarantine, "restore": cmd_restore, "recheck": cmd_recheck,
                 "unbrake": cmd_unbrake, "import-db": cmd_import_db, "schedule": cmd_schedule,
-                "set-key": cmd_set_key, "update": cmd_update,
+                "set-key": cmd_set_key, "update": cmd_update, "tools": cmd_tools,
                 "ignore": lambda x: cmd_mark(x, "ignore"), "replace": lambda x: cmd_mark(x, "replace"),
                 "unmark": lambda x: cmd_mark(x, None)}
     try:

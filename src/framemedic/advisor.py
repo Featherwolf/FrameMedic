@@ -7,6 +7,7 @@ from __future__ import annotations
 import ctypes
 import datetime as dt
 import os
+import re
 import shutil
 import time
 
@@ -16,13 +17,24 @@ _task_cache: dict = {"at": 0.0, "value": None}
 
 
 def _task_status() -> dict:
+    """Slow checks, cached: the scheduled task, and a tool report (it runs each tool once)."""
     if time.time() - _task_cache["at"] > 120 or _task_cache["value"] is None:
         try:
             _task_cache["value"] = scheduler.status()
         except Exception:
             _task_cache["value"] = {"installed": False, "error": True}
+        try:
+            from . import proc, settings as settings_mod
+            _task_cache["tools"] = proc.tool_report(settings_mod.load()["tools"])
+        except Exception:
+            _task_cache["tools"] = None
         _task_cache["at"] = time.time()
     return _task_cache["value"]
+
+
+def _major(version_line: str) -> str:
+    m = re.search(r"version\s+n?(\d+)", version_line or "")
+    return m.group(1) if m else ""
 
 
 def task_cache_fresh() -> bool:
@@ -109,6 +121,17 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
             if exe and os.path.normcase(exe) != os.path.normcase(mine):
                 add("warning", "The scheduled task starts a different copy of FrameMedic (it may have been moved). "
                                "Open Settings and press Save to point it at this one.", "settings")
+    tools = _task_cache.get("tools") if check_task else None
+    if tools:
+        for name, r in tools.items():
+            if r.get("custom_problem"):
+                fallback = f"; using {r['path']} found automatically instead" if r.get("path") else ""
+                add("warning", f"Your {name} location doesn't work ({r['custom_problem']}){fallback}.", "settings:tools")
+        a, b = _major(tools["ffmpeg"].get("version", "")), _major(tools["ffprobe"].get("version", ""))
+        if a and b and a != b:
+            add("warning", f"ffmpeg ({tools['ffmpeg']['path']}, version {a}) and ffprobe ({tools['ffprobe']['path']}, "
+                           f"version {b}) come from different FFmpeg builds. Point both at the same folder in "
+                           "Settings > Tools.", "settings:tools")
     mins = active_hours.window_minutes(sch["start_at"], sch.get("end_at"))
     if mins is not None and mins < 60:
         add("warning", f"FrameMedic active hours are only {mins} minutes a day; large libraries will take a very "

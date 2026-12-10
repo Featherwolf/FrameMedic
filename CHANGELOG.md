@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.5
+
+- **Custom tool locations.** If ffmpeg, ffprobe or smartctl isn't found automatically, set where it
+  is in Settings > Tools.
+  - You can enter the program itself or the folder it's in (its `bin` subfolder works too). Picking
+    ffmpeg also fills in ffprobe from the same folder.
+  - Each tool is test-run and its version shown, along with where it came from (your location or
+    found automatically). A location that doesn't work is flagged.
+  - The dashboard's missing-tool error has a *Set location* button.
+  - On the command line: `FrameMedic.exe tools [--set NAME=PATH] [--clear NAME]`.
+- Setup check: warns when a custom tool location doesn't work, and when ffmpeg and ffprobe come from
+  different FFmpeg builds.
+- Small interface polish in the sidebar and on the About page.
+
 ## 0.1.4
 
 - **Update wizard.** FrameMedic checks this project's GitHub releases (at most once a day; can be

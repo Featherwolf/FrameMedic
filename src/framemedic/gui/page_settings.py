@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import os
+
 from PySide6.QtCore import QTime, Signal, Qt
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QScrollArea, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QRadioButton,
                                QSpinBox, QTimeEdit, QVBoxLayout, QWidget)
 
 from .. import proc, scheduler, settings as settings_mod
+from . import theme
 from .widgets import confirm, error, info, page_header, page_scroll
 from .worker import run_job
 
@@ -184,12 +187,16 @@ class SettingsPage(QWidget):
             lay.addWidget(g)
 
         g = QGroupBox("Tools")
+        self.tools_group = g
         form = QFormLayout(g)
         note = QLabel("FrameMedic needs FFmpeg (ffmpeg + ffprobe) and smartmontools (smartctl). Neither is "
                       "included. Get them from <a href='https://ffmpeg.org/download.html'>ffmpeg.org</a> "
                       "(or 'winget install Gyan.FFmpeg') and "
                       "<a href='https://www.smartmontools.org/wiki/Download'>smartmontools.org</a> "
-                      "(or 'winget install smartmontools.smartmontools'). Leave a path empty to find it automatically.")
+                      "(or 'winget install smartmontools.smartmontools').<br><br>"
+                      "They're found automatically on PATH and in the usual install folders. If yours are "
+                      "somewhere else, enter the program or the folder it's in (e.g. C:\\ffmpeg or "
+                      "C:\\ffmpeg\\bin), then press <b>Recheck</b>. Leave a box empty to find it automatically.")
         note.setWordWrap(True)
         note.setObjectName("muted")
         note.setTextFormat(Qt.RichText)
@@ -198,8 +205,13 @@ class SettingsPage(QWidget):
         self.tool_edits = {}
         for name in ("ffmpeg", "ffprobe", "smartctl"):
             e = QLineEdit()
-            b = QPushButton("Browse")
+            e.setPlaceholderText("find automatically")
+            b = QPushButton("Browse...")
+            b.setToolTip(f"Pick {name}.exe")
             b.clicked.connect(lambda _=False, n=name, ed=e: self._browse(n, ed))
+            fb = QPushButton("Folder...")
+            fb.setToolTip(f"Pick the folder that contains {name}.exe")
+            fb.clicked.connect(lambda _=False, n=name, ed=e: self._browse_folder(n, ed))
             st = QLabel("")
             st.setObjectName("muted")
             st.setWordWrap(True)
@@ -209,14 +221,19 @@ class SettingsPage(QWidget):
             r = QHBoxLayout()
             r.addWidget(e, 1)
             r.addWidget(b)
+            r.addWidget(fb)
             bl.addLayout(r)
             bl.addWidget(st)
             form.addRow(name, box)
             self.tool_edits[name] = (e, st)
-        rc = QPushButton("Recheck for tools")
-        rc.setToolTip("Look for ffmpeg, ffprobe and smartctl again (after installing them)")
+        rc = QPushButton("Recheck")
+        rc.setObjectName("primary")
+        rc.setToolTip("Save these locations and check that each tool runs")
         rc.clicked.connect(self.recheck_tools)
-        form.addRow("", rc)
+        rrow = QHBoxLayout()
+        rrow.addWidget(rc)
+        rrow.addStretch(1)
+        form.addRow("", rrow)
         lay.addWidget(g)
 
         row = QHBoxLayout()
@@ -264,9 +281,37 @@ class SettingsPage(QWidget):
         return w
 
     def _browse(self, name, edit):
-        p, _ = QFileDialog.getOpenFileName(self, f"Find {name}", "", f"{name}.exe (*.exe)")
-        if p:
-            edit.setText(p)
+        p, _ = QFileDialog.getOpenFileName(self, f"Find {name}", "", f"{name}.exe (*.exe);;Programs (*.exe)")
+        if not p:
+            return
+        edit.setText(os.path.normpath(p))
+        # ffmpeg and ffprobe belong together: fill in the other one from the same folder
+        other = {"ffmpeg": "ffprobe", "ffprobe": "ffmpeg"}.get(name)
+        if other:
+            sib = proc.sibling(p, other)
+            oe = self.tool_edits[other][0]
+            if sib and not oe.text().strip():
+                oe.setText(os.path.normpath(sib))
+
+    def _browse_folder(self, name, edit):
+        d = QFileDialog.getExistingDirectory(self, f"Folder that contains {name}.exe")
+        if not d:
+            return
+        d = os.path.normpath(d)
+        if not proc.resolve_configured(name, d):
+            error(self, "Tools", f"{name}.exe isn't in {d} (or its 'bin' folder).")
+            return
+        edit.setText(d)
+        other = {"ffmpeg": "ffprobe", "ffprobe": "ffmpeg"}.get(name)
+        if other and proc.resolve_configured(other, d) and not self.tool_edits[other][0].text().strip():
+            self.tool_edits[other][0].setText(d)
+
+    def focus_tools(self):
+        """Scroll to the Tools section (from the dashboard's missing-tool error)."""
+        sa = self.findChild(QScrollArea)
+        if sa:
+            sa.ensureWidgetVisible(self.tools_group, 0, 40)
+        self.tool_edits["ffmpeg"][0].setFocus()
 
     def reload(self):
         s = settings_mod.load()
@@ -299,24 +344,58 @@ class SettingsPage(QWidget):
         self._show_tools(s["tools"])
         self.refresh_task_status()
 
-    def _show_tools(self, tools_cfg) -> dict:
-        found = proc.find_tools(tools_cfg)
-        for name, (_e, st) in self.tool_edits.items():
-            st.setText(f"Using: {found[name]}" if found[name] else "Not found - required")
-        return found
+    def _show_tools(self, tools_cfg, after=None):
+        """Check each tool in the background (it runs them to read their versions) and show the result."""
+        for _n, (_e, st) in self.tool_edits.items():
+            st.setText("Checking...")
+
+        def done(rep):
+            ok = theme.current["status"]["ok"]
+            bad = theme.current["status"]["corrupt"]
+            for name, (_e, st) in self.tool_edits.items():
+                r = rep[name]
+                lines = []
+                if r["custom_problem"]:
+                    lines.append(f"<span style='color:{bad}'>Your location doesn't work: {r['custom_problem']}.</span>")
+                if r["path"]:
+                    where = "your location" if r["source"] == "custom" else "found automatically"
+                    lines.append(f"<span style='color:{ok}'>\u2713</span> Using {r['path']} ({where})"
+                                 + (f"<br>{r['version']}" if r["version"] else ""))
+                else:
+                    lines.append(f"<span style='color:{bad}'>\u2717 Not found: required.</span> Install it, or "
+                                 "enter where it is.")
+                st.setTextFormat(Qt.RichText)
+                st.setText("<br>".join(lines))
+            if after:
+                after(rep)
+
+        run_job(self, proc.tool_report, tools_cfg, on_done=done,
+                on_fail=lambda e: [st.setText(f"Check failed: {e}") for _n, (_e2, st) in self.tool_edits.items()])
 
     def recheck_tools(self):
-        """Save the tool paths as entered and look for the tools again (clears the dashboard error)."""
+        """Save the locations as entered and check every tool again (clears the dashboard error)."""
         s = settings_mod.load()
         for name, (e, _st) in self.tool_edits.items():
             s["tools"][name] = e.text().strip()
         settings_mod.save(s)
-        found = self._show_tools(s["tools"])
-        missing = [n for n, p in found.items() if not p]
-        self.changed.emit()
-        info(self, "Tools", "All tools found." if not missing else
-             "Still not found: " + ", ".join(missing) + ". Install them, or set their location above, then "
-             "press Recheck again.")
+        from .. import advisor
+        advisor.refresh_task_status()
+
+        def report(rep):
+            self.changed.emit()
+            missing = [n for n, r in rep.items() if not r["path"]]
+            broken = [n for n, r in rep.items() if r["custom_problem"]]
+            if not missing and not broken:
+                info(self, "Tools", "All tools found and working.")
+            else:
+                msg = []
+                if missing:
+                    msg.append("Not found: " + ", ".join(missing) + ".")
+                if broken:
+                    msg.append("These locations don't work: " + ", ".join(broken) + " (see the notes under each).")
+                info(self, "Tools", " ".join(msg) + " Fix the location, or install the tool, then press Recheck again.")
+
+        self._show_tools(s["tools"], after=report)
 
     def _update_desc(self):
         from .. import active_hours

@@ -178,7 +178,8 @@ class DashboardPage(QWidget):
         colors = {"problem": theme.current["status"]["corrupt"], "warning": theme.current["status"]["suspect"],
                   "tip": theme.current["accent"]}
         names = {"problem": "Problem", "warning": "Warning", "tip": "Tip"}
-        pages = {"connections": "Connections", "settings": "Settings", "drives": "Drives", "logs": "Activity log"}
+        pages = {"connections": "Connections", "settings": "Settings", "drives": "Drives", "logs": "Activity log",
+                 "settings:tools": "Tools"}
         if not found:
             ok = QLabel(f"<span style='color:{theme.current['status']['ok']}'>●</span> The setup looks good.")
             ok.setTextFormat(Qt.RichText)
@@ -270,10 +271,12 @@ class DashboardPage(QWidget):
             h = QHBoxLayout(w)
             h.setContentsMargins(0, 0, 0, 0)
             h.addWidget(banner(f"<b>{prob['tool']} not found ({', '.join(prob['missing'])}).</b> {prob['why']} "
-                               f"Download it from {links} ({prob['hint']}), then press <i>Recheck for tools</i>.",
+                               f"Download it from {links} ({prob['hint']}). Already installed somewhere else? Use "
+                               f"<i>Set location</i>.",
                                "err", rich=True), 1)
-            go = QPushButton("Recheck for tools")
-            go.clicked.connect(lambda: self.navigate.emit("settings"))
+            go = QPushButton("Set location...")
+            go.setToolTip("Installed somewhere unusual? Tell FrameMedic where it is")
+            go.clicked.connect(lambda: self.navigate.emit("settings:tools"))
             h.addWidget(go)
             self.banners.addWidget(w)
         if s["junk"].get("dangerous"):

@@ -4,7 +4,8 @@ from __future__ import annotations
 import os
 import sys
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMenu,
                                QProgressBar, QPushButton, QStackedWidget, QStatusBar, QVBoxLayout, QWidget,
                                QDialog, QDialogButtonBox, QPlainTextEdit)
@@ -20,6 +21,8 @@ from .page_replacements import ReplacementsPage
 from .page_settings import SettingsPage
 from .widgets import confirm, error, info
 from .worker import LogBridge, ScanWorker
+
+SUPPORT_URL = "https://ko-fi.com/feather_wolf"
 
 PAGES = [("dashboard", "Dashboard"), ("files", "Files"), ("replacements", "Replacements"), ("drives", "Drives"),
          ("connections", "Connections"), ("settings", "Settings"), ("logs", "Activity log")]
@@ -63,6 +66,16 @@ class MainWindow(QMainWindow):
         self.nav.addItem("About")
         self.nav.currentRowChanged.connect(self.show_page)
         sl.addWidget(self.nav, 1)
+        sup = QPushButton("\u2665  Support FrameMedic")
+        sup.setObjectName("supportLink")
+        sup.setCursor(Qt.PointingHandCursor)
+        sup.setToolTip(SUPPORT_URL)
+        sup.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(SUPPORT_URL)))
+        sr = QHBoxLayout()
+        sr.setContentsMargins(12, 0, 12, 6)
+        sr.addWidget(sup)
+        sr.addStretch(1)
+        sl.addLayout(sr)
         self.run_btn = QPushButton("Run now")
         self.run_btn.setObjectName("primary")
         m = QMenu(self.run_btn)
@@ -110,7 +123,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._about())
         d = self.pages["dashboard"]
         d.export_requested.connect(self.export)
-        d.navigate.connect(lambda k: self.nav.setCurrentRow([p[0] for p in PAGES].index(k)))
+        d.navigate.connect(self.go_to)
         d.on_release_brake = self.release_brake
         d.review_junk = self.review_junk
         d.on_refresh_request = lambda: self.stack.currentIndex() == 0 and self.refresh_current()
@@ -145,6 +158,13 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(4000, self.background_update_check)
 
     # ---- helpers
+    def go_to(self, key: str):
+        """Open a page; 'settings:tools' opens Settings scrolled to the Tools section."""
+        page, _, section = key.partition(":")
+        self.nav.setCurrentRow([p[0] for p in PAGES].index(page))
+        if page == "settings" and section == "tools":
+            QTimer.singleShot(50, self.pages["settings"].focus_tools)
+
     def ctx(self):
         if self._ctx is None:
             self._ctx = engine.Context(settings_mod.load())
@@ -333,8 +353,19 @@ class MainWindow(QMainWindow):
         b.setObjectName("primary")
         b.clicked.connect(lambda: self.open_updater(None))
         row.addWidget(b)
+        k = QPushButton("\u2665  Support FrameMedic on Ko-fi")
+        k.setToolTip(SUPPORT_URL)
+        k.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(SUPPORT_URL)))
+        row.addWidget(k)
         row.addStretch(1)
         lay.addLayout(row)
+        thanks = QLabel("FrameMedic is free and open source. If it saves you from broken files, please consider "
+                        f"<a href='{SUPPORT_URL}'>buying me a coffee on Ko-fi</a>. It keeps the project going.")
+        thanks.setObjectName("muted")
+        thanks.setWordWrap(True)
+        thanks.setTextFormat(Qt.RichText)
+        thanks.setOpenExternalLinks(True)
+        lay.addWidget(thanks)
         t = QPlainTextEdit()
         t.setReadOnly(True)
         t.setPlainText(_notices())

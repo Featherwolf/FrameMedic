@@ -108,11 +108,30 @@ def _candidates(exe: str) -> list[str]:
     return c
 
 
-def find_tool(name: str, configured: str = "") -> str:
-    """Path to ffmpeg / ffprobe / smartctl, or "" if not found. `configured` wins if it exists."""
-    if configured and os.path.isfile(configured):
-        return configured
-    exe = name + (".exe" if os.name == "nt" else "")
+TOOLS = ("ffmpeg", "ffprobe", "smartctl")
+
+
+def _exe(name: str) -> str:
+    return name + (".exe" if os.name == "nt" else "")
+
+
+def resolve_configured(name: str, configured: str) -> str:
+    """A path the user typed: the exe itself, or a folder holding it (also its 'bin' subfolder).
+    Returns the exe path, or "" if it isn't there."""
+    if not configured:
+        return ""
+    p = os.path.expandvars(os.path.expanduser(configured.strip().strip('"')))
+    if os.path.isfile(p):
+        return p
+    if os.path.isdir(p):
+        for c in (os.path.join(p, _exe(name)), os.path.join(p, "bin", _exe(name))):
+            if os.path.isfile(c):
+                return c
+    return ""
+
+
+def auto_find(name: str) -> str:
+    exe = _exe(name)
     hit = shutil.which(exe)
     if hit:
         return hit
@@ -122,17 +141,53 @@ def find_tool(name: str, configured: str = "") -> str:
     return ""
 
 
+def find_tool(name: str, configured: str = "") -> str:
+    """Path to ffmpeg / ffprobe / smartctl, or "" if not found. A working configured location wins;
+    otherwise it's found automatically (PATH and common install folders)."""
+    return resolve_configured(name, configured) or auto_find(name)
+
+
 def find_tools(tools_cfg: dict) -> dict[str, str]:
-    return {n: find_tool(n, tools_cfg.get(n, "")) for n in ("ffmpeg", "ffprobe", "smartctl")}
+    return {n: find_tool(n, tools_cfg.get(n, "")) for n in TOOLS}
 
 
 def tool_version(path: str) -> str:
+    """First line of the tool's version output, or "" if it doesn't run."""
     if not path:
         return ""
     try:
-        rc, out, err, _ = run_tool([path, "-version"] if "smartctl" not in path.lower() else [path, "--version"],
-                                   20, low_priority=False, abortable=False)
+        args = [path, "--version"] if "smartctl" in os.path.basename(path).lower() else [path, "-version"]
+        rc, out, err, _ = run_tool(args, 20, low_priority=False, abortable=False)
         first = (out or err).splitlines()[0] if (out or err) else ""
-        return first[:120]
+        return first[:120] if rc == 0 or first else ""
     except OSError:
         return ""
+
+
+def tool_report(tools_cfg: dict, check_versions: bool = True) -> dict[str, dict]:
+    """Per tool: where it's taken from and whether it works.
+    source: 'custom' (your location), 'auto' (found automatically) or 'missing';
+    custom_problem: set when you entered a location that doesn't work."""
+    out = {}
+    for n in TOOLS:
+        configured = (tools_cfg.get(n) or "").strip()
+        custom = resolve_configured(n, configured)
+        path = custom or auto_find(n)
+        version = tool_version(path) if (path and check_versions) else ""
+        problem = ""
+        if configured and not custom:
+            problem = f"{configured} doesn't contain {_exe(n)}"
+        elif custom and check_versions and not version:
+            problem = f"{custom} didn't run"
+        out[n] = {"path": path if (not check_versions or version or not path) else "",
+                  "source": "custom" if custom else ("auto" if path else "missing"),
+                  "configured": configured, "version": version, "custom_problem": problem}
+        if out[n]["path"] == "" and path and check_versions and not version:
+            out[n]["source"] = "missing"
+    return out
+
+
+def sibling(path: str, name: str) -> str:
+    """The other FFmpeg tool next to a picked one (ffmpeg.exe <-> ffprobe.exe), or ""."""
+    c = os.path.join(os.path.dirname(path), _exe(name))
+    return c if os.path.isfile(c) else ""
