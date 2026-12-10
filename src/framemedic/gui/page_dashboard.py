@@ -60,6 +60,8 @@ class DashboardPage(QWidget):
             t = StatTile(label)
             self.tiles[k] = t
             grid.addWidget(t, i // 4, i % 4)
+        for col in range(4):
+            grid.setColumnStretch(col, 1)      # four equal columns
         self.tiles["speed"].setToolTip("Average time one worker spends on a deep check per file, measured over "
                                        "recent runs, and how long the remaining deep checks will take.")
         jb = QPushButton("Review")
@@ -103,6 +105,8 @@ class DashboardPage(QWidget):
         self.attn = QTableWidget(0, 3)
         self.attn.setHorizontalHeaderLabels(["Item", "Why", "Note"])
         self._table(self.attn)
+        from .tables import setup_table
+        self.attn_cw = setup_table(self.attn, "dashboard_attention")
         self.attn_card.add(self.attn)
         self.drive_card = Card("Drive health", "")
         self.drive_lbl = QLabel("No drive check yet")
@@ -134,8 +138,6 @@ class DashboardPage(QWidget):
         t.verticalHeader().hide()
         t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         t.setSelectionBehavior(QAbstractItemView.SelectRows)
-        t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        t.setShowGrid(False)
         t.setMinimumHeight(150)
 
     def _fill_speed(self, s):
@@ -413,6 +415,7 @@ class DashboardPage(QWidget):
         self.line.set_points(reports.coverage_points(con))
 
         self.attn.setRowCount(0)
+        self.attn_cw.fit_soon()
         for a in s["attention"][:50]:
             i = self.attn.rowCount()
             self.attn.insertRow(i)

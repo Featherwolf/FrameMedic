@@ -51,7 +51,7 @@ class ReplacementsPage(QWidget):
         c.lay.addLayout(bar)
         self.acts = QTableWidget(0, 6)
         self.acts.setHorizontalHeaderLabels(["#", "Item", "Status", "Since", "Why", "Note"])
-        self._table(self.acts, stretch=(1, 4, 5))
+        self._table(self.acts, "replacements")
         c.add(self.acts, 1)
         lay.addWidget(c, 3)
 
@@ -61,7 +61,7 @@ class ReplacementsPage(QWidget):
         c.add(self.qinfo)
         self.q = QTableWidget(0, 5)
         self.q.setHorizontalHeaderLabels(["#", "Item", "Quarantined", "Size", "Moved to"])
-        self._table(self.q, stretch=(1, 4))
+        self._table(self.q, "quarantine")
         c.add(self.q, 1)
         row = QHBoxLayout()
         b = QPushButton("Restore selected")
@@ -75,15 +75,9 @@ class ReplacementsPage(QWidget):
         lay.addWidget(c, 2)
 
     @staticmethod
-    def _table(t, stretch=()):
-        t.verticalHeader().hide()
-        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        t.setSelectionBehavior(QAbstractItemView.SelectRows)
-        t.setShowGrid(False)
-        h = t.horizontalHeader()
-        h.setSectionResizeMode(QHeaderView.ResizeToContents)
-        for i in stretch:
-            h.setSectionResizeMode(i, QHeaderView.Stretch)
+    def _table(t, key):
+        from .tables import setup_table
+        setup_table(t, key)
 
     def show_health(self, results: dict):
         from .. import health, settings as settings_mod
@@ -109,6 +103,7 @@ class ReplacementsPage(QWidget):
             params = list(st)
         rows = con.execute(sql + " ORDER BY id DESC LIMIT 2000", params).fetchall()
         self.acts.setRowCount(0)
+        self.acts._column_widths.fit_soon()
         for a in rows:
             i = self.acts.rowCount()
             self.acts.insertRow(i)
@@ -120,6 +115,7 @@ class ReplacementsPage(QWidget):
                 self.acts.setItem(i, j, it)
         q = engine.quarantine_list(con)
         self.q.setRowCount(0)
+        self.q._column_widths.fit_soon()
         for x in q:
             i = self.q.rowCount()
             self.q.insertRow(i)

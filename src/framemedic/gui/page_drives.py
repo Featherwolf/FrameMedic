@@ -33,12 +33,8 @@ class DrivesPage(QWidget):
         c = Card("Disks")
         self.t = QTableWidget(0, 5)
         self.t.setHorizontalHeaderLabels(["Status", "Disk", "Model", "Serial", "Detail"])
-        self.t.verticalHeader().hide()
-        self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.t.setShowGrid(False)
-        h = self.t.horizontalHeader()
-        h.setSectionResizeMode(QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(4, QHeaderView.Stretch)
+        from .tables import setup_table
+        self.t_cw = setup_table(self.t, "drives")
         c.add(self.t, 1)
         row = QHBoxLayout()
         self.btn = QPushButton("Check now")
@@ -59,6 +55,7 @@ class DrivesPage(QWidget):
                           "data; Windows' basic health status is used meanwhile.")
         rows = smart.latest(self.get_con())
         self.t.setRowCount(0)
+        self.t_cw.fit_soon()
         for d in rows:
             i = self.t.rowCount()
             self.t.insertRow(i)

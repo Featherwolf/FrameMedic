@@ -1,10 +1,12 @@
 """Small shared widgets."""
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtGui import QColor, QCursor, QFont, QPainter
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
-                               QStyledItemDelegate, QVBoxLayout, QWidget)
+                               QStyledItemDelegate, QToolTip, QVBoxLayout, QWidget)
 
 ERROR_ROLE = Qt.UserRole + 41     # sidebar rows: list of reasons; non-empty draws the red "!"
 
@@ -50,9 +52,11 @@ class StatTile(QFrame):
         self.v.setObjectName("tileValue")
         self.s = QLabel("")
         self.s.setObjectName("tileLabel")
+        self.s.setWordWrap(True)          # long subtitles wrap instead of widening the whole column
         for w in (self.l, self.v, self.s):
             lay.addWidget(w)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.setMinimumWidth(10)
 
     def set(self, value: str, sub: str = ""):
         self.v.setText(value)
@@ -94,6 +98,29 @@ def banner(text: str, kind: str = "warn", rich: bool = False) -> QLabel:
     else:
         lb.setTextInteractionFlags(Qt.TextSelectableByMouse)
     return lb
+
+
+class InfoHint(QLabel):
+    """A small (i) that shows an explanation when pointed at or clicked, instead of a line of text."""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__("i", parent)
+        self.setObjectName("infoHint")
+        self.setFixedSize(17, 17)
+        self.setAlignment(Qt.AlignCenter)
+        self.setCursor(Qt.PointingHandCursor)
+        self.set_text(text)
+
+    def set_text(self, text: str):
+        self._tip = "<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>"
+        self.setToolTip(self._tip)
+
+    def enterEvent(self, e):
+        QToolTip.showText(QCursor.pos(), self._tip, self)
+        super().enterEvent(e)
+
+    def mousePressEvent(self, e):
+        QToolTip.showText(QCursor.pos(), self._tip, self)
 
 
 def alert_row(text: str, buttons=(), kind: str = "err") -> QWidget:

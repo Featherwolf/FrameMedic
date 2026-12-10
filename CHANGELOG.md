@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.11
+
+- **Clearer tables you can resize.** Every table has visible column dividers. Drag a divider to change
+  a column's width, or double-click it to fit the column to its contents. Widths are remembered per
+  table, and right-clicking a column header offers *Fit all columns* and *Reset column widths*.
+- **Tidier Settings.** Settings are grouped into five tabs (General, Checks, Replacement, Integrity,
+  Tools), every field lines up in one column, and the explanations moved into small ⓘ hints that
+  show when you point at or click them. Labels are shorter, and Save stays in view.
+- Dashboard tiles are evenly sized again; long tile text wraps.
+- Fixed the "Junk & leftovers" settings title showing as "Junk _leftovers".
+
 ## 0.1.10
 
 - **Connection problems are caught and explained.** FrameMedic checks Sonarr, Radarr and Plex at

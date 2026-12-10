@@ -103,15 +103,9 @@ class FilesPage(QWidget):
         self.view.setSortingEnabled(True)
         self.view.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.view.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.view.verticalHeader().hide()
-        self.view.setShowGrid(False)
-        self.view.setWordWrap(False)
         self.view.setAlternatingRowColors(False)
-        h = self.view.horizontalHeader()
-        h.setSectionResizeMode(QHeaderView.Interactive)
-        h.setSectionResizeMode(1, QHeaderView.Stretch)
-        for i, w in ((0, 120), (2, 80), (3, 120), (4, 120), (5, 360)):
-            self.view.setColumnWidth(i, w)
+        from .tables import setup_table
+        setup_table(self.view, "files", defaults={0: 110, 1: 400, 2: 80, 3: 130, 4: 130})
         self.view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self.menu)
         self.view.doubleClicked.connect(lambda i: self.show_details(self.model.rows[i.row()]))

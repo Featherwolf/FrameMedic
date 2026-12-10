@@ -3,27 +3,27 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QTime, Signal, Qt
-from PySide6.QtWidgets import (QScrollArea, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout,
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QRadioButton,
-                               QSpinBox, QTimeEdit, QVBoxLayout, QWidget)
+                               QSpinBox, QTabWidget, QTimeEdit, QVBoxLayout, QWidget)
 
 from .. import proc, scheduler, settings as settings_mod
 from . import theme
-from .widgets import confirm, error, info, page_header, page_scroll
+from .widgets import InfoHint, confirm, error, info, page_header, page_scroll
 from .worker import run_job
 
 # (section, key, kind, label, help, extra)
 SPEC = {
     "Checks": [
-        ("checks", "deep_segments", "int", "Samples per file", "Short segments decoded across each file (plus one near the end).", (1, 60)),
+        ("checks", "deep_segments", "int", "Samples per file", "Short segments decoded across each file, plus one near the end.", (1, 60)),
         ("checks", "deep_segments_new", "int", "Samples per new file", "Recently added files get a closer look.", (1, 120)),
-        ("checks", "segment_seconds", "int", "Seconds per sample", "", (2, 60)),
+        ("checks", "segment_seconds", "int", "Seconds per sample", "How long each decoded sample is.", (2, 60)),
         ("checks", "new_file_days", "int", "A file counts as new for (days)", "New files are checked first.", (0, 365)),
         ("checks", "min_file_age_minutes", "int", "Skip files changed in the last (minutes)", "They may still be importing.", (0, 1440)),
         ("checks", "hwaccel", "combo", "GPU decoding", "Much less CPU. Falls back to the CPU automatically.",
          [("d3d11va", "On (Direct3D 11)"), ("dxva2", "On (DXVA2, older GPUs)"), ("", "Off (CPU only)")]),
         ("checks", "hwaccel_min_height", "int", "Use the GPU from this video height", "Smaller video is faster on the CPU.", (0, 4320)),
-        ("checks", "decode_threads", "int", "CPU threads per check", "", (1, 16)),
+        ("checks", "decode_threads", "int", "CPU threads per check", "Only used when a file is decoded on the CPU.", (1, 16)),
     ],
     "Tolerances": [
         ("thresholds", "deep_errors_corrupt", "int", "Decode errors that mean corrupt", "Across all samples of a file. Clean files score 0-6.", (1, 10000)),
@@ -35,15 +35,15 @@ SPEC = {
         ("thresholds", "ignore_patterns", "lines", "Ignore these ffmpeg messages", "One per line; harmless messages that aren't counted.", None),
     ],
     "Replacement": [
-        ("replace", "max_per_run", "int", "Files replaced per run", "", (0, 1000)),
-        ("replace", "abort_if_new_corrupt_over", "int", "Safety brake: stop if a run finds more than", "new corrupt files (usually a drive problem). Replacements pause until you release it.", (1, 100000)),
-        ("replace", "min_age_hours", "int", "Don't replace files changed in the last (hours)", "", (0, 720)),
+        ("replace", "max_per_run", "int", "Files replaced per run", "At most this many corrupt files are replaced in one run; the rest wait for the next. 0 = none.", (0, 1000)),
+        ("replace", "abort_if_new_corrupt_over", "int", "Safety brake: new corrupt files in one run", "If a run finds more than this many new corrupt files (usually a drive or mount problem), replacements pause until you release the brake on the dashboard.", (1, 100000)),
+        ("replace", "min_age_hours", "int", "Don't replace files changed in the last (hours)", "Gives a fresh download time to settle before it can be replaced.", (0, 720)),
         ("replace", "max_strikes", "int", "Give up after this many bad copies", "The bad release is blocklisted after the first repeat.", (1, 10)),
-        ("replace", "replacement_timeout_hours", "int", "Flag if no replacement arrives within (hours)", "", (1, 2000)),
+        ("replace", "replacement_timeout_hours", "int", "Flag if no replacement arrives within (hours)", "The replacement is then listed under Needs attention.", (1, 2000)),
         ("replace", "quarantine_days", "int", "Keep quarantined files for (days)", "After a good replacement passed its own check.", (0, 3650)),
     ],
     "Silent corruption (checksums)": [
-        ("fingerprint", "enabled", "bool", "Keep checksums of every file that passed its checks",
+        ("fingerprint", "enabled", "bool", "Keep a checksum of every file that passed its checks",
          "A SHA-256 fingerprint, taken once and re-verified later. Reads each file in full, gradually, at low priority.", None),
         ("fingerprint", "verify_days", "int", "Re-verify checksums every (days)", "0 = never re-verify.", (0, 3650)),
         ("fingerprint", "changed_verdict", "combo", "A changed checksum on an unmodified file is",
@@ -51,21 +51,21 @@ SPEC = {
          [("suspect", "Suspect (report only)"), ("corrupt", "Corrupt (replace automatically)")]),
     ],
     "Content checks": [
-        ("content", "detect_black", "bool", "Flag files whose picture is black in most samples", "", None),
-        ("content", "detect_frozen", "bool", "Flag files whose picture is frozen in most samples", "", None),
-        ("content", "detect_silence", "bool", "Flag files whose audio is silent in most samples", "", None),
+        ("content", "detect_black", "bool", "Flag a black picture", "When the picture is black in most samples.", None),
+        ("content", "detect_frozen", "bool", "Flag a frozen picture", "When the picture doesn't change in most samples.", None),
+        ("content", "detect_silence", "bool", "Flag silent audio", "When the audio is silent in most samples.", None),
         ("content", "share", "float", "Share of samples that must be affected", "One black or quiet sample is normal (fades, credits).", (0.2, 1.0)),
-        ("runtime", "enabled", "bool", "Compare each file's length with the runtime Sonarr/Radarr expect", "", None),
-        ("runtime", "suspect_below", "float", "Suspect when shorter than this share of the runtime", "", (0.05, 1.0)),
-        ("runtime", "corrupt_below", "float", "Corrupt when shorter than this share of the runtime", "Samples, trailers and cut-off copies.", (0.0, 1.0)),
-        ("checks", "zero_blocks_sampled", "int", "Blocks read to spot zero-filled data (quick check)", "Unwritten data from incomplete downloads or copies. 0 = off.", (0, 256)),
+        ("runtime", "enabled", "bool", "Compare length with the expected runtime", "Uses the runtime Sonarr/Radarr know for each series or movie. Catches samples, trailers and cut-off copies.", None),
+        ("runtime", "suspect_below", "float", "Suspect below this share of the runtime", "0.50 = shorter than half the expected runtime.", (0.05, 1.0)),
+        ("runtime", "corrupt_below", "float", "Corrupt below this share of the runtime", "0.25 = shorter than a quarter of the expected runtime.", (0.0, 1.0)),
+        ("checks", "zero_blocks_sampled", "int", "Blocks read to spot zero-filled data", "Part of the quick check. Finds unwritten data from incomplete downloads or copies. 0 = off.", (0, 256)),
     ],
     "Junk & leftovers": [
-        ("junk", "enabled", "bool", "List programs, shortcuts, partial downloads and leftover archives found in library folders",
-         "Nothing is deleted or moved automatically.", None),
+        ("junk", "enabled", "bool", "Look for junk and leftovers in library folders",
+         "Programs, shortcuts, partial downloads and leftover archives. Nothing is deleted or moved automatically.", None),
     ],
     "Updates": [
-        ("updates", "check_on_start", "bool", "Check for new versions when the app starts",
+        ("updates", "check_on_start", "bool", "Check for new versions at start-up",
          "At most once a day, from the project's GitHub releases. Nothing is installed without asking.", None),
     ],
     "Re-checking": [
@@ -74,14 +74,57 @@ SPEC = {
     ],
     "Performance": [
         ("schedule", "workers", "int", "Files checked at once", "2 is gentle on spinning disks.", (1, 16)),
-        ("schedule", "priority", "combo", "Priority", "", [("below_normal", "Below normal (recommended)"), ("idle", "Idle (slowest)")]),
+        ("schedule", "priority", "combo", "Priority", "Windows priority of the checks, so the PC stays responsive.", [("below_normal", "Below normal (recommended)"), ("idle", "Idle (slowest)")]),
         ("schedule", "pause_while_plex_transcoding", "bool", "Pause while Plex is transcoding", "Needs the Plex connection.", None),
     ],
     "Drive health": [
-        ("smart", "enabled", "bool", "Check drive health at the start of each run", "", None),
-        ("smart", "pause_replacements_if_failing", "bool", "Pause replacements if a disk reports failing", "", None),
+        ("smart", "enabled", "bool", "Check drive health at the start of each run", "Reads SMART data with smartctl, or Windows' own disk health without it.", None),
+        ("smart", "pause_replacements_if_failing", "bool", "Pause replacements if a disk reports failing", "A failing disk can make good files look corrupt.", None),
     ],
 }
+
+
+TABS = [
+    ("General", ["Performance", "Updates"]),
+    ("Checks", ["Checks", "Content checks", "Tolerances", "Re-checking"]),
+    ("Replacement", ["Replacement", "Junk & leftovers"]),
+    ("Integrity", ["Silent corruption (checksums)", "Drive health"]),
+]
+LABEL_W = 280
+FIELD_W = 110          # number fields all the same width          # one label column for every section, so fields line up
+
+
+class Section(QGroupBox):
+    """A titled box with an aligned label column; descriptions sit behind (i) hints."""
+
+    def __init__(self, title: str):
+        super().__init__(title.replace("&", "&&"))      # a single & would turn into a keyboard shortcut
+        self.grid = QGridLayout(self)
+        self.grid.setColumnMinimumWidth(0, LABEL_W)
+        self.grid.setColumnStretch(2, 1)
+        self.grid.setHorizontalSpacing(14)
+        self.grid.setVerticalSpacing(8)
+        self.grid.setContentsMargins(14, 8, 14, 10)
+        self.rows = 0
+
+    def add(self, label: str, field, hint: str = "", expand: bool = False):
+        lb = QLabel(label)            # an empty one too: keeps every section's fields in the same place
+        lb.setWordWrap(True)
+        lb.setFixedWidth(LABEL_W)
+        self.grid.addWidget(lb, self.rows, 0, Qt.AlignVCenter)
+        box = QHBoxLayout()
+        box.setSpacing(6)
+        if isinstance(field, QWidget):
+            box.addWidget(field, 1 if expand else 0)
+        else:
+            box.addLayout(field, 1 if expand else 0)
+        if hint:
+            box.addWidget(InfoHint(hint), 0, Qt.AlignVCenter)
+        if not expand:
+            box.addStretch(1)
+        self.grid.addLayout(box, self.rows, 1, 1, 2)
+        self.rows += 1
+        return box
 
 
 class SettingsPage(QWidget):
@@ -92,116 +135,105 @@ class SettingsPage(QWidget):
         self.widgets: dict[tuple[str, str], QWidget] = {}
         inner = QWidget()
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(24, 20, 24, 24)
+        lay.setContentsMargins(24, 20, 24, 16)
         lay.setSpacing(4)
-        lay.addWidget(page_header("Settings", "Changes apply from the next run. Hover a field for more detail."))
+        lay.addWidget(page_header("Settings", "Changes apply from the next run. Point at an \u24d8 for details."))
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        lay.addWidget(self.tabs, 1)
+        pages = {}
+        for name in ("General", "Checks", "Replacement", "Integrity", "Tools"):
+            inner_tab = QWidget()
+            tl = QVBoxLayout(inner_tab)
+            tl.setContentsMargins(0, 12, 8, 12)
+            tl.setSpacing(10)
+            pages[name] = tl
+            self.tabs.addTab(page_scroll(inner_tab), name)
 
-        g = QGroupBox("Mode")
-        gl = QVBoxLayout(g)
-        self.r_report = QRadioButton("Report only: find and list problems, change nothing")
-        self.r_replace = QRadioButton("Auto-replace: quarantine corrupt files and have Sonarr/Radarr download new copies")
+        # --- General: mode and active hours first
+        g = Section("Mode")
+        self.r_report = QRadioButton("Report only")
+        self.r_replace = QRadioButton("Auto-replace")
         self.mode_group = QButtonGroup(self)
         self.mode_group.addButton(self.r_report)
         self.mode_group.addButton(self.r_replace)
-        gl.addWidget(self.r_report)
-        gl.addWidget(self.r_replace)
-        lay.addWidget(g)
+        for r in (self.r_report, self.r_replace):
+            r.setMinimumWidth(r.sizeHint().width() + 16)      # the styled indicator needs a little more room
+        g.add("", self.r_report, "Find and list problems; change nothing.")
+        g.add("", self.r_replace, "Move corrupt files to a quarantine folder and have Sonarr/Radarr download new "
+                                  "copies, within the limits on the Replacement tab.")
+        pages["General"].addWidget(g)
 
-        g = QGroupBox("FrameMedic active hours")
-        form = QFormLayout(g)
-        form.setHorizontalSpacing(18)
-        self.sched_on = QCheckBox("Run automatically every day (Windows Task Scheduler)")
-        form.addRow("", self.sched_on)
+        g = Section("FrameMedic active hours")
+        self.sched_on = QCheckBox("Run automatically every day")
+        g.add("", self.sched_on, "Creates a Windows scheduled task that starts FrameMedic at the start time, and "
+                                 "again when you log in if a run was cut short by a restart.")
         self.start_at = QTimeEdit()
         self.start_at.setDisplayFormat("HH:mm")
-        self.start_at.setMaximumWidth(100)
-        form.addRow("Start at", self.start_at)
+        self.start_at.setFixedWidth(FIELD_W)
+        g.add("Start at", self.start_at)
         row = QHBoxLayout()
-        self.end_on = QCheckBox("Stop at")
+        row.setSpacing(8)
+        self.end_on = QCheckBox("")
         self.end_at = QTimeEdit()
         self.end_at.setDisplayFormat("HH:mm")
-        self.end_at.setMaximumWidth(100)
+        self.end_at.setFixedWidth(FIELD_W)
         row.addWidget(self.end_on)
         row.addWidget(self.end_at)
-        row.addStretch(1)
-        form.addRow("End time (optional)", row)
+        g.add("Stop at (optional)", row,
+              "When the end time is reached, checks in progress get a few minutes to finish (or are left for next "
+              "time), a replacement in progress is always completed or undone, and the rest continues at the next "
+              "start. The window can cross midnight, e.g. 22:00 to 06:00. If the PC restarts during active hours, "
+              "the run picks up again when you log in.")
         self.hours_desc = QLabel("")
         self.hours_desc.setObjectName("muted")
         self.hours_desc.setWordWrap(True)
-        form.addRow("", self.hours_desc)
+        g.add("", self.hours_desc, expand=True)
         self.grace = QSpinBox()
         self.grace.setRange(0, 60)
-        self.grace.setMaximumWidth(140)
-        form.addRow("Let checks in progress finish for (minutes)", self.grace)
+        self.grace.setFixedWidth(FIELD_W)
+        g.add("Let checks in progress finish for (minutes)", self.grace,
+              "After the end time, checks already running get this long to finish before they're stopped.")
         self.logged_off = QCheckBox("Also run when nobody is logged in")
-        self.logged_off.setToolTip("Needs the app to be started as administrator once, when you save.")
-        form.addRow("", self.logged_off)
+        g.add("", self.logged_off, "Needs the app to be started as administrator once, when you save.")
         self.task_status = QLabel("")
         self.task_status.setObjectName("muted")
         self.task_status.setWordWrap(True)
-        form.addRow("Task", self.task_status)
+        g.add("Scheduled task", self.task_status, expand=True)
         for w in (self.start_at, self.end_at):
             w.timeChanged.connect(self._update_desc)
         self.end_on.toggled.connect(self._update_desc)
-        lay.addWidget(g)
+        pages["General"].addWidget(g)
 
+        # --- the sections from SPEC, on their tabs
+        tab_of = {sec: tab for tab, secs in TABS for sec in secs}
         for title, fields in SPEC.items():
-            g = QGroupBox(title)
-            form = QFormLayout(g)
-            form.setHorizontalSpacing(18)
+            g = Section(title)
             for sec, key, kind, label, help_, extra in fields:
                 w = self._make(kind, extra)
-                w.setToolTip(help_)
                 self.widgets[(sec, key)] = w
-                lbl = QLabel(label)
-                lbl.setToolTip(help_)
-                if help_ and kind != "bool":
-                    box = QWidget()
-                    bl = QVBoxLayout(box)
-                    bl.setContentsMargins(0, 0, 0, 0)
-                    bl.setSpacing(1)
-                    bl.addWidget(w)
-                    h = QLabel(help_)
-                    h.setObjectName("muted")
-                    h.setWordWrap(True)
-                    bl.addWidget(h)
-                    form.addRow(lbl, box)
-                elif kind == "bool":
+                if kind == "bool":
                     w.setText(label)
-                    if help_:
-                        box = QWidget()
-                        bl = QVBoxLayout(box)
-                        bl.setContentsMargins(0, 0, 0, 0)
-                        bl.setSpacing(1)
-                        bl.addWidget(w)
-                        h = QLabel(help_)
-                        h.setObjectName("muted")
-                        h.setWordWrap(True)
-                        h.setContentsMargins(22, 0, 0, 0)
-                        bl.addWidget(h)
-                        form.addRow("", box)
-                    else:
-                        form.addRow("", w)
+                    g.add("", w, help_)
                 else:
-                    form.addRow(lbl, w)
-            lay.addWidget(g)
+                    g.add(label, w, help_, expand=(kind == "lines"))
+            pages[tab_of.get(title, "General")].addWidget(g)
 
-        g = QGroupBox("Tools")
+        # --- Tools
+        g = Section("Tools")
         self.tools_group = g
-        form = QFormLayout(g)
-        note = QLabel("FrameMedic needs FFmpeg (ffmpeg + ffprobe) and smartmontools (smartctl). Neither is "
-                      "included. Get them from <a href='https://ffmpeg.org/download.html'>ffmpeg.org</a> "
-                      "(or 'winget install Gyan.FFmpeg') and "
-                      "<a href='https://www.smartmontools.org/wiki/Download'>smartmontools.org</a> "
-                      "(or 'winget install smartmontools.smartmontools').<br><br>"
-                      "They're found automatically on PATH and in the usual install folders. If yours are "
-                      "somewhere else, enter the program or the folder it's in (e.g. C:\\ffmpeg or "
-                      "C:\\ffmpeg\\bin), then press <b>Recheck</b>. Leave a box empty to find it automatically.")
+        note = QLabel("Required. Download <a href='https://ffmpeg.org/download.html'>FFmpeg</a> and "
+                      "<a href='https://www.smartmontools.org/wiki/Download'>smartmontools</a>, then leave a box "
+                      "empty to find the tool automatically.")
         note.setWordWrap(True)
         note.setObjectName("muted")
         note.setTextFormat(Qt.RichText)
         note.setOpenExternalLinks(True)
-        form.addRow(note)
+        g.add("", note, "FrameMedic needs FFmpeg (ffmpeg and ffprobe) and smartmontools (smartctl); neither is "
+                        "included. With winget: 'winget install Gyan.FFmpeg' and 'winget install "
+                        "smartmontools.smartmontools'. They're found automatically on PATH and in the usual install "
+                        "folders. If yours are somewhere else, enter the program or the folder it's in (e.g. "
+                        "C:\\ffmpeg or C:\\ffmpeg\\bin), then press Recheck.", expand=True)
         self.tool_edits = {}
         for name in ("ffmpeg", "ffprobe", "smartctl"):
             e = QLineEdit()
@@ -215,26 +247,21 @@ class SettingsPage(QWidget):
             st = QLabel("")
             st.setObjectName("muted")
             st.setWordWrap(True)
-            box = QWidget()
-            bl = QVBoxLayout(box)
-            bl.setContentsMargins(0, 0, 0, 0)
             r = QHBoxLayout()
             r.addWidget(e, 1)
             r.addWidget(b)
             r.addWidget(fb)
-            bl.addLayout(r)
-            bl.addWidget(st)
-            form.addRow(name, box)
+            g.add(name, r, expand=True)
+            g.add("", st, expand=True)
             self.tool_edits[name] = (e, st)
         rc = QPushButton("Recheck")
         rc.setObjectName("primary")
         rc.setToolTip("Save these locations and check that each tool runs")
         rc.clicked.connect(self.recheck_tools)
-        rrow = QHBoxLayout()
-        rrow.addWidget(rc)
-        rrow.addStretch(1)
-        form.addRow("", rrow)
-        lay.addWidget(g)
+        g.add("", rc)
+        pages["Tools"].addWidget(g)
+        for tl in pages.values():
+            tl.addStretch(1)
 
         row = QHBoxLayout()
         save = QPushButton("Save settings")
@@ -245,32 +272,31 @@ class SettingsPage(QWidget):
         row.addStretch(1)
         row.addWidget(reset)
         row.addWidget(save)
-        lay.addSpacing(10)
+        lay.addSpacing(6)
         lay.addLayout(row)
-        lay.addStretch(1)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(page_scroll(inner))
+        outer.addWidget(inner)
 
     @staticmethod
     def _make(kind, extra):
         if kind == "int":
             w = QSpinBox()
             w.setRange(*extra)
-            w.setMaximumWidth(140)
+            w.setFixedWidth(FIELD_W)
         elif kind == "float":
             w = QDoubleSpinBox()
             w.setRange(*extra)
             w.setSingleStep(0.05)
             w.setDecimals(2)
-            w.setMaximumWidth(140)
+            w.setFixedWidth(FIELD_W)
         elif kind == "bool":
             w = QCheckBox()
         elif kind == "combo":
             w = QComboBox()
             for val, text in extra:
                 w.addItem(text, val)
-            w.setMaximumWidth(260)
+            w.setFixedWidth(260)
         elif kind == "time":
             w = QTimeEdit()
             w.setDisplayFormat("HH:mm")
@@ -307,10 +333,8 @@ class SettingsPage(QWidget):
             self.tool_edits[other][0].setText(d)
 
     def focus_tools(self):
-        """Scroll to the Tools section (from the dashboard's missing-tool error)."""
-        sa = self.findChild(QScrollArea)
-        if sa:
-            sa.ensureWidgetVisible(self.tools_group, 0, 40)
+        """Open the Tools tab (from the dashboard's missing-tool error)."""
+        self.tabs.setCurrentIndex(self.tabs.count() - 1)
         self.tool_edits["ffmpeg"][0].setFocus()
 
     def reload(self):
@@ -401,14 +425,13 @@ class SettingsPage(QWidget):
         from .. import active_hours
         self.end_at.setEnabled(self.end_on.isChecked())
         end = self.end_at.time().toString("HH:mm") if self.end_on.isChecked() else ""
-        self.hours_desc.setText(
-            active_hours.describe(self.start_at.time().toString("HH:mm"), end) + "\n\n"
-            "When the end time is reached, checks in progress get a few minutes to finish (or are left for next "
-            "time), a replacement in progress is always completed or undone, and the rest continues at the next "
-            "start. Windows can cross midnight, e.g. 22:00 to 06:00. If the PC restarts during active hours, the "
-            "run picks up again when you log in.")
+        self.hours_desc.setText(active_hours.describe(self.start_at.time().toString("HH:mm"), end))
 
     def refresh_task_status(self):
+        if os.environ.get("FRAMEMEDIC_DEMO") == "1":       # screenshots: not this PC's real task
+            self._show_task({"installed": True, "state": "Ready", "next_run": "at the start time", "last_run": "-",
+                             "last_result": "0"})
+            return
         run_job(self, scheduler.status, on_done=self._show_task)
 
     def _show_task(self, st):

@@ -8,14 +8,14 @@ from .. import reports
 
 # FrameMedic brand: teal. Light: white text on teal 700 (5.4:1). Dark: near-black text on teal 400.
 LIGHT = {
-    "page": "#f4f7f7", "surface": "#ffffff", "ink": "#172120", "ink2": "#5f6b6a", "grid": "#e5eaea",
+    "page": "#f4f7f7", "surface": "#ffffff", "ink": "#172120", "ink2": "#5f6b6a", "grid": "#e5eaea", "divider": "#cfd8d7",
     "axis": "#c0c9c8", "border": "#dfe6e5", "accent": "#0f766e", "accent_ink": "#ffffff",
     "nav": "#e9f0ef", "nav_sel": "#cdeae6", "hover": "#eef4f3", "brand": "#0f766e",
     "status": reports.STATUS, "series": reports.SERIES,
     "banner_warn": "#fff4d6", "banner_err": "#fde3e3", "banner_info": "#e3f3f1",
 }
 DARK = {
-    "page": "#0a0e0e", "surface": "#161c1c", "ink": "#e9efee", "ink2": "#95a3a1", "grid": "#2b3433",
+    "page": "#0a0e0e", "surface": "#161c1c", "ink": "#e9efee", "ink2": "#95a3a1", "grid": "#2b3433", "divider": "#3c4745",
     "axis": "#45504f", "border": "#26302f", "accent": "#2bb3a3", "accent_ink": "#06201d",
     "nav": "#0f1514", "nav_sel": "#123a36", "hover": "#1d2625", "brand": "#2bb3a3",
     "status": reports.STATUS_DARK, "series": reports.SERIES_DARK,
@@ -141,10 +141,20 @@ QPushButton::menu-indicator {{ image: url({t['arrows']['down']}); subcontrol-pos
 QGroupBox {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 10px; margin-top: 14px; padding: 14px 12px 10px 12px; font-weight: 600; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; }}
 QGroupBox QLabel, QGroupBox QCheckBox, QGroupBox QRadioButton {{ font-weight: normal; }}
-QTableView {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 8px; gridline-color: {t['grid']};
+QTableView {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 8px; gridline-color: {t['divider']};
   selection-background-color: {t['nav_sel']}; selection-color: {t['ink']}; }}
-QHeaderView::section {{ background: {t['surface']}; color: {t['ink2']}; border: none; border-bottom: 1px solid {t['grid']};
-  padding: 6px 8px; font-weight: 600; }}
+QHeaderView::section {{ background: {t['surface']}; color: {t['ink2']}; border: none;
+  border-bottom: 1px solid {t['axis']}; border-right: 1px solid {t['axis']}; padding: 6px 8px; font-weight: 600; }}
+QHeaderView::section:last {{ border-right: none; }}
+QLabel#infoHint {{ color: {t['ink2']}; border: 1px solid {t['axis']}; border-radius: 8px; font-weight: 700;
+  font-size: 10px; font-family: Georgia, serif; background: {t['surface']}; }}
+QLabel#infoHint:hover {{ color: {t['accent']}; border-color: {t['accent']}; }}
+QTabWidget::pane {{ border: none; }}
+QTabBar::tab {{ background: transparent; color: {t['ink2']}; padding: 8px 18px; border: none;
+  border-bottom: 2px solid transparent; margin-right: 4px; }}
+QTabBar::tab:selected {{ color: {t['ink']}; border-bottom: 2px solid {t['accent']}; font-weight: 600; }}
+QTabBar::tab:hover {{ color: {t['ink']}; }}
+QHeaderView::section:hover {{ color: {t['ink']}; }}
 QProgressBar {{ border: none; background: {t['grid']}; border-radius: 3px; height: 6px; text-align: center; }}
 QProgressBar::chunk {{ background: {t['accent']}; border-radius: 3px; }}
 QCheckBox::indicator:checked {{ background: {t['accent']}; border: 1px solid {t['accent']}; image: url({t['arrows']['check']}); }}

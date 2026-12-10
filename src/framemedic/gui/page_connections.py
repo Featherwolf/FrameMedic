@@ -59,11 +59,8 @@ class ConnectionDialog(QDialog):
         gl.addWidget(hint)
         self.libs = QTableWidget(0, 3)
         self.libs.setHorizontalHeaderLabels(["Scan", f"Folder in {kind}", "Same folder on this PC (if different)"])
-        self.libs.verticalHeader().hide()
-        h = self.libs.horizontalHeader()
-        h.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(1, QHeaderView.Stretch)
-        h.setSectionResizeMode(2, QHeaderView.Stretch)
+        from .tables import setup_table
+        setup_table(self.libs, "connection_libraries", defaults={0: 60, 1: 300}, select_rows=False, editable=True)
         gl.addWidget(self.libs)
         lay.addWidget(g, 1)
         self._fill_libs()
@@ -177,14 +174,9 @@ class ConnectionsPage(QWidget):
         c = Card("Sonarr and Radarr")
         self.t = QTableWidget(0, 6)
         self.t.setHorizontalHeaderLabels(["Status", "Name", "Type", "URL", "Library folders", "Key"])
-        self.t.verticalHeader().hide()
-        self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.t.setShowGrid(False)
+        from .tables import setup_table
+        self.t_cw = setup_table(self.t, "connections")
         self.t.setMinimumHeight(180)
-        h = self.t.horizontalHeader()
-        h.setSectionResizeMode(QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(4, QHeaderView.Stretch)
         self.t.doubleClicked.connect(lambda _: self.edit())
         c.add(self.t)
         row = QHBoxLayout()
@@ -229,6 +221,7 @@ class ConnectionsPage(QWidget):
     def reload(self):
         s = settings_mod.load()
         self.t.setRowCount(0)
+        self.t_cw.fit_soon()
         from . import theme
         for conn in s["connections"]:
             i = self.t.rowCount()

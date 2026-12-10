@@ -32,13 +32,8 @@ class JunkDialog(QDialog):
         lay.addWidget(note)
         self.t = QTableWidget(0, 4)
         self.t.setHorizontalHeaderLabels(["Kind", "File", "Size", "First seen"])
-        self.t.verticalHeader().hide()
-        self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.t.setShowGrid(False)
-        h = self.t.horizontalHeader()
-        h.setSectionResizeMode(QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(1, QHeaderView.Stretch)
+        from .tables import setup_table
+        self.t_cw = setup_table(self.t, "junk", defaults={0: 110, 1: 520, 2: 90})
         lay.addWidget(self.t, 1)
         row = QHBoxLayout()
         for text, fn in (("Open folder", self.open_folder), ("Copy path", self.copy),
@@ -55,6 +50,7 @@ class JunkDialog(QDialog):
 
     def load(self):
         self.t.setRowCount(0)
+        self.t_cw.fit_soon()
         for j in self.con.execute("SELECT * FROM junk ORDER BY kind, path"):
             if not os.path.exists(j["path"]) and os.environ.get("FRAMEMEDIC_DEMO") != "1":
                 continue

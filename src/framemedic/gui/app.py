@@ -143,7 +143,8 @@ class MainWindow(QMainWindow):
         self.pages["replacements"].retry = self.check_connections
         self.pages["replacements"].open_connections = lambda: self.go_to("connections")
         from .. import health
-        self.health = health.load()
+        self._demo = os.environ.get("FRAMEMEDIC_DEMO") == "1"     # screenshots: invented connections
+        self.health = {} if self._demo else health.load()
         self._health_busy = False
         self.pages["connections"].health = self.health
         self.pages["replacements"].show_health(self.health)
@@ -460,7 +461,7 @@ class MainWindow(QMainWindow):
         """Check Sonarr/Radarr/Plex in the background and show the result everywhere."""
         from .. import health
         from .worker import run_job
-        if self._health_busy:
+        if self._health_busy or self._demo:
             return
         self._health_busy = True
 
