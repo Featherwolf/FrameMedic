@@ -211,6 +211,14 @@ class DashboardPage(QWidget):
             txt = QLabel(f["text"])
             txt.setWordWrap(True)
             h.addWidget(txt, 1)
+            if f["level"] == "tip" and f.get("id"):
+                x = QPushButton("\u2715")
+                x.setObjectName("dismiss")
+                x.setFixedSize(26, 26)
+                x.setToolTip("Dismiss this tip; it won't come back (Settings > General can bring tips back)")
+                x.clicked.connect(lambda _=False, tid=f["id"]: self._dismiss_tip(tid))
+            else:
+                x = None
             if f.get("page") == "fix:task":
                 b = QPushButton("Point it here" if "different copy" in f["text"] else "Create it")
                 b.setToolTip("Set the nightly task to start this copy of FrameMedic with your current active hours")
@@ -220,8 +228,19 @@ class DashboardPage(QWidget):
                 b = QPushButton(f"Open {pages[f['page']]}")
                 b.clicked.connect(lambda _=False, p=f["page"]: self.navigate.emit(p))
                 h.addWidget(b, 0, Qt.AlignTop)
+            if x is not None:
+                h.addWidget(x, 0, Qt.AlignTop)
             self.setup_rows.addWidget(row)
         self.setup_card.show()
+
+    def _dismiss_tip(self, tip_id: str):
+        from .. import settings as settings_mod
+        s = settings_mod.load()
+        d = s["ui"].setdefault("dismissed_tips", [])
+        if tip_id not in d:
+            d.append(tip_id)
+        settings_mod.save(s)
+        self.refresh_again and self.refresh_again()
 
     MAX_BANNERS = 3
     NOTICE_ORDER = {"err": 0, "warn": 1, "update": 2, "info": 3}

@@ -70,6 +70,14 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     def add(level, text, page=None):
         out.append({"level": level, "text": text, "page": page})
 
+    ui = s.get("ui", {})
+    hidden_tips = set(ui.get("dismissed_tips") or [])
+
+    def add_tip(tip_id, text, page=None):
+        """Tips can be dismissed one by one, or turned off altogether (Settings > General)."""
+        if ui.get("show_tips", True) and tip_id not in hidden_tips:
+            out.append({"level": "tip", "text": text, "page": page, "id": tip_id})
+
     conns = [c for c in s["connections"] if c.get("enabled", True)]
     # demo data (tools/demo_data.py) uses invented folders and no keys: skip checks of this PC
     demo = os.environ.get("FRAMEMEDIC_DEMO") == "1"
@@ -108,7 +116,7 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     # --- schedule
     sch = s["schedule"]
     if not sch.get("enabled"):
-        add("tip", "Automatic runs are off. Turn on 'Run automatically every day' under FrameMedic active hours "
+        add_tip("schedule_off", "Automatic runs are off. Turn on 'Run automatically every day' under FrameMedic active hours "
                    "so checks keep going on their own.", "settings")
     elif check_task:
         st = _task_status()
@@ -145,23 +153,23 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     nights = estimate_nights(summary, s)
     if nights and nights > 30:
         unit = "nights" if mins else "days of continuous running"
-        add("tip", f"At the measured pace the deep checks still need about {nights:.0f} {unit}. To speed up: "
+        add_tip("slow_backlog", f"At the measured pace the deep checks still need about {nights:.0f} {unit}. To speed up: "
                    "check more files at once (Performance), widen FrameMedic active hours, or make sure GPU "
                    "decoding is on.", "settings")
     if not s["checks"].get("hwaccel"):
-        add("tip", "GPU decoding is off. Turning it on makes HD/4K checks several times faster and leaves the "
+        add_tip("gpu_off", "GPU decoding is off. Turning it on makes HD/4K checks several times faster and leaves the "
                    "CPU free for Plex.", "settings")
     # --- replacement mode
     corrupt = (summary.get("counts") or {}).get("corrupt", 0)
     if s["mode"] != "replace" and corrupt and conns:
-        add("tip", f"{corrupt} corrupt file(s) are waiting. When you're happy with what FrameMedic flags, switch "
+        add_tip("report_mode", f"{corrupt} corrupt file(s) are waiting. When you're happy with what FrameMedic flags, switch "
                    "Settings > Mode to Auto-replace to have Sonarr/Radarr download new copies.", "settings")
     # --- optional features
     if not s["plex"].get("enabled"):
-        add("tip", "Connect Plex to check files Plex couldn't play first, and to pause while Plex is transcoding.",
+        add_tip("plex_off", "Connect Plex to check files Plex couldn't play first, and to pause while Plex is transcoding.",
             "connections")
     if not s["fingerprint"].get("enabled"):
-        add("tip", "Checksums are off, so silent corruption (bitrot) can't be detected.", "settings")
+        add_tip("checksums_off", "Checksums are off, so silent corruption (bitrot) can't be detected.", "settings")
     # --- reachability (checked in the background; see health.py)
     if not demo:
         from . import health
@@ -176,7 +184,7 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
         elif d["status"] == "warning":
             add("warning", f"Drive {d['model'] or d['disk']}: {d['detail']}.", "drives")
     if ctx.tools.get("smartctl") and not is_admin() and drives and any("Windows]" in (d["detail"] or "") for d in drives):
-        add("tip", "Some disks only have basic health data. Start FrameMedic as administrator once in a while "
+        add_tip("smart_basic", "Some disks only have basic health data. Start FrameMedic as administrator once in a while "
                    "for full SMART readings.", "drives")
     order = {"problem": 0, "warning": 1, "tip": 2}
     out.sort(key=lambda f: order[f["level"]])

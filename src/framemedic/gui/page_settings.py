@@ -64,6 +64,13 @@ SPEC = {
         ("junk", "enabled", "bool", "Look for junk and leftovers in library folders",
          "Programs, shortcuts, partial downloads and leftover archives. Nothing is deleted or moved automatically.", None),
     ],
+    "Window & tips": [
+        ("ui", "close_to_tray", "bool", "Keep running in the notification area when the window is closed",
+         "Scans carry on in the background. Right-click the FrameMedic icon near the clock to open it or quit. "
+         "When off, closing the window quits FrameMedic (after asking, if a scan is running).", None),
+        ("ui", "show_tips", "bool", "Show tips in the Setup check",
+         "Suggestions for getting more out of FrameMedic. Problems and warnings are always shown.", None),
+    ],
     "Updates": [
         ("updates", "check_on_start", "bool", "Check for new versions at start-up",
          "At most once a day, from the project's GitHub releases. Nothing is installed without asking.", None),
@@ -85,7 +92,7 @@ SPEC = {
 
 
 TABS = [
-    ("General", ["Performance", "Updates"]),
+    ("General", ["Window & tips", "Performance", "Updates"]),
     ("Checks", ["Checks", "Content checks", "Tolerances", "Re-checking"]),
     ("Replacement", ["Replacement", "Junk & leftovers"]),
     ("Integrity", ["Silent corruption (checksums)", "Drive health"]),
@@ -207,8 +214,10 @@ class SettingsPage(QWidget):
 
         # --- the sections from SPEC, on their tabs
         tab_of = {sec: tab for tab, secs in TABS for sec in secs}
+        self.sections = {}
         for title, fields in SPEC.items():
             g = Section(title)
+            self.sections[title] = g
             for sec, key, kind, label, help_, extra in fields:
                 w = self._make(kind, extra)
                 self.widgets[(sec, key)] = w
@@ -218,6 +227,10 @@ class SettingsPage(QWidget):
                 else:
                     g.add(label, w, help_, expand=(kind == "lines"))
             pages[tab_of.get(title, "General")].addWidget(g)
+
+        self.restore_tips = QPushButton("Show dismissed tips again")
+        self.restore_tips.clicked.connect(self._restore_tips)
+        self.sections["Window & tips"].add("", self.restore_tips)
 
         # --- Tools
         g = Section("Tools")
@@ -367,6 +380,7 @@ class SettingsPage(QWidget):
             e.setText(s["tools"].get(name, ""))
         self._show_tools(s["tools"])
         self.refresh_task_status()
+        self.reload_tip_button()
 
     def _show_tools(self, tools_cfg, after=None):
         """Check each tool in the background (it runs them to read their versions) and show the result."""
@@ -426,6 +440,19 @@ class SettingsPage(QWidget):
         self.end_at.setEnabled(self.end_on.isChecked())
         end = self.end_at.time().toString("HH:mm") if self.end_on.isChecked() else ""
         self.hours_desc.setText(active_hours.describe(self.start_at.time().toString("HH:mm"), end))
+
+    def _restore_tips(self):
+        s = settings_mod.load()
+        n = len(s["ui"].get("dismissed_tips") or [])
+        s["ui"]["dismissed_tips"] = []
+        settings_mod.save(s)
+        self.restore_tips.setEnabled(False)
+        self.changed.emit()
+        info(self, "Tips", f"{n} dismissed tip(s) will show again where they still apply." if n else
+             "No tips were dismissed.")
+
+    def reload_tip_button(self):
+        self.restore_tips.setEnabled(bool(settings_mod.load()["ui"].get("dismissed_tips")))
 
     def refresh_task_status(self):
         if os.environ.get("FRAMEMEDIC_DEMO") == "1":       # screenshots: not this PC's real task

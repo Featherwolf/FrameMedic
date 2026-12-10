@@ -79,6 +79,9 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
   - a scheduled task that's missing or points at an old copy
   - a slow backlog, or GPU decoding switched off
   - low disk space or a drive warning
+- **Lives in the notification area.** Closing the window keeps FrameMedic running near the clock, so a
+  scan carries on; right-click the icon to open it, run or stop a scan, or quit. The nightly run shows
+  the icon too, with its progress and a Stop option.
 - **Connection watch.** Sonarr, Radarr and Plex are checked every few minutes. If one can't be reached,
   Connections and Replacements say why and what to check, with a **Try again** button, and a red **!**
   marks every sidebar page that has something to fix.
@@ -192,7 +195,7 @@ turned on automatic runs.
 ## Command line
 
 ```
-FrameMedic.exe run [--quick] [--report-only] [--ignore-hours] [--minutes N] [--sample N]
+FrameMedic.exe run [--quick] [--report-only] [--ignore-hours] [--minutes N] [--sample N] [--no-tray]
 FrameMedic.exe status
 FrameMedic.exe check "D:\TV\Show\Season 1\file.mkv"
 FrameMedic.exe export html|pdf|csv [--what flagged|all|replacements|runs|junk] [--out FILE]

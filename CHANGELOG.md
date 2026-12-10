@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.12
+
+- **Notification-area icon.** FrameMedic shows an icon near the clock while it runs:
+  - Closing the window keeps FrameMedic running there, so a scan carries on in the background.
+    Right-click the icon to open the window, run or stop a scan, or quit. Settings > General can
+    switch this off.
+  - The nightly run shows the icon too (when you're logged in), with its progress, a Stop option, and
+    a notice when it finds new problems.
+  - While the window is open, it shows the nightly run and can stop it.
+  - Starting FrameMedic again brings the open window forward instead of opening a second copy.
+- **Tips can be dismissed.** Each tip in the Setup check has a ✕; a dismissed tip doesn't come back.
+  Settings > General can turn tips off altogether, or bring dismissed ones back. Problems and warnings
+  are always shown.
+- `run --no-tray` runs without the icon.
+
 ## 0.1.11
 
 - **Clearer tables you can resize.** Every table has visible column dividers. Drag a divider to change

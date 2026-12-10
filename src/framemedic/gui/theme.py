@@ -149,6 +149,8 @@ QHeaderView::section:last {{ border-right: none; }}
 QLabel#infoHint {{ color: {t['ink2']}; border: 1px solid {t['axis']}; border-radius: 8px; font-weight: 700;
   font-size: 10px; font-family: Georgia, serif; background: {t['surface']}; }}
 QLabel#infoHint:hover {{ color: {t['accent']}; border-color: {t['accent']}; }}
+QPushButton#dismiss {{ padding: 0; border: none; background: transparent; color: {t['ink2']}; font-size: 13px; }}
+QPushButton#dismiss:hover {{ color: {t['ink']}; background: {t['grid']}; border-radius: 13px; }}
 QTabWidget::pane {{ border: none; }}
 QTabBar::tab {{ background: transparent; color: {t['ink2']}; padding: 8px 18px; border: none;
   border-bottom: 2px solid transparent; margin-right: 4px; }}

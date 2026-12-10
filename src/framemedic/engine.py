@@ -289,6 +289,9 @@ class Budget:
         self._last_plex = 0.0
 
     def expired(self) -> bool:
+        if not self.ctx.cancel.is_set() and stop_requested():
+            log.info("stop requested from the FrameMedic window or tray")
+            self.ctx.cancel.set()
         if self.ctx.cancel.is_set():
             self.reason = self.reason or "user"
             return True
@@ -972,18 +975,23 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
 class RunLock:
     """Only one run at a time; the OS releases it if the process dies."""
 
-    def __init__(self):
+    def __init__(self, wait: float = 0.0):
         self.f = open(os.path.join(paths.sub("state"), "run.lock"), "a+")
+        self.wait = wait        # a real run retries briefly: the window may be checking the lock right then
 
     def __enter__(self):
         import msvcrt
-        try:
-            self.f.seek(0)
-            msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            self.f.close()
-            raise SetupError("Another scan is already running.") from None
-        return self
+        until = time.time() + self.wait
+        while True:
+            try:
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+                return self
+            except OSError:
+                if time.time() >= until:
+                    self.f.close()
+                    raise SetupError("Another scan is already running.") from None
+                time.sleep(0.2)
 
     def __exit__(self, *a):
         import msvcrt
@@ -993,6 +1001,26 @@ class RunLock:
         except OSError:
             pass
         self.f.close()
+
+
+def request_stop() -> None:
+    """Ask the run going on in another FrameMedic process (e.g. the nightly task) to stop gracefully."""
+    try:
+        with open(paths.stop_request_file(), "w", encoding="utf-8") as f:
+            f.write(str(now()))
+    except OSError:
+        pass
+
+
+def stop_requested() -> bool:
+    return os.path.exists(paths.stop_request_file())
+
+
+def clear_stop_request() -> None:
+    try:
+        os.remove(paths.stop_request_file())
+    except OSError:
+        pass
 
 
 def run_active() -> bool:
@@ -1018,7 +1046,8 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
     mode = "report" if report_only else ctx.cfg["mode"]
     sched = ctx.cfg["schedule"]
     proc.ABORT.clear()
-    with RunLock():
+    with RunLock(wait=5):
+        clear_stop_request()          # a stale request from an earlier run must not stop this one
         con = store.connect()
         try:
             mark_interrupted_runs(con)
@@ -1108,6 +1137,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             return stats
         finally:
             proc.ABORT.clear()
+            clear_stop_request()
             con.close()
 
 

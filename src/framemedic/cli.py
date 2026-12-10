@@ -29,14 +29,36 @@ def _ctx():
     return engine.Context(settings_mod.load())
 
 
+def _tray_wanted(ctx, a) -> bool:
+    """Show a notification-area icon for this run: only on a normal desktop, and only when the run will
+    actually do something (the log-on trigger outside active hours exits straight away)."""
+    import datetime as dt
+    from . import active_hours, proc
+    if not proc.interactive_desktop():
+        return False
+    sch = ctx.cfg["schedule"]
+    return bool(a.ignore_hours or a.minutes or
+                active_hours.in_window(dt.datetime.now(), sch["start_at"], sch.get("end_at")))
+
+
 def cmd_run(a):
     from .proc import hold_app_mutex
     hold_app_mutex()
     ctx = _ctx()
     from .proc import lower_own_priority
     lower_own_priority()
-    st = engine.run(ctx, report_only=a.report_only, minutes=a.minutes, sample=a.sample,
-                    respect_hours=not a.ignore_hours, quick_only=a.quick)
+    def call():
+        return engine.run(ctx, report_only=a.report_only, minutes=a.minutes, sample=a.sample,
+                          respect_hours=not a.ignore_hours, quick_only=a.quick)
+    st = None
+    if not a.no_tray and _tray_wanted(ctx, a):
+        try:
+            from .gui.tray_run import run_with_tray
+            st = run_with_tray(ctx, call)
+        except ImportError:
+            st = None
+    if st is None:
+        st = call()
     if st.get("status") == "outside_hours":
         print(f"outside FrameMedic active hours; next window starts {fmt_ts(st['resume_at'])} "
               "(use --ignore-hours to run anyway)")
@@ -242,6 +264,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--minutes", type=float, help="time limit instead of FrameMedic active hours")
     p.add_argument("--ignore-hours", action="store_true", help="run now even outside active hours, no end time")
     p.add_argument("--quick", action="store_true", help="only the quick check of every file (fast first pass)")
+    p.add_argument("--no-tray", action="store_true", help="don't show the notification-area icon")
     p.add_argument("--sample", type=int, help="check only N random files")
     p = sub.add_parser("check", help="check one file and print details")
     p.add_argument("path")

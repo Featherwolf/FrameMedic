@@ -98,6 +98,8 @@ DEFAULTS: dict = {
     "smart": {"enabled": True, "pause_replacements_if_failing": True},
     # In-app updates from the project's GitHub releases
     "updates": {"check_on_start": True},
+    # The window and the Setup check
+    "ui": {"close_to_tray": True, "show_tips": True, "dismissed_tips": []},
 }
 
 

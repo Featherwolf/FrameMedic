@@ -112,6 +112,98 @@ APP_MUTEX = "FrameMedicApp"     # the installer waits while this exists (see ins
 _mutex_handle = None
 
 
+GUI_MUTEX = "FrameMedicWindow"   # held while the FrameMedic window (the GUI) is open
+_gui_mutex = None
+
+
+def hold_gui_mutex() -> None:
+    global _gui_mutex
+    if os.name != "nt" or _gui_mutex:
+        return
+    try:
+        _gui_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, GUI_MUTEX)
+    except Exception:
+        pass
+
+
+def gui_running() -> bool:
+    """Is the FrameMedic window open (in this Windows session)?"""
+    if os.name != "nt":
+        return False
+    try:
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenMutexW(0x00100000, False, GUI_MUTEX)      # SYNCHRONIZE
+        if h:
+            k32.CloseHandle(h)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+class WindowInstance:
+    """One FrameMedic window per user and data folder. The first window owns a named Windows event; starting
+    FrameMedic again sets that event (so the open window comes forward) and exits."""
+
+    def __init__(self, handle):
+        self.h = handle
+
+    def show_requested(self) -> bool:
+        if not self.h:
+            return False
+        return ctypes.windll.kernel32.WaitForSingleObject(self.h, 0) == 0     # WAIT_OBJECT_0 (auto-reset)
+
+
+def _instance_event_name() -> str:
+    import getpass
+    import hashlib
+    from . import paths
+    key = hashlib.sha1(os.path.normcase(paths.home()).encode()).hexdigest()[:10]
+    return f"Local\\FrameMedicWindow-{getpass.getuser()}-{key}"
+
+
+def claim_window() -> "WindowInstance | None":
+    """WindowInstance for the first window; None (after asking the open one to come forward) otherwise."""
+    if os.name != "nt":
+        return WindowInstance(None)
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateEventW.restype = ctypes.c_void_p
+    k32.SetEvent.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    h = k32.CreateEventW(None, False, False, _instance_event_name())        # auto-reset, not signalled
+    if not h:
+        return WindowInstance(None)
+    if ctypes.get_last_error() == 183:          # ERROR_ALREADY_EXISTS: a window is open already
+        k32.SetEvent(h)
+        k32.CloseHandle(h)
+        return None
+    ctypes.windll.kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    return WindowInstance(h)
+
+
+def interactive_desktop() -> bool:
+    """True when this process can show things on the user's desktop (a normal log-on session). False for a
+    task that runs while nobody is logged in: creating windows there must be avoided."""
+    if os.name != "nt":
+        return False
+    try:
+        from ctypes import wintypes
+
+        class USEROBJECTFLAGS(ctypes.Structure):
+            _fields_ = [("fInherit", wintypes.BOOL), ("fReserved", wintypes.BOOL), ("dwFlags", wintypes.DWORD)]
+        u32 = ctypes.windll.user32
+        u32.GetProcessWindowStation.restype = wintypes.HANDLE
+        u32.GetUserObjectInformationW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                                  ctypes.POINTER(wintypes.DWORD)]
+        ws = u32.GetProcessWindowStation()
+        f, n = USEROBJECTFLAGS(), wintypes.DWORD()
+        if not ws or not u32.GetUserObjectInformationW(ws, 1, ctypes.byref(f), ctypes.sizeof(f), ctypes.byref(n)):
+            return False
+        return bool(f.dwFlags & 0x0001)                     # WSF_VISIBLE
+    except Exception:
+        return False
+
+
 def hold_app_mutex() -> None:
     """Announce that FrameMedic is running, for the installer/uninstaller. Held until the process exits."""
     global _mutex_handle

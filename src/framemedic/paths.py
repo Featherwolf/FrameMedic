@@ -27,6 +27,11 @@ def db_file() -> str:
     return os.path.join(sub("state"), "library.db")
 
 
+def stop_request_file() -> str:
+    """Written by the app or a tray menu to ask a run in another process to stop."""
+    return os.path.join(sub("state"), "STOP-REQUEST")
+
+
 def brake_file() -> str:
     return os.path.join(sub("state"), "BRAKE.txt")
 

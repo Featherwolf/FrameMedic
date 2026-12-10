@@ -176,6 +176,8 @@ class MainWindow(QMainWindow):
         self._update_info = None
         QTimer.singleShot(4000, self.background_update_check)
         QTimer.singleShot(2500, self.startup_task_repair)
+        self._quitting = False
+        self._setup_tray()
         QTimer.singleShot(1500, self.check_connections)
         self.health_timer = QTimer(self, interval=5 * 60 * 1000, timeout=self.check_connections)
         self.health_timer.start()
@@ -297,6 +299,8 @@ class MainWindow(QMainWindow):
             self.phase.setText("Stopping now...")
 
     def on_progress(self, phase, done, total, current):
+        from .tray_run import describe
+        self._update_tray("scanning, " + describe(phase, done, total, current))
         names = {"inventory": "Listing files", "plex": "Asking Plex", "drives": "Drive health",
                  "replace": "Replacements", "paused": "Paused", "done": "Finished", "stopping": "Stopping"}
         self.phase.setText(names.get(phase, phase) + (f"  {done:,}/{total:,}" if total else ""))
@@ -308,6 +312,7 @@ class MainWindow(QMainWindow):
         self.current.setText(current)
 
     def _end_scan(self):
+        QTimer.singleShot(0, self._update_tray)
         self.refresh_timer.stop()
         self.run_btn.setEnabled(True)
         self.run_menu.setEnabled(True)
@@ -529,6 +534,11 @@ class MainWindow(QMainWindow):
 
     def update_badges(self):
         from .widgets import ERROR_ROLE
+        if not (self.worker and self.worker.isRunning()):
+            try:
+                self._update_tray()
+            except Exception:
+                pass
         try:
             errs = self.page_errors()
         except Exception as e:  # badges must never take the window down
@@ -602,7 +612,7 @@ class MainWindow(QMainWindow):
         from .. import updater
         d = UpdateDialog(self, info, scan_running=lambda: bool(self.worker and self.worker.isRunning()))
         d.restart_requested.connect(self.restart_into)
-        d.quit_requested.connect(lambda: QApplication.instance().quit())
+        d.quit_requested.connect(lambda: self.quit_app(force=True))
         d.exec()
         self.set_update_available(updater.pending_update())    # checked, skipped or still pending
 
@@ -611,17 +621,97 @@ class MainWindow(QMainWindow):
         engine.log.info("restarting into the updated version")
         updater.relaunch(exe)
         self._restarting = True
+        self.quit_app(force=True)
+
+    # ---- notification area (tray)
+    def _setup_tray(self):
+        from PySide6.QtWidgets import QSystemTrayIcon
+        self.tray = None
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QSystemTrayIcon(icon.app_icon(), self)
+        m = QMenu(self)
+        m.addAction("Open FrameMedic", self.show_window)
+        m.addSeparator()
+        self.tray_run = m.addAction("Run now", self._tray_run_or_stop)
+        self.tray_quick = m.addAction("Quick check everything now",
+                                      lambda: self.start_scan(respect_hours=False, quick_only=True))
+        self.tray_stop_bg = m.addAction("Stop the nightly run (progress is saved)", self._stop_background_run)
+        self.tray_stop_bg.setVisible(False)
+        m.addSeparator()
+        m.addAction("Quit FrameMedic", self.quit_app)
+        self.tray.setContextMenu(m)
+        self.tray.activated.connect(lambda r: self.show_window() if r in (QSystemTrayIcon.Trigger,
+                                                                          QSystemTrayIcon.DoubleClick) else None)
+        self._update_tray()
+        self.tray.show()
+
+    def _update_tray(self, text: str | None = None):
+        if not getattr(self, "tray", None):
+            return
+        mine = bool(self.worker and self.worker.isRunning())
+        background = not mine and engine.run_active()
+        self.tray_run.setText("Stop the scan" if mine else "Run now")
+        self.tray_run.setEnabled(not background)
+        self.tray_quick.setEnabled(not mine and not background)
+        self.tray_stop_bg.setVisible(background)
+        if text is None:
+            text = "scanning" if mine else ("nightly run in progress" if background else "idle")
+        self.tray.setToolTip(f"{APP_NAME}: {text}"[:127])
+
+    def _tray_run_or_stop(self):
+        if self.worker and self.worker.isRunning():
+            self.stop_scan()
+        else:
+            self.start_scan(respect_hours=False)
+
+    def _stop_background_run(self):
+        engine.request_stop()
+        self.tray_stop_bg.setEnabled(False)
+        self.tray_stop_bg.setText("Stopping the nightly run...")
+        self.phase.setText("Asked the nightly run to stop after the checks in progress (progress is saved).")
+
+    def show_window(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def quit_app(self, force: bool = False):
+        """Really quit (the tray's Quit, or an update): the window's X only hides it, by default."""
+        if not force and self.worker and self.worker.isRunning():
+            self.show_window()
+            if not confirm(self, "Scan running", "A scan is running. Stop it and quit? Progress is saved.",
+                           "Stop and quit"):
+                return
+        if self.worker and self.worker.isRunning():
+            self.worker.cancel()
+            self.worker.wait(60000)
+        self._quitting = True
+        if getattr(self, "tray", None):
+            self.tray.hide()
+        engine.log.removeHandler(self.bridge)
         QApplication.instance().quit()
 
     def closeEvent(self, e):
-        if self.worker and self.worker.isRunning():
-            if not confirm(self, "Scan running", "A scan is running. Stop it and quit?", "Stop and quit"):
-                e.ignore()
-                return
-            self.worker.cancel()
-            self.worker.wait(60000)
-        engine.log.removeHandler(self.bridge)
-        e.accept()
+        if self._quitting or getattr(self, "_restarting", False):
+            e.accept()
+            return
+        ui = settings_mod.load().get("ui", {})
+        if ui.get("close_to_tray", True) and getattr(self, "tray", None):
+            e.ignore()
+            self.hide()
+            if not ui.get("tray_hint_shown"):
+                scanning = bool(self.worker and self.worker.isRunning())
+                self.tray.showMessage(APP_NAME, ("The scan carries on in the background. " if scanning else "") +
+                                      "FrameMedic is still running in the notification area. Right-click its "
+                                      "icon to open it or quit. (You can change this in Settings.)",
+                                      QSystemTrayIcon_Information(), 8000)
+                s = settings_mod.load()
+                s["ui"]["tray_hint_shown"] = True
+                settings_mod.save(s)
+            return
+        e.ignore()
+        self.quit_app()
 
 
 def _notices() -> str:
@@ -634,6 +724,11 @@ def _notices() -> str:
     return "Third-party notices: see THIRD_PARTY_NOTICES.md in the source repository."
 
 
+def QSystemTrayIcon_Information():
+    from PySide6.QtWidgets import QSystemTrayIcon
+    return QSystemTrayIcon.Information
+
+
 def main() -> int:
     if os.name == "nt":
         try:
@@ -644,6 +739,7 @@ def main() -> int:
     engine.setup_logging()
     from .. import proc
     proc.hold_app_mutex()
+    proc.hold_gui_mutex()
     try:
         from .. import updater
         updater.cleanup_after_update()
@@ -651,8 +747,17 @@ def main() -> int:
         pass
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    # one window per user and data folder: starting FrameMedic again brings the open one (perhaps hidden
+    # in the tray) forward
+    instance = proc.claim_window()
+    if instance is None:
+        return 0
+    app.setQuitOnLastWindowClosed(False)        # the window may live on in the tray; quitting is explicit
     app.setWindowIcon(icon.app_icon())
     theme.apply(app)
     w = MainWindow()
+    w._instance = instance
+    w._show_watch = QTimer(w, interval=400, timeout=lambda: instance.show_requested() and w.show_window())
+    w._show_watch.start()
     w.show()
     return app.exec()

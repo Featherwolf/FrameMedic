@@ -1,0 +1,82 @@
+"""Closing the window hides it to the notification area (by default); Quit really quits; tips dismiss."""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+try:
+    from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+except ImportError:
+    QApplication = None
+
+
+@unittest.skipIf(QApplication is None, "PySide6 not installed")
+class TestWindowClose(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        self._env = {k: os.environ.get(k) for k in ("FRAMEMEDIC_HOME", "FRAMEMEDIC_DEMO")}
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-window-")
+        os.environ["FRAMEMEDIC_DEMO"] = "1"       # no network checks, no real scheduled task
+        self._avail = QSystemTrayIcon.isSystemTrayAvailable
+        QSystemTrayIcon.isSystemTrayAvailable = staticmethod(lambda: True)
+        from framemedic.gui import app as gapp
+        self.gapp = gapp
+        self._patched = {n: getattr(gapp.MainWindow, n) for n in ("first_run_hint", "background_update_check")}
+        gapp.MainWindow.first_run_hint = lambda self: None
+        gapp.MainWindow.background_update_check = lambda self: None
+        self.quits = []
+        self._quit = QApplication.quit
+        QApplication.quit = staticmethod(lambda: self.quits.append(1))
+
+    def tearDown(self):
+        QApplication.quit = self._quit
+        QSystemTrayIcon.isSystemTrayAvailable = self._avail
+        for n, f in self._patched.items():
+            setattr(self.gapp.MainWindow, n, f)
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_close_hides_to_tray_then_quit_quits(self):
+        from framemedic import settings
+        w = self.gapp.MainWindow()
+        w.show()
+        self.assertIsNotNone(w.tray)
+        w.close()
+        self.assertFalse(w.isVisible())
+        self.assertEqual(self.quits, [])                          # still running, in the tray
+        self.assertTrue(settings.load()["ui"].get("tray_hint_shown"))
+        w.show_window()
+        self.assertTrue(w.isVisible())
+        w.quit_app()
+        self.assertEqual(self.quits, [1])
+
+    def test_close_quits_when_tray_is_switched_off(self):
+        from framemedic import settings
+        s = settings.load()
+        s["ui"]["close_to_tray"] = False
+        settings.save(s)
+        w = self.gapp.MainWindow()
+        w.show()
+        w.close()
+        self.assertEqual(self.quits, [1])
+
+    def test_dismissed_tip_is_saved(self):
+        from framemedic import settings
+        w = self.gapp.MainWindow()
+        w.pages["dashboard"]._dismiss_tip("plex_off")
+        self.assertIn("plex_off", settings.load()["ui"]["dismissed_tips"])
+        w.quit_app(force=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
