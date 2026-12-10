@@ -23,9 +23,7 @@ class DrivesPage(QWidget):
         lay.setSpacing(10)
         lay.addWidget(page_header(
             "Drive health",
-            "Checked at the start of every run. With smartmontools installed and the app run as administrator, "
-            "full SMART data is read; otherwise Windows' own disk health is used. If a disk reports failing, "
-            "automatic replacement pauses (Settings > Drive health)."))
+            "Checked each run. Full SMART data needs smartctl and admin rights; a failing disk pauses replacements."))
         self.note = QLabel("")
         self.note.setWordWrap(True)
         self.note.setObjectName("muted")

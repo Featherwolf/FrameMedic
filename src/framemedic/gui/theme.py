@@ -11,13 +11,15 @@ LIGHT = {
     "page": "#f4f7f7", "surface": "#ffffff", "ink": "#172120", "ink2": "#5f6b6a", "grid": "#e5eaea", "divider": "#cfd8d7",
     "axis": "#c0c9c8", "border": "#dfe6e5", "accent": "#0f766e", "accent_ink": "#ffffff",
     "nav": "#e9f0ef", "nav_sel": "#cdeae6", "hover": "#eef4f3", "brand": "#0f766e",
+    "field": "#ffffff", "field_border": "#cbd5d4", "button": "#ffffff", "scroll": "#c0c9c8",
     "status": reports.STATUS, "series": reports.SERIES,
     "banner_warn": "#fff4d6", "banner_err": "#fde3e3", "banner_info": "#e3f3f1",
 }
 DARK = {
     "page": "#0a0e0e", "surface": "#161c1c", "ink": "#e9efee", "ink2": "#95a3a1", "grid": "#2b3433", "divider": "#3c4745",
     "axis": "#45504f", "border": "#26302f", "accent": "#2bb3a3", "accent_ink": "#06201d",
-    "nav": "#0f1514", "nav_sel": "#123a36", "hover": "#1d2625", "brand": "#2bb3a3",
+    "nav": "#0f1514", "nav_sel": "#123a36", "hover": "#26302f", "brand": "#2bb3a3",
+    "field": "#0c1111", "field_border": "#3c4745", "button": "#1f2827", "scroll": "#3c4745",
     "status": reports.STATUS_DARK, "series": reports.SERIES_DARK,
     "banner_warn": "#3a2f10", "banner_err": "#3d1a1a", "banner_info": "#11302c",
 }
@@ -132,7 +134,8 @@ QMainWindow, QScrollArea, QScrollArea > QWidget > QWidget {{ background: {t['pag
 #bannerWarn {{ background: {t['banner_warn']}; border-radius: 8px; padding: 8px 12px; }}
 #bannerErr {{ background: {t['banner_err']}; border-radius: 8px; padding: 8px 12px; }}
 #bannerInfo {{ background: {t['banner_info']}; border-radius: 8px; padding: 8px 12px; }}
-QPushButton {{ padding: 6px 14px; border: 1px solid {t['border']}; border-radius: 6px; background: {t['surface']}; }}
+QPushButton {{ padding: 6px 14px; border: 1px solid {t['field_border']}; border-radius: 6px; background: {t['button']}; }}
+QPushButton:disabled {{ color: {t['ink2']}; }}
 QPushButton:hover {{ background: {t['hover']}; }}
 QPushButton#primary {{ background: {t['accent']}; color: {t['accent_ink']}; border: 1px solid {t['accent']}; font-weight: 600; }}
 QPushButton#primary:disabled {{ background: {t['axis']}; border-color: {t['axis']}; }}
@@ -142,7 +145,22 @@ QPushButton#supportLink:hover {{ color: {t['accent']}; text-decoration: underlin
 QPushButton#link {{ background: transparent; border: none; color: {t['accent']}; padding: 2px 0; text-align: left; }}
 QPushButton#link:hover {{ text-decoration: underline; }}
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QTimeEdit, QPlainTextEdit {{
-  padding: 4px 6px; border: 1px solid {t['border']}; border-radius: 6px; background: {t['surface']}; }}
+  padding: 4px 6px; border: 1px solid {t['field_border']}; border-radius: 6px; background: {t['field']}; }}
+QComboBox QAbstractItemView {{ background: {t['surface']}; color: {t['ink']}; border: 1px solid {t['field_border']};
+  selection-background-color: {t['nav_sel']}; selection-color: {t['ink']}; outline: 0; padding: 2px; }}
+QMenu {{ background: {t['surface']}; color: {t['ink']}; border: 1px solid {t['field_border']}; padding: 4px; }}
+QMenu::item {{ padding: 6px 22px 6px 14px; border-radius: 4px; }}
+QMenu::item:selected {{ background: {t['nav_sel']}; }}
+QMenu::item:disabled {{ color: {t['ink2']}; }}
+QMenu::separator {{ height: 1px; background: {t['border']}; margin: 4px 6px; }}
+QScrollBar:vertical {{ background: transparent; width: 12px; margin: 2px; border: none; }}
+QScrollBar:horizontal {{ background: transparent; height: 12px; margin: 2px; border: none; }}
+QScrollBar::handle:vertical {{ background: {t['scroll']}; border-radius: 4px; min-height: 32px; margin: 0 2px; }}
+QScrollBar::handle:horizontal {{ background: {t['scroll']}; border-radius: 4px; min-width: 32px; margin: 2px 0; }}
+QScrollBar::handle:hover {{ background: {t['ink2']}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: none; background: none; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QAbstractScrollArea::corner {{ background: transparent; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox::down-arrow {{ image: url({t['arrows']['down']}); width: 14px; height: 14px; }}
 QAbstractSpinBox {{ padding-right: 20px; }}
@@ -164,7 +182,7 @@ QLabel#infoHint {{ color: {t['ink2']}; border: 1px solid {t['axis']}; border-rad
 QLabel#infoHint:hover {{ color: {t['accent']}; border-color: {t['accent']}; }}
 QPushButton#dismiss {{ padding: 0; border: none; background: transparent; color: {t['ink2']}; font-size: 13px; }}
 QPushButton#dismiss:hover {{ color: {t['ink']}; background: {t['grid']}; border-radius: 13px; }}
-QTabWidget::pane {{ border: none; }}
+QTabWidget::pane {{ border: none; border-top: 1px solid {t['border']}; }}
 QTabBar::tab {{ background: transparent; color: {t['ink2']}; padding: 8px 18px; border: none;
   border-bottom: 2px solid transparent; margin-right: 4px; }}
 QTabBar::tab:selected {{ color: {t['ink']}; border-bottom: 2px solid {t['accent']}; font-weight: 600; }}
@@ -187,7 +205,8 @@ QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QTimeEdi
   border-color: {t['accent']}; }}
 QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QTimeEdit:disabled, QComboBox:disabled {{
   color: {t['ink2']}; background: {t['grid']}; }}
-QTextBrowser {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 8px; padding: 6px; }}
+QTextBrowser {{ background: {t['field']}; border: 1px solid {t['field_border']}; border-radius: 8px; padding: 6px; }}
+QPlainTextEdit[readOnly="true"]:focus, QTextBrowser:focus {{ border-color: {t['field_border']}; }}
 QStatusBar {{ background: {t['surface']}; border-top: 1px solid {t['border']}; }}
 QToolTip {{ background: {t['surface']}; color: {t['ink']}; border: 1px solid {t['border']}; padding: 4px 6px; }}
 """

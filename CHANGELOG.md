@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.14
+
+- **The scroll wheel no longer changes fields you haven't clicked.** Fields that had focus without
+  being clicked (for example the first field of a Settings tab, which gets focus automatically) still
+  took the wheel. Now a number field, drop-down or time field only reacts to the wheel after you click
+  into it, until you leave it; otherwise the page scrolls. Tested with real Windows mouse messages.
+- **Dark theme polish.** Text and number fields have their own background and visible borders,
+  buttons stand out from the cards, and scrollbars, drop-down lists and menus match the theme (in
+  light mode too).
+- **Shorter help.** Every ⓘ hint, page description, dashboard notice and Setup check message was
+  rewritten to the point.
+- The Junk review's Kind column starts wide enough to read; the line under the Settings tabs is gone.
+
 ## 0.1.13
 
 - **A more polished look throughout.**

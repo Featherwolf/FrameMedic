@@ -62,12 +62,15 @@ class TestWheelGuard(unittest.TestCase):
         self.assertFalse(self._wheel(combo))
         self.assertEqual(spin.value(), 50)
         self.assertEqual(combo.currentIndex(), 0)
-        spin.setFocus()
+        spin.setFocus()                                           # focus alone isn't enough...
         self.app.processEvents()
-        if spin.hasFocus():                                       # focus works in this environment
-            self._wheel(spin)
-            self.assertNotEqual(spin.value(), 50)
-
+        self._wheel(spin)
+        self.assertEqual(spin.value(), 50)
+        from PySide6.QtTest import QTest
+        QTest.mouseClick(spin.lineEdit(), Qt.LeftButton)          # ...a click is
+        self.assertTrue(spin.property("fm_wheel_armed"))
+        self._wheel(spin)
+        self.assertNotEqual(spin.value(), 50)
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,8 +26,7 @@ class ConnectionDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 16, 16, 12)
         lay.setSpacing(12)
-        form = FormCard(f"{kind}", f"How FrameMedic reaches {kind}. The API key is stored in Windows Credential "
-                                   "Manager.", label_width=110)
+        form = FormCard(f"{kind}", f"How FrameMedic reaches {kind}.", label_width=110)
         self.name = QLineEdit(conn.get("name", kind))
         self.url = QLineEdit(conn.get("url", ""))
         self.url.setPlaceholderText("http://localhost:8989" if conn["kind"] == "sonarr" else "http://localhost:7878")
@@ -55,8 +54,7 @@ class ConnectionDialog(QDialog):
         form.add("", row, expand=True)
         lay.addWidget(form)
         g = Card("Library folders to scan",
-                 f"{kind}'s root folders. If {kind} runs on another machine or in Docker, enter where each folder is "
-                 "on this PC (a mapped drive or UNC path); leave it empty when it's the same path.")
+                 f"Where each {kind} folder is on this PC, if the path differs (Docker, another machine).")
         gl = g.lay
         self.libs = QTableWidget(0, 3)
         self.libs.setHorizontalHeaderLabels(["Scan", f"Folder in {kind}", "Same folder on this PC (if different)"])
@@ -166,8 +164,7 @@ class ConnectionsPage(QWidget):
         lay.setSpacing(12)
         lay.addWidget(page_header(
             "Connections",
-            "Sonarr and Radarr instances whose library folders are scanned, and that replace bad files. "
-            "API keys and tokens are stored in Windows Credential Manager, never in a settings file."))
+            "The Sonarr and Radarr to scan and replace files with. Keys stay in Windows Credential Manager."))
         self.alerts = QVBoxLayout()
         self.alerts.setSpacing(6)
         lay.addLayout(self.alerts)
@@ -191,16 +188,15 @@ class ConnectionsPage(QWidget):
         c.lay.addLayout(row)
         lay.addWidget(c)
 
-        g = FormCard("Plex (optional)", "Flags files Plex couldn't analyse (no duration or codec) so they're checked "
-                                        "first, and pauses deep checks while Plex is transcoding.", label_width=110)
+        g = FormCard("Plex (optional)", "Checks files Plex couldn't analyse first, and pauses while Plex transcodes.",
+                     label_width=110)
         self.plex_on = QCheckBox()
         self.plex_url = QLineEdit()
         self.plex_tok = QLineEdit()
         self.plex_tok.setEchoMode(QLineEdit.Password)
         g.add_check("Use Plex", self.plex_on)
         g.add("URL", self.plex_url, expand=True)
-        g.add("Token", self.plex_tok, "Your Plex token (X-Plex-Token). Kometa's config has it, or see Plex's "
-                                      "support article 'Finding an authentication token'.", expand=True)
+        g.add("Token", self.plex_tok, "Your X-Plex-Token. Kometa's config has it.", expand=True)
         prow = QHBoxLayout()
         tb = QPushButton("Test")
         tb.clicked.connect(self.test_plex)

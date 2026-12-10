@@ -35,8 +35,8 @@ SPEC = {
         ("thresholds", "ignore_patterns", "lines", "Ignore these ffmpeg messages", "One per line; harmless messages that aren't counted.", None),
     ],
     "Replacement": [
-        ("replace", "max_per_run", "int", "Files replaced per run", "At most this many corrupt files are replaced in one run; the rest wait for the next. 0 = none.", (0, 1000)),
-        ("replace", "abort_if_new_corrupt_over", "int", "Safety brake: new corrupt files in one run", "If a run finds more than this many new corrupt files (usually a drive or mount problem), replacements pause until you release the brake on the dashboard.", (1, 100000)),
+        ("replace", "max_per_run", "int", "Files replaced per run", "The rest wait for the next run. 0 = none.", (0, 1000)),
+        ("replace", "abort_if_new_corrupt_over", "int", "Safety brake: new corrupt files in one run", "More usually means a drive problem. Replacements pause until you release the brake.", (1, 100000)),
         ("replace", "min_age_hours", "int", "Don't replace files changed in the last (hours)", "Gives a fresh download time to settle before it can be replaced.", (0, 720)),
         ("replace", "max_strikes", "int", "Give up after this many bad copies", "The bad release is blocklisted after the first repeat.", (1, 10)),
         ("replace", "replacement_timeout_hours", "int", "Flag if no replacement arrives within (hours)", "The replacement is then listed under Needs attention.", (1, 2000)),
@@ -44,10 +44,10 @@ SPEC = {
     ],
     "Silent corruption (checksums)": [
         ("fingerprint", "enabled", "bool", "Keep a checksum of every file that passed its checks",
-         "A SHA-256 fingerprint, taken once and re-verified later. Reads each file in full, gradually, at low priority.", None),
+         "Detects silent corruption later. Reads each file once, at low priority.", None),
         ("fingerprint", "verify_days", "int", "Re-verify checksums every (days)", "0 = never re-verify.", (0, 3650)),
         ("fingerprint", "changed_verdict", "combo", "A changed checksum on an unmodified file is",
-         "Silent corruption (bitrot): the content changed although nothing modified the file.",
+         "The content changed although nothing modified the file (bitrot).",
          [("suspect", "Suspect (report only)"), ("corrupt", "Corrupt (replace automatically)")]),
     ],
     "Content checks": [
@@ -55,25 +55,24 @@ SPEC = {
         ("content", "detect_frozen", "bool", "Flag a frozen picture", "When the picture doesn't change in most samples.", None),
         ("content", "detect_silence", "bool", "Flag silent audio", "When the audio is silent in most samples.", None),
         ("content", "share", "float", "Share of samples that must be affected", "One black or quiet sample is normal (fades, credits).", (0.2, 1.0)),
-        ("runtime", "enabled", "bool", "Compare length with the expected runtime", "Uses the runtime Sonarr/Radarr know for each series or movie. Catches samples, trailers and cut-off copies.", None),
+        ("runtime", "enabled", "bool", "Compare length with the expected runtime", "Catches samples, trailers and cut-off copies.", None),
         ("runtime", "suspect_below", "float", "Suspect below this share of the runtime", "0.50 = shorter than half the expected runtime.", (0.05, 1.0)),
         ("runtime", "corrupt_below", "float", "Corrupt below this share of the runtime", "0.25 = shorter than a quarter of the expected runtime.", (0.0, 1.0)),
-        ("checks", "zero_blocks_sampled", "int", "Blocks read to spot zero-filled data", "Part of the quick check. Finds unwritten data from incomplete downloads or copies. 0 = off.", (0, 256)),
+        ("checks", "zero_blocks_sampled", "int", "Blocks read to spot zero-filled data", "Finds unwritten data from incomplete downloads. 0 = off.", (0, 256)),
     ],
     "Junk & leftovers": [
         ("junk", "enabled", "bool", "Look for junk and leftovers in library folders",
-         "Programs, shortcuts, partial downloads and leftover archives. Nothing is deleted or moved automatically.", None),
+         "Programs, shortcuts and partial downloads. Nothing is moved automatically.", None),
     ],
     "Window & tips": [
         ("ui", "close_to_tray", "bool", "Keep running in the notification area when the window is closed",
-         "Scans carry on in the background. Right-click the FrameMedic icon near the clock to open it or quit. "
-         "When off, closing the window quits FrameMedic (after asking, if a scan is running).", None),
+         "Scans keep going. Right-click the icon near the clock to open or quit.", None),
         ("ui", "show_tips", "bool", "Show tips in the Setup check",
-         "Suggestions for getting more out of FrameMedic. Problems and warnings are always shown.", None),
+         "Problems and warnings always show.", None),
     ],
     "Updates": [
         ("updates", "check_on_start", "bool", "Check for new versions at start-up",
-         "At most once a day, from the project's GitHub releases. Nothing is installed without asking.", None),
+         "Once a day at most. Nothing installs without asking.", None),
     ],
     "Re-checking": [
         ("recheck", "suspect_days", "int", "Re-check suspect files every (days)", "0 = never.", (0, 3650)),
@@ -85,7 +84,7 @@ SPEC = {
         ("schedule", "pause_while_plex_transcoding", "bool", "Pause while Plex is transcoding", "Needs the Plex connection.", None),
     ],
     "Drive health": [
-        ("smart", "enabled", "bool", "Check drive health at the start of each run", "Reads SMART data with smartctl, or Windows' own disk health without it.", None),
+        ("smart", "enabled", "bool", "Check drive health at the start of each run", "Uses smartctl, or Windows' own disk health without it.", None),
         ("smart", "pause_replacements_if_failing", "bool", "Pause replacements if a disk reports failing", "A failing disk can make good files look corrupt.", None),
     ],
 }
@@ -121,6 +120,7 @@ class SettingsPage(QWidget):
         lay.addWidget(page_header("Settings", "Changes apply from the next run. Point at an \u24d8 for details."))
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
+        self.tabs.tabBar().setDrawBase(False)       # the theme draws one full-width line instead
         lay.addWidget(self.tabs, 1)
         pages = {}
         for name in ("General", "Checks", "Replacement", "Integrity", "Tools"):
@@ -140,25 +140,20 @@ class SettingsPage(QWidget):
         self.mode_group.addButton(self.r_replace)
         g.add_choices("When a file is corrupt", [
             (self.r_report, "Find and list problems; change nothing."),
-            (self.r_replace, "Move corrupt files to a quarantine folder and have Sonarr/Radarr download new copies, "
-                             "within the limits on the Replacement tab.")])
+            (self.r_replace, "Quarantine corrupt files and have Sonarr/Radarr download new copies.")])
         pages["General"].addWidget(g)
 
         g = Section("FrameMedic active hours")
         self.sched_on = QCheckBox()
         g.add_check("Run automatically every day", self.sched_on,
-                    "Creates a Windows scheduled task that starts FrameMedic at the start time, and again when you "
-                    "log in if a run was cut short by a restart.")
+                    "Uses a Windows scheduled task. A run cut short by a restart resumes at log-in.")
         self.start_at = QTimeEdit()
         self.start_at.setDisplayFormat("HH:mm")
         self.start_at.setFixedWidth(FIELD_W)
         g.add("Start at", self.start_at)
         self.end_on = QCheckBox()
         g.add_check("Stop at a set time", self.end_on,
-                    "When the end time is reached, checks in progress get a few minutes to finish (or are left for "
-                    "next time), a replacement in progress is always completed or undone, and the rest continues at "
-                    "the next start. The window can cross midnight, e.g. 22:00 to 06:00. If the PC restarts during "
-                    "active hours, the run picks up again when you log in.")
+                    "Unfinished work pauses and continues at the next start. Can cross midnight.")
         self.end_at = QTimeEdit()
         self.end_at.setDisplayFormat("HH:mm")
         self.end_at.setFixedWidth(FIELD_W)
@@ -171,7 +166,7 @@ class SettingsPage(QWidget):
         self.grace.setRange(0, 60)
         self.grace.setFixedWidth(FIELD_W)
         g.add("Let checks in progress finish for (minutes)", self.grace,
-              "After the end time, checks already running get this long to finish before they're stopped.")
+              "Checks still running at the end time get this long to finish.")
         self.logged_off = QCheckBox()
         g.add_check("Also run when nobody is logged in", self.logged_off,
                     "Needs the app to be started as administrator once, when you save.")
@@ -206,18 +201,15 @@ class SettingsPage(QWidget):
         # --- Tools
         g = Section("Tools")
         self.tools_group = g
-        note = QLabel("Required. Download <a href='https://ffmpeg.org/download.html'>FFmpeg</a> and "
-                      "<a href='https://www.smartmontools.org/wiki/Download'>smartmontools</a>, then leave a box "
-                      "empty to find the tool automatically.")
+        note = QLabel("Required: <a href='https://ffmpeg.org/download.html'>FFmpeg</a> and "
+                      "<a href='https://www.smartmontools.org/wiki/Download'>smartmontools</a>. "
+                      "Leave a box empty to find it automatically.")
         note.setWordWrap(True)
         note.setObjectName("muted")
         note.setTextFormat(Qt.RichText)
         note.setOpenExternalLinks(True)
-        g.add("", note, "FrameMedic needs FFmpeg (ffmpeg and ffprobe) and smartmontools (smartctl); neither is "
-                        "included. With winget: 'winget install Gyan.FFmpeg' and 'winget install "
-                        "smartmontools.smartmontools'. They're found automatically on PATH and in the usual install "
-                        "folders. If yours are somewhere else, enter the program or the folder it's in (e.g. "
-                        "C:\\ffmpeg or C:\\ffmpeg\\bin), then press Recheck.", expand=True)
+        g.add("", note, "Or with winget: Gyan.FFmpeg and smartmontools.smartmontools. Enter the program or "
+                        "its folder if it isn't found.", expand=True)
         self.tool_edits = {}
         for name in ("ffmpeg", "ffprobe", "smartctl"):
             e = QLineEdit()

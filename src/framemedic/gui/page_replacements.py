@@ -31,9 +31,7 @@ class ReplacementsPage(QWidget):
         lay.setSpacing(10)
         lay.addWidget(page_header(
             "Replacements & quarantine",
-            "Each replaced file is first moved to a quarantine folder on the same drive, then Sonarr/Radarr delete "
-            "their record and search for a new copy. Quarantined files are deleted automatically once a good "
-            "replacement has passed its own check and the retention period is over."))
+            "Bad files go to quarantine, then Sonarr/Radarr download a new copy. Quarantine clears itself."))
         self.alerts = QVBoxLayout()
         self.alerts.setSpacing(6)
         lay.addLayout(self.alerts)
@@ -88,8 +86,7 @@ class ReplacementsPage(QWidget):
                 w.deleteLater()
         for r in health.failing(settings_mod.load(), results, arr_only=True):
             self.alerts.addWidget(alert_row(
-                f"Replacements for {r['name']} can't go ahead: FrameMedic can't reach it ({r['problem']}). "
-                f"{r['advice']}",
+                f"Replacements paused: can't reach {r['name']} ({r['problem']}). {r['advice']}",
                 [("Try again", lambda: self.retry and self.retry()),
                  ("Open Connections", lambda: self.open_connections and self.open_connections())]))
 

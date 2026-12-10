@@ -40,28 +40,51 @@ class Card(QFrame):
 
 
 class WheelGuard(QObject):
-    """Number fields, drop-downs, time fields and tab bars ignore the mouse wheel until clicked into, so
-    scrolling a page never changes a setting by accident; the page scrolls instead."""
+    """Number fields, drop-downs and time fields ignore the mouse wheel until you click into them, and the
+    Settings tab bar ignores it entirely; the page scrolls instead. Focus alone isn't enough: a field can
+    end up focused without being clicked (Tab, a dialog opening), and the wheel must not change it then."""
 
-    TYPES = None
+    ARMED = "fm_wheel_armed"
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QTabBar
+        self.fields = (QAbstractSpinBox, QComboBox)
+        self.tabbar = QTabBar
+
+    def field_of(self, obj):
+        """The spin box / drop-down that obj is (or is part of, e.g. its text box); stops at a window, so an
+        open drop-down list, which is a window of its own, scrolls normally."""
+        w = obj
+        while w is not None and isinstance(w, QWidget):
+            if isinstance(w, self.fields):
+                return w
+            if w.isWindow():
+                return None
+            w = w.parentWidget()
+        return None
 
     def eventFilter(self, obj, ev):
         t = ev.type()
-        if t == QEvent.Polish and isinstance(obj, self._types()[:2]):
-            if obj.focusPolicy() == Qt.WheelFocus:
-                obj.setFocusPolicy(Qt.StrongFocus)      # the wheel alone must not give them focus
-        elif t == QEvent.Wheel and isinstance(obj, self._types()):
-            if isinstance(obj, self._types()[2]) or not obj.hasFocus():
-                ev.ignore()                              # passes the wheel on to the page
+        if t == QEvent.Wheel:
+            if isinstance(obj, self.tabbar):
+                ev.ignore()
                 return True
+            f = self.field_of(obj)
+            if f is not None and not f.property(self.ARMED):
+                ev.ignore()                     # not taken here: Qt passes it on to the page, which scrolls
+                return True
+        elif t == QEvent.MouseButtonPress:
+            f = self.field_of(obj)
+            if f is not None:
+                f.setProperty(self.ARMED, True)
+        elif t == QEvent.FocusOut:
+            f = self.field_of(obj)
+            if f is not None and ev.reason() != Qt.PopupFocusReason and not f.hasFocus():
+                f.setProperty(self.ARMED, False)
+        elif t == QEvent.Polish and isinstance(obj, self.fields) and obj.focusPolicy() == Qt.WheelFocus:
+            obj.setFocusPolicy(Qt.StrongFocus)  # the wheel alone must not focus them either
         return False
-
-    @classmethod
-    def _types(cls):
-        if cls.TYPES is None:
-            from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QTabBar
-            cls.TYPES = (QAbstractSpinBox, QComboBox, QTabBar)     # fields first; the tab bar never takes focus
-        return cls.TYPES
 
 
 def install_wheel_guard(app) -> None:

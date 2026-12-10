@@ -62,8 +62,7 @@ class DashboardPage(QWidget):
             grid.addWidget(t, i // 4, i % 4)
         for col in range(4):
             grid.setColumnStretch(col, 1)      # four equal columns
-        self.tiles["speed"].setToolTip("Average time one worker spends on a deep check per file, measured over "
-                                       "recent runs, and how long the remaining deep checks will take.")
+        self.tiles["speed"].setToolTip("Average deep-check time per file, and how long the rest will take.")
         jb = QPushButton("Review \u203a")
         jb.setObjectName("link")                 # a link, so this tile is as tall as the others
         jb.setCursor(Qt.PointingHandCursor)
@@ -295,24 +294,24 @@ class DashboardPage(QWidget):
         done = f"{r['probed']:,} quick and {r['deep']:,} deep checks done in that run"
         if st == "paused":
             when = fmt_ts(r["resume_at"]) if r.get("resume_at") else "the next run"
-            return banner(f"The last run paused at {fmt_ts(r['ended'])} because FrameMedic active hours ended "
-                          f"({done}).{left_txt} It resumes where it left off at {when}.", "info")
+            return banner(f"The last run paused at {fmt_ts(r['ended'])} when active hours ended ({done})."
+                          f"{left_txt} It resumes at {when}.", "info")
         if st == "interrupted":
             when = f"at {fmt_ts(nxt.timestamp())}" if nxt else "the next time you press Run now"
-            return banner(f"The last run was interrupted around {fmt_ts(r['ended'])} (the app was closed, it crashed "
-                          f"or the PC restarted). Everything checked up to then is saved and it carries on {when}."
+            return banner(f"The last run was interrupted around {fmt_ts(r['ended'])} (app closed or PC restarted). "
+                          f"Progress is saved; it carries on {when}."
                           f"{left_txt}", "warn")
         if st == "stopped":
             when = f"at {fmt_ts(nxt.timestamp())}" if nxt else "the next time you press Run now"
-            return banner(f"You stopped the last run at {fmt_ts(r['ended'])} ({done}). Progress is saved; it "
-                          f"carries on {when}.{left_txt}", "info")
+            return banner(f"You stopped the last run at {fmt_ts(r['ended'])} ({done}). It carries on {when}."
+                          f"{left_txt}", "info")
         if st == "running" and not engine.run_active():
             st = "interrupted"
             r = {**r, "ended": r.get("updated")}
         if st == "interrupted":
             when = f"at {fmt_ts(nxt.timestamp())}" if nxt else "the next time you press Run now"
-            return banner(f"The last run was interrupted around {fmt_ts(r['ended'])} (the app was closed, it crashed "
-                          f"or the PC restarted). Everything checked up to then is saved and it carries on {when}."
+            return banner(f"The last run was interrupted around {fmt_ts(r['ended'])} (app closed or PC restarted). "
+                          f"Progress is saved; it carries on {when}."
                           f"{left_txt}", "warn")
         if st == "running":
             return banner(f"A run is in progress (started {fmt_ts(r['started'])}, last update "
@@ -339,9 +338,8 @@ class DashboardPage(QWidget):
             w = QWidget()
             h = QHBoxLayout(w)
             h.setContentsMargins(0, 0, 0, 0)
-            h.addWidget(banner(f"<b>{prob['tool']} not found ({', '.join(prob['missing'])}).</b> {prob['why']} "
-                               f"Download it from {links} ({prob['hint']}). Already installed somewhere else? Use "
-                               f"<i>Set location</i>.",
+            h.addWidget(banner(f"<b>{prob['tool']} not found.</b> {prob['why']} Download it from {links}, or "
+                               f"use <i>Set location</i> if it's installed elsewhere.",
                                "err", rich=True), 1)
             go = QPushButton("Set location...")
             go.setToolTip("Installed somewhere unusual? Tell FrameMedic where it is")
@@ -352,17 +350,15 @@ class DashboardPage(QWidget):
             w = QWidget()
             h = QHBoxLayout(w)
             h.setContentsMargins(0, 0, 0, 0)
-            h.addWidget(banner(f"{s['junk']['dangerous']} program or shortcut file(s) were found in your library "
-                               "folders. Media folders shouldn't contain these; they're a common way malware "
-                               "hides in downloads.", "warn"), 1)
+            h.addWidget(banner(f"{s['junk']['dangerous']} program or shortcut file(s) found in library folders, "
+                               "a common way malware hides in downloads.", "warn"), 1)
             rv = QPushButton("Review")
             rv.clicked.connect(lambda: self.review_junk and self.review_junk())
             h.addWidget(rv)
             notices.append(("warn", w))
         if s["bitrot"]:
-            notices.append(("err", banner(f"{s['bitrot']} file(s) changed since their checksum was taken, although "
-                                          "nothing modified them (silent corruption). They're listed under Files.",
-                                          "err")))
+            notices.append(("err", banner(f"{s['bitrot']} file(s) changed without being modified (silent "
+                                          "corruption). See Files.", "err")))
         st_banner = self._run_status(s, running)
         if st_banner:
             notices.append(({"bannerErr": "err", "bannerWarn": "warn"}.get(st_banner.objectName(), "info"),
@@ -385,10 +381,8 @@ class DashboardPage(QWidget):
             w = QWidget()
             h = QHBoxLayout(w)
             h.setContentsMargins(0, 0, 0, 0)
-            h.addWidget(banner("Ready for the first scan. It starts with a quick check of every file (does it "
-                               "open, does it have video and a real length), which finds the obviously broken "
-                               "ones within a few hours. Deeper checks then follow night by night, starting "
-                               "with the files most likely to be damaged.", "info"), 1)
+            h.addWidget(banner("Ready for the first scan. A quick check of every file finds the obviously broken "
+                               "ones within hours; deeper checks follow night by night.", "info"), 1)
             go = QPushButton("Start the first scan")
             go.setObjectName("primary")
             go.clicked.connect(lambda: self.start_first_scan and self.start_first_scan())
@@ -399,8 +393,8 @@ class DashboardPage(QWidget):
             w = QWidget()
             h = QHBoxLayout(w)
             h.setContentsMargins(0, 0, 0, 0)
-            h.addWidget(banner(f"FrameMedic {self.update_info['version']} is available (you have {__version__}). "
-                               "Updating keeps your settings, results and schedule.", "info"), 1)
+            h.addWidget(banner(f"FrameMedic {self.update_info['version']} is available (you have {__version__}).",
+                               "info"), 1)
             up = QPushButton("See what's new and update")
             up.clicked.connect(lambda: self.open_update and self.open_update())
             h.addWidget(up)

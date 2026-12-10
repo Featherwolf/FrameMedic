@@ -97,8 +97,8 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
                    if (lib.get("local") or lib.get("path")) and not os.path.isdir(lib.get("local") or lib.get("path"))]
         if missing:
             what = "folder isn't" if len(missing) == 1 else f"{len(missing)} library folders aren't"
-            add("problem", f"{c['name']}: library {what} reachable from this PC ({', '.join(missing)}). Is the "
-                           "drive offline, or does it need a 'same folder on this PC' path?", "connections")
+            add("problem", f"{c['name']}: library {what} reachable from this PC ({', '.join(missing)}). Drive offline, or "
+                           "a different path on this PC?", "connections")
     # --- free space on library drives (replacement downloads need room)
     seen = set()
     for root in ctx.cfg["general"]["roots"]:
@@ -116,8 +116,7 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     # --- schedule
     sch = s["schedule"]
     if not sch.get("enabled"):
-        add_tip("schedule_off", "Automatic runs are off. Turn on 'Run automatically every day' under FrameMedic active hours "
-                   "so checks keep going on their own.", "settings")
+        add_tip("schedule_off", "Automatic runs are off. Turn on 'Run automatically every day' in Settings.", "settings")
     elif check_task:
         st = _task_status()
         if not st.get("installed") and not st.get("error"):
@@ -136,34 +135,30 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
                 add("warning", f"Your {name} location doesn't work ({r['custom_problem']}){fallback}.", "settings:tools")
         a, b = _major(tools["ffmpeg"].get("version", "")), _major(tools["ffprobe"].get("version", ""))
         if a and b and a != b:
-            add("warning", f"ffmpeg ({tools['ffmpeg']['path']}, version {a}) and ffprobe ({tools['ffprobe']['path']}, "
-                           f"version {b}) come from different FFmpeg builds. Point both at the same folder in "
-                           "Settings > Tools.", "settings:tools")
+            add("warning", f"ffmpeg (version {a}) and ffprobe (version {b}) are from different FFmpeg builds. Point both at "
+                           "the same folder in Settings > Tools.", "settings:tools")
     mins = active_hours.window_minutes(sch["start_at"], sch.get("end_at"))
     if mins is not None and mins < 60:
-        add("warning", f"FrameMedic active hours are only {mins} minutes a day; large libraries will take a very "
-                       "long time.", "settings")
+        add("warning", f"Active hours are only {mins} minutes a day; large libraries will take a long time.", "settings")
     runs = summary.get("runs") or []
     if sch.get("enabled") and runs:
         last = runs[-1]["started"] or 0
         if time.time() - last > 2.5 * 86400:
-            add("warning", f"No run since {dt.datetime.fromtimestamp(last):%Y-%m-%d}. Is the PC switched off at the "
-                           "start time, or is the scheduled task failing? Check the Activity log.", "logs")
+            add("warning", f"No run since {dt.datetime.fromtimestamp(last):%Y-%m-%d}. Is the PC off at the start time? See "
+                           "the Activity log.", "logs")
     # --- pace
     nights = estimate_nights(summary, s)
     if nights and nights > 30:
         unit = "nights" if mins else "days of continuous running"
-        add_tip("slow_backlog", f"At the measured pace the deep checks still need about {nights:.0f} {unit}. To speed up: "
-                   "check more files at once (Performance), widen FrameMedic active hours, or make sure GPU "
-                   "decoding is on.", "settings")
+        add_tip("slow_backlog", f"Deep checks need about {nights:.0f} more {unit}. Check more files at once, widen active hours "
+                   "or turn on GPU decoding to speed up.", "settings")
     if not s["checks"].get("hwaccel"):
         add_tip("gpu_off", "GPU decoding is off. Turning it on makes HD/4K checks several times faster and leaves the "
                    "CPU free for Plex.", "settings")
     # --- replacement mode
     corrupt = (summary.get("counts") or {}).get("corrupt", 0)
     if s["mode"] != "replace" and corrupt and conns:
-        add_tip("report_mode", f"{corrupt} corrupt file(s) are waiting. When you're happy with what FrameMedic flags, switch "
-                   "Settings > Mode to Auto-replace to have Sonarr/Radarr download new copies.", "settings")
+        add_tip("report_mode", f"{corrupt} corrupt file(s) are waiting. Switch Mode to Auto-replace to have them replaced.", "settings")
     # --- optional features
     if not s["plex"].get("enabled"):
         add_tip("plex_off", "Connect Plex to check files Plex couldn't play first, and to pause while Plex is transcoding.",
@@ -179,8 +174,8 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     drives = summary.get("drives") or []
     for d in drives:
         if d["status"] == "failing":
-            add("problem", f"Drive {d['model'] or d['disk']} reports it's failing: {d['detail']}. Back up its "
-                           "contents; replacements are paused while it's failing.", "drives")
+            add("problem", f"Drive {d['model'] or d['disk']} reports it's failing: {d['detail']}. Back it up; "
+                           "replacements are paused.", "drives")
         elif d["status"] == "warning":
             add("warning", f"Drive {d['model'] or d['disk']}: {d['detail']}.", "drives")
     if ctx.tools.get("smartctl") and not is_admin() and drives and any("Windows]" in (d["detail"] or "") for d in drives):

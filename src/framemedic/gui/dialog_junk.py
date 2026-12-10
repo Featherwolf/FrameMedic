@@ -23,17 +23,15 @@ class JunkDialog(QDialog):
         self.setWindowTitle("Junk & leftover files")
         self.resize(980, 520)
         lay = QVBoxLayout(self)
-        note = QLabel("Files in your library folders that aren't media. Programs, scripts and shortcuts don't belong "
-                      "there and are a common way malware hides in downloads. Leftovers are partial downloads and "
-                      "archives that were never cleaned up. Moving to quarantine is reversible: each file gets a note "
-                      "of where it came from. The list refreshes on the next run.")
+        note = QLabel("Files in library folders that aren't media. Programs and shortcuts can hide malware; leftovers are "
+                      "unfinished downloads. Moving to quarantine can be undone.")
         note.setWordWrap(True)
         note.setObjectName("muted")
         lay.addWidget(note)
         self.t = QTableWidget(0, 4)
         self.t.setHorizontalHeaderLabels(["Kind", "File", "Size", "First seen"])
         from .tables import setup_table
-        self.t_cw = setup_table(self.t, "junk", defaults={0: 110, 1: 520, 2: 90})
+        self.t_cw = setup_table(self.t, "junk", defaults={0: 190, 1: 520, 2: 90})
         lay.addWidget(self.t, 1)
         row = QHBoxLayout()
         for text, fn in (("Open folder", self.open_folder), ("Copy path", self.copy),
