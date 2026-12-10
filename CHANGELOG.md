@@ -10,6 +10,8 @@
   - upgrades in place, keeping settings, results and the scheduled task
   - the uninstaller removes the nightly task and asks whether to also delete settings, results and
     saved API keys; media files are never touched
+  - the installer and uninstaller wait for FrameMedic to close (or ask you to close it) and never cut
+    off a running scan; the uninstaller leaves a scheduled task alone if it belongs to another copy
 - The portable `FrameMedic.exe` is still published for those who prefer it. About shows whether a
   copy is installed or portable, and a portable copy can be installed from there.
 - Installed copies update through the new installer (quietly, then restart); portable copies keep
