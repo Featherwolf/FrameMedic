@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.13
+
+- **A more polished look throughout.**
+  - Settings, the Plex settings and the connection dialog share one form layout: labels in one
+    column, every control (text box, number, checkbox, choice) lined up in the next, each followed by
+    its ⓘ hint. Clicking a label ticks its checkbox.
+  - Section titles sit inside their cards instead of on the border.
+  - Checkboxes and radio buttons are the same size and line up; checkboxes inside tables match too.
+  - The optional end of active hours is its own "Stop at a set time" switch, so it no longer pushes
+    the time field out of line.
+  - Fields show a focus outline and a clear disabled state.
+  - About shows the third-party notices formatted instead of as raw text; the Activity log says so
+    when it's empty; dashboard tiles keep their text at the top.
+- **No accidental changes while scrolling.** Number fields, drop-downs, time fields and the Settings
+  tabs ignore the mouse wheel until you click into them, so scrolling a page scrolls the page.
+
 ## 0.1.12
 
 - **Notification-area icon.** FrameMedic shows an icon near the clock while it runs:

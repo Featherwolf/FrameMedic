@@ -1,6 +1,8 @@
 """Dev tool: open the main window, visit every page and save a PNG of each.
 
-    python tools/screenshots.py <out-dir> [--dark]
+    python tools/screenshots.py <out-dir> [--dark] [--all]
+
+--all also captures every Settings tab and the other dialogs.
 
 Point FRAMEMEDIC_HOME at a demo data folder first (see tools/demo_data.py) so no real
 library paths end up in screenshots."""
@@ -46,6 +48,42 @@ def main():
             app.processEvents()
             dlg.grab().save(os.path.join(out, f"{name}{suffix}.png"))
             dlg.close()
+        if "--all" not in sys.argv:
+            return
+        # everything else, for reviewing the look of the whole app
+        from PySide6.QtWidgets import QMessageBox
+        from framemedic import settings as settings_mod
+        from framemedic.gui.page_connections import ConnectionDialog
+        from framemedic.gui.page_files import TextDialog
+        extra = []
+        conns = settings_mod.load()["connections"]
+        if conns:
+            extra.append(("connection-dialog", ConnectionDialog(conns[0], w)))
+        fp = w.pages["files"]
+        if fp.model.rows:
+            r = w.con.execute("SELECT path FROM files WHERE pkey=?", (fp.model.rows[0]["pkey"],)).fetchone()
+            extra.append(("file-details", TextDialog(w, "File details", (r[0] if r else "") + "\n\nVerdict: Corrupt")))
+        box = QMessageBox(w)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Turn on auto-replace")
+        box.setText("From the next run, up to 5 corrupt files per run will be moved to a quarantine folder and "
+                    "Sonarr/Radarr will be told to download a new copy.\n\nTurn on auto-replace?")
+        box.addButton("Turn on", QMessageBox.AcceptRole)
+        box.addButton("Cancel", QMessageBox.RejectRole)
+        extra.append(("confirm-box", box))
+        for name, dlg in extra:
+            dlg.show()
+            for _ in range(10):
+                app.processEvents()
+            dlg.grab().save(os.path.join(out, f"{name}{suffix}.png"))
+            dlg.close()
+        sp = w.pages["settings"]
+        w.go_to("settings")
+        for i in range(sp.tabs.count()):
+            sp.tabs.setCurrentIndex(i)
+            for _ in range(10):
+                app.processEvents()
+            w.grab().save(os.path.join(out, f"settings-tab{i}-{sp.tabs.tabText(i).lower()}{suffix}.png"))
     state = {"i": 0}
 
     def step():

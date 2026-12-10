@@ -178,6 +178,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(2500, self.startup_task_repair)
         self._quitting = False
         self._setup_tray()
+        from .widgets import install_wheel_guard
+        install_wheel_guard(QApplication.instance())
         QTimer.singleShot(1500, self.check_connections)
         self.health_timer = QTimer(self, interval=5 * 60 * 1000, timeout=self.check_connections)
         self.health_timer.start()
@@ -412,9 +414,10 @@ class MainWindow(QMainWindow):
         thanks.setTextFormat(Qt.RichText)
         thanks.setOpenExternalLinks(True)
         lay.addWidget(thanks)
-        t = QPlainTextEdit()
-        t.setReadOnly(True)
-        t.setPlainText(_notices())
+        from PySide6.QtWidgets import QTextBrowser
+        t = QTextBrowser()
+        t.setOpenExternalLinks(True)
+        t.setMarkdown(_notices())
         lay.addWidget(t, 1)
         return w
 

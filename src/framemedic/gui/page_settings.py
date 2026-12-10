@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBo
 
 from .. import proc, scheduler, settings as settings_mod
 from . import theme
-from .widgets import InfoHint, confirm, error, info, page_header, page_scroll
+from .widgets import FormCard, confirm, error, info, page_header, page_scroll
 from .worker import run_job
 
 # (section, key, kind, label, help, extra)
@@ -101,37 +101,11 @@ LABEL_W = 280
 FIELD_W = 110          # number fields all the same width          # one label column for every section, so fields line up
 
 
-class Section(QGroupBox):
-    """A titled box with an aligned label column; descriptions sit behind (i) hints."""
+class Section(FormCard):
+    """A settings card: title inside, labels in one aligned column, explanations behind (i) hints."""
 
     def __init__(self, title: str):
-        super().__init__(title.replace("&", "&&"))      # a single & would turn into a keyboard shortcut
-        self.grid = QGridLayout(self)
-        self.grid.setColumnMinimumWidth(0, LABEL_W)
-        self.grid.setColumnStretch(2, 1)
-        self.grid.setHorizontalSpacing(14)
-        self.grid.setVerticalSpacing(8)
-        self.grid.setContentsMargins(14, 8, 14, 10)
-        self.rows = 0
-
-    def add(self, label: str, field, hint: str = "", expand: bool = False):
-        lb = QLabel(label)            # an empty one too: keeps every section's fields in the same place
-        lb.setWordWrap(True)
-        lb.setFixedWidth(LABEL_W)
-        self.grid.addWidget(lb, self.rows, 0, Qt.AlignVCenter)
-        box = QHBoxLayout()
-        box.setSpacing(6)
-        if isinstance(field, QWidget):
-            box.addWidget(field, 1 if expand else 0)
-        else:
-            box.addLayout(field, 1 if expand else 0)
-        if hint:
-            box.addWidget(InfoHint(hint), 0, Qt.AlignVCenter)
-        if not expand:
-            box.addStretch(1)
-        self.grid.addLayout(box, self.rows, 1, 1, 2)
-        self.rows += 1
-        return box
+        super().__init__(title, label_width=LABEL_W)
 
 
 class SettingsPage(QWidget):
@@ -164,34 +138,31 @@ class SettingsPage(QWidget):
         self.mode_group = QButtonGroup(self)
         self.mode_group.addButton(self.r_report)
         self.mode_group.addButton(self.r_replace)
-        for r in (self.r_report, self.r_replace):
-            r.setMinimumWidth(r.sizeHint().width() + 16)      # the styled indicator needs a little more room
-        g.add("", self.r_report, "Find and list problems; change nothing.")
-        g.add("", self.r_replace, "Move corrupt files to a quarantine folder and have Sonarr/Radarr download new "
-                                  "copies, within the limits on the Replacement tab.")
+        g.add_choices("When a file is corrupt", [
+            (self.r_report, "Find and list problems; change nothing."),
+            (self.r_replace, "Move corrupt files to a quarantine folder and have Sonarr/Radarr download new copies, "
+                             "within the limits on the Replacement tab.")])
         pages["General"].addWidget(g)
 
         g = Section("FrameMedic active hours")
-        self.sched_on = QCheckBox("Run automatically every day")
-        g.add("", self.sched_on, "Creates a Windows scheduled task that starts FrameMedic at the start time, and "
-                                 "again when you log in if a run was cut short by a restart.")
+        self.sched_on = QCheckBox()
+        g.add_check("Run automatically every day", self.sched_on,
+                    "Creates a Windows scheduled task that starts FrameMedic at the start time, and again when you "
+                    "log in if a run was cut short by a restart.")
         self.start_at = QTimeEdit()
         self.start_at.setDisplayFormat("HH:mm")
         self.start_at.setFixedWidth(FIELD_W)
         g.add("Start at", self.start_at)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self.end_on = QCheckBox("")
+        self.end_on = QCheckBox()
+        g.add_check("Stop at a set time", self.end_on,
+                    "When the end time is reached, checks in progress get a few minutes to finish (or are left for "
+                    "next time), a replacement in progress is always completed or undone, and the rest continues at "
+                    "the next start. The window can cross midnight, e.g. 22:00 to 06:00. If the PC restarts during "
+                    "active hours, the run picks up again when you log in.")
         self.end_at = QTimeEdit()
         self.end_at.setDisplayFormat("HH:mm")
         self.end_at.setFixedWidth(FIELD_W)
-        row.addWidget(self.end_on)
-        row.addWidget(self.end_at)
-        g.add("Stop at (optional)", row,
-              "When the end time is reached, checks in progress get a few minutes to finish (or are left for next "
-              "time), a replacement in progress is always completed or undone, and the rest continues at the next "
-              "start. The window can cross midnight, e.g. 22:00 to 06:00. If the PC restarts during active hours, "
-              "the run picks up again when you log in.")
+        g.add("Stop at", self.end_at)
         self.hours_desc = QLabel("")
         self.hours_desc.setObjectName("muted")
         self.hours_desc.setWordWrap(True)
@@ -201,8 +172,9 @@ class SettingsPage(QWidget):
         self.grace.setFixedWidth(FIELD_W)
         g.add("Let checks in progress finish for (minutes)", self.grace,
               "After the end time, checks already running get this long to finish before they're stopped.")
-        self.logged_off = QCheckBox("Also run when nobody is logged in")
-        g.add("", self.logged_off, "Needs the app to be started as administrator once, when you save.")
+        self.logged_off = QCheckBox()
+        g.add_check("Also run when nobody is logged in", self.logged_off,
+                    "Needs the app to be started as administrator once, when you save.")
         self.task_status = QLabel("")
         self.task_status.setObjectName("muted")
         self.task_status.setWordWrap(True)
@@ -222,10 +194,9 @@ class SettingsPage(QWidget):
                 w = self._make(kind, extra)
                 self.widgets[(sec, key)] = w
                 if kind == "bool":
-                    w.setText(label)
-                    g.add("", w, help_)
+                    g.add_check(label, w, help_)
                 else:
-                    g.add(label, w, help_, expand=(kind == "lines"))
+                    g.add(label, w, help_, expand=(kind == "lines"), top=(kind == "lines"))
             pages[tab_of.get(title, "General")].addWidget(g)
 
         self.restore_tips = QPushButton("Show dismissed tips again")

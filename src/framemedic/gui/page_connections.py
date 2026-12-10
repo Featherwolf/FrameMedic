@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogBut
 
 from .. import credstore, settings as settings_mod
 from ..clients import ApiError, Arr, Plex, read_kometa_section
-from .widgets import Card, alert_row, confirm, error, info, page_header, page_scroll
+from .widgets import Card, FormCard, alert_row, confirm, error, info, page_header, page_scroll
 from .worker import run_job
 
 
@@ -22,9 +22,12 @@ class ConnectionDialog(QDialog):
         self.conn["libraries"] = [dict(x) for x in conn.get("libraries", [])]
         kind = conn["kind"].capitalize()
         self.setWindowTitle(f"{kind} connection")
-        self.resize(760, 520)
+        self.resize(780, 600)
         lay = QVBoxLayout(self)
-        form = QFormLayout()
+        lay.setContentsMargins(16, 16, 16, 12)
+        lay.setSpacing(12)
+        form = FormCard(f"{kind}", f"How FrameMedic reaches {kind}. The API key is stored in Windows Credential "
+                                   "Manager.", label_width=110)
         self.name = QLineEdit(conn.get("name", kind))
         self.url = QLineEdit(conn.get("url", ""))
         self.url.setPlaceholderText("http://localhost:8989" if conn["kind"] == "sonarr" else "http://localhost:7878")
@@ -33,30 +36,28 @@ class ConnectionDialog(QDialog):
         existing = credstore.connection_key(conn["id"]) if conn.get("id") else ""
         self.key.setPlaceholderText(f"saved ({credstore.mask(existing)})" if existing else
                                     f"From {kind} > Settings > General > API Key")
-        self.enabled = QCheckBox("Enabled")
+        self.enabled = QCheckBox()
         self.enabled.setChecked(conn.get("enabled", True))
-        form.addRow("Name", self.name)
-        form.addRow("URL", self.url)
-        form.addRow("API key", self.key)
-        form.addRow("", self.enabled)
-        lay.addLayout(form)
+        form.add("Name", self.name, expand=True)
+        form.add("URL", self.url, expand=True)
+        form.add("API key", self.key, expand=True)
+        form.add_check("Enabled", self.enabled, "Switched-off connections aren't scanned or used for replacements.")
         row = QHBoxLayout()
+        row.setSpacing(10)
         self.test_btn = QPushButton("Test and fetch library folders")
+        self.test_btn.setObjectName("primary")
         self.test_btn.clicked.connect(self.test)
         self.status = QLabel("")
         self.status.setWordWrap(True)
         self.status.setObjectName("muted")
         row.addWidget(self.test_btn)
         row.addWidget(self.status, 1)
-        lay.addLayout(row)
-        g = QGroupBox("Library folders to scan")
-        gl = QVBoxLayout(g)
-        hint = QLabel(f"These are {kind}'s root folders. If {kind} runs on another machine or in Docker, set where "
-                      "each folder is on this PC (for example a mapped drive or UNC path). Leave it empty when it's "
-                      "the same path.")
-        hint.setWordWrap(True)
-        hint.setObjectName("muted")
-        gl.addWidget(hint)
+        form.add("", row, expand=True)
+        lay.addWidget(form)
+        g = Card("Library folders to scan",
+                 f"{kind}'s root folders. If {kind} runs on another machine or in Docker, enter where each folder is "
+                 "on this PC (a mapped drive or UNC path); leave it empty when it's the same path.")
+        gl = g.lay
         self.libs = QTableWidget(0, 3)
         self.libs.setHorizontalHeaderLabels(["Scan", f"Folder in {kind}", "Same folder on this PC (if different)"])
         from .tables import setup_table
@@ -65,6 +66,7 @@ class ConnectionDialog(QDialog):
         lay.addWidget(g, 1)
         self._fill_libs()
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Save).setObjectName("primary")
         bb.accepted.connect(self.save)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
@@ -189,17 +191,16 @@ class ConnectionsPage(QWidget):
         c.lay.addLayout(row)
         lay.addWidget(c)
 
-        g = Card("Plex (optional)", "Flags files Plex couldn't analyse (no duration or codec) so they're checked "
-                                    "first, and pauses deep checks while Plex is transcoding.")
-        form = QFormLayout()
-        self.plex_on = QCheckBox("Use Plex")
+        g = FormCard("Plex (optional)", "Flags files Plex couldn't analyse (no duration or codec) so they're checked "
+                                        "first, and pauses deep checks while Plex is transcoding.", label_width=110)
+        self.plex_on = QCheckBox()
         self.plex_url = QLineEdit()
         self.plex_tok = QLineEdit()
         self.plex_tok.setEchoMode(QLineEdit.Password)
-        form.addRow("", self.plex_on)
-        form.addRow("URL", self.plex_url)
-        form.addRow("Token", self.plex_tok)
-        g.lay.addLayout(form)
+        g.add_check("Use Plex", self.plex_on)
+        g.add("URL", self.plex_url, expand=True)
+        g.add("Token", self.plex_tok, "Your Plex token (X-Plex-Token). Kometa's config has it, or see Plex's "
+                                      "support article 'Finding an authentication token'.", expand=True)
         prow = QHBoxLayout()
         tb = QPushButton("Test")
         tb.clicked.connect(self.test_plex)
@@ -208,10 +209,11 @@ class ConnectionsPage(QWidget):
         sb.clicked.connect(self.save_plex)
         self.plex_status = QLabel("")
         self.plex_status.setObjectName("muted")
+        prow.setSpacing(8)
         prow.addWidget(tb)
         prow.addWidget(sb)
         prow.addWidget(self.plex_status, 1)
-        g.lay.addLayout(prow)
+        g.add("", prow, expand=True)
         lay.addWidget(g)
         lay.addStretch(1)
         outer = QVBoxLayout(self)

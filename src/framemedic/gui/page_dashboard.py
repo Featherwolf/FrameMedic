@@ -64,9 +64,11 @@ class DashboardPage(QWidget):
             grid.setColumnStretch(col, 1)      # four equal columns
         self.tiles["speed"].setToolTip("Average time one worker spends on a deep check per file, measured over "
                                        "recent runs, and how long the remaining deep checks will take.")
-        jb = QPushButton("Review")
+        jb = QPushButton("Review \u203a")
+        jb.setObjectName("link")                 # a link, so this tile is as tall as the others
+        jb.setCursor(Qt.PointingHandCursor)
         jb.clicked.connect(lambda: self.review_junk and self.review_junk())
-        self.tiles["junk"].layout().addWidget(jb)
+        self.tiles["junk"].layout().insertWidget(3, jb, 0, Qt.AlignLeft)   # above the tile's end stretch
         self.junk_btn = jb
         self.review_junk = None
         lay.addLayout(grid)

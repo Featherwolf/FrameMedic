@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import html
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QEvent, QObject, QRect, Qt
 from PySide6.QtGui import QColor, QCursor, QFont, QPainter
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
-                               QStyledItemDelegate, QToolTip, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+                               QScrollArea, QSizePolicy, QStyledItemDelegate, QToolTip, QVBoxLayout, QWidget)
 
 ERROR_ROLE = Qt.UserRole + 41     # sidebar rows: list of reasons; non-empty draws the red "!"
 
@@ -39,6 +39,111 @@ class Card(QFrame):
         return w
 
 
+class WheelGuard(QObject):
+    """Number fields, drop-downs, time fields and tab bars ignore the mouse wheel until clicked into, so
+    scrolling a page never changes a setting by accident; the page scrolls instead."""
+
+    TYPES = None
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t == QEvent.Polish and isinstance(obj, self._types()[:2]):
+            if obj.focusPolicy() == Qt.WheelFocus:
+                obj.setFocusPolicy(Qt.StrongFocus)      # the wheel alone must not give them focus
+        elif t == QEvent.Wheel and isinstance(obj, self._types()):
+            if isinstance(obj, self._types()[2]) or not obj.hasFocus():
+                ev.ignore()                              # passes the wheel on to the page
+                return True
+        return False
+
+    @classmethod
+    def _types(cls):
+        if cls.TYPES is None:
+            from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QTabBar
+            cls.TYPES = (QAbstractSpinBox, QComboBox, QTabBar)     # fields first; the tab bar never takes focus
+        return cls.TYPES
+
+
+def install_wheel_guard(app) -> None:
+    if not getattr(app, "_wheel_guard", None):
+        app._wheel_guard = WheelGuard(app)
+        app.installEventFilter(app._wheel_guard)
+
+
+class ClickLabel(QLabel):
+    """A form label that toggles its checkbox when clicked, like the checkbox's own text would."""
+
+    def __init__(self, text: str, buddy: QAbstractButton):
+        super().__init__(text)
+        self._buddy = buddy
+        self.setCursor(Qt.PointingHandCursor)
+        buddy.setAccessibleName(text)
+
+    def mousePressEvent(self, e):
+        if self._buddy.isEnabled():
+            self._buddy.click()
+
+
+class FormCard(Card):
+    """A card holding a two-column form: labels on the left in a fixed-width column, controls on the right
+    (each followed by an optional (i) hint). Every form in the app uses it, so they all line up the same way."""
+
+    ROW_H = 34
+
+    def __init__(self, title: str = "", subtitle: str = "", label_width: int = 280, parent=None):
+        super().__init__(title, subtitle, parent)
+        self.label_width = label_width
+        self.grid = QGridLayout()
+        self.grid.setColumnMinimumWidth(0, label_width)
+        self.grid.setColumnStretch(2, 1)
+        self.grid.setHorizontalSpacing(16)
+        self.grid.setVerticalSpacing(4)
+        if title:
+            self.lay.addSpacing(4)
+        self.lay.addLayout(self.grid)
+        self.rows = 0
+
+    def _label(self, label, top: bool = False):
+        lb = label if isinstance(label, QLabel) else QLabel(label or "")
+        lb.setWordWrap(True)
+        lb.setFixedWidth(self.label_width)
+        self.grid.addWidget(lb, self.rows, 0, Qt.AlignTop if top else Qt.AlignVCenter)
+        return lb
+
+    def _field(self, field, hint: str = "", expand: bool = False):
+        box = QHBoxLayout()
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(8)
+        if isinstance(field, QWidget):
+            box.addWidget(field, 1 if expand else 0)
+        else:
+            box.addLayout(field, 1 if expand else 0)
+        if hint:
+            box.addWidget(InfoHint(hint), 0, Qt.AlignVCenter)
+        if not expand:
+            box.addStretch(1)
+        self.grid.addLayout(box, self.rows, 1, 1, 2)
+        self.grid.setRowMinimumHeight(self.rows, self.ROW_H)
+        self.rows += 1
+        return box
+
+    def add(self, label, field, hint: str = "", expand: bool = False, top: bool = False):
+        """label | field (i)"""
+        self._label(label, top)
+        return self._field(field, hint, expand)
+
+    def add_check(self, label: str, check: QAbstractButton, hint: str = ""):
+        """label | [x] (i): the label toggles the box, so every checkbox lines up with the other controls."""
+        check.setText("")
+        self._label(ClickLabel(label, check))
+        return self._field(check, hint)
+
+    def add_choices(self, label: str, buttons_and_hints):
+        """label | first radio button (i), then one row per further choice, all in the control column."""
+        for i, (b, hint) in enumerate(buttons_and_hints):
+            self.add(label if i == 0 else "", b, hint)
+
+
 class StatTile(QFrame):
     def __init__(self, label: str, parent=None):
         super().__init__(parent)
@@ -55,6 +160,7 @@ class StatTile(QFrame):
         self.s.setWordWrap(True)          # long subtitles wrap instead of widening the whole column
         for w in (self.l, self.v, self.s):
             lay.addWidget(w)
+        self._end = lay.addStretch(1)          # taller tiles in a row keep their text at the top
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.setMinimumWidth(10)
 

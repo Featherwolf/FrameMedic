@@ -70,6 +70,18 @@ def _arrow_images(t: dict) -> dict:
     f = os.path.join(paths.tmp_dir(), f"check-{t['accent_ink'].lstrip('#')}.png")
     img.save(f)
     out["check"] = f.replace("\\", "/")
+    # dot for the selected radio button, same size as the check mark's image
+    img = QImage(28, 28, QImage.Format_ARGB32)
+    img.fill(Qt.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(t["accent_ink"]))
+    p.drawEllipse(QPointF(14, 14), 5.5, 5.5)
+    p.end()
+    f = os.path.join(paths.tmp_dir(), f"dot-{t['accent_ink'].lstrip('#')}.png")
+    img.save(f)
+    out["dot"] = f.replace("\\", "/")
     return out
 
 
@@ -127,7 +139,7 @@ QPushButton#primary:disabled {{ background: {t['axis']}; border-color: {t['axis'
 QPushButton#danger {{ color: {t['status']['corrupt']}; }}
 QPushButton#supportLink {{ background: transparent; border: none; color: {t['ink2']}; padding: 4px 6px; text-align: left; }}
 QPushButton#supportLink:hover {{ color: {t['accent']}; text-decoration: underline; }}
-QPushButton#link {{ background: transparent; border: none; color: {t['accent']}; padding: 2px 4px; text-align: left; }}
+QPushButton#link {{ background: transparent; border: none; color: {t['accent']}; padding: 2px 0; text-align: left; }}
 QPushButton#link:hover {{ text-decoration: underline; }}
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QTimeEdit, QPlainTextEdit {{
   padding: 4px 6px; border: 1px solid {t['border']}; border-radius: 6px; background: {t['surface']}; }}
@@ -138,9 +150,10 @@ QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{ border: none; widt
 QAbstractSpinBox::up-arrow {{ image: url({t['arrows']['up']}); width: 12px; height: 12px; }}
 QAbstractSpinBox::down-arrow {{ image: url({t['arrows']['down']}); width: 12px; height: 12px; }}
 QPushButton::menu-indicator {{ image: url({t['arrows']['down']}); subcontrol-position: right center; right: 6px; width: 12px; }}
-QGroupBox {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 10px; margin-top: 14px; padding: 14px 12px 10px 12px; font-weight: 600; }}
-QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; }}
-QGroupBox QLabel, QGroupBox QCheckBox, QGroupBox QRadioButton {{ font-weight: normal; }}
+QGroupBox {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 10px; margin-top: 0;
+  padding: 40px 14px 12px 14px; font-weight: 600; font-size: 11pt; }}
+QGroupBox::title {{ subcontrol-origin: padding; subcontrol-position: top left; left: 16px; top: 14px; }}
+QGroupBox QWidget {{ font-weight: normal; font-size: 10pt; }}
 QTableView {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 8px; gridline-color: {t['divider']};
   selection-background-color: {t['nav_sel']}; selection-color: {t['ink']}; }}
 QHeaderView::section {{ background: {t['surface']}; color: {t['ink2']}; border: none;
@@ -159,11 +172,22 @@ QTabBar::tab:hover {{ color: {t['ink']}; }}
 QHeaderView::section:hover {{ color: {t['ink']}; }}
 QProgressBar {{ border: none; background: {t['grid']}; border-radius: 3px; height: 6px; text-align: center; }}
 QProgressBar::chunk {{ background: {t['accent']}; border-radius: 3px; }}
-QCheckBox::indicator:checked {{ background: {t['accent']}; border: 1px solid {t['accent']}; image: url({t['arrows']['check']}); }}
-QRadioButton::indicator:checked {{ background: {t['accent']}; border: 3px solid {t['surface']}; outline: 1px solid {t['accent']}; }}
-QCheckBox::indicator, QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {t['axis']}; background: {t['surface']}; }}
-QCheckBox::indicator {{ border-radius: 3px; }}
-QRadioButton::indicator {{ border-radius: 8px; }}
+QCheckBox, QRadioButton {{ spacing: 8px; }}
+QCheckBox::indicator, QRadioButton::indicator, QTableView::indicator {{
+  width: 16px; height: 16px; border: 1px solid {t['axis']}; background: {t['surface']}; }}
+QCheckBox::indicator, QTableView::indicator {{ border-radius: 4px; }}
+QRadioButton::indicator {{ border-radius: 9px; }}
+QCheckBox::indicator:hover, QRadioButton::indicator:hover, QTableView::indicator:hover {{ border-color: {t['accent']}; }}
+QCheckBox::indicator:checked, QTableView::indicator:checked {{
+  background: {t['accent']}; border-color: {t['accent']}; image: url({t['arrows']['check']}); }}
+QRadioButton::indicator:checked {{ background: {t['accent']}; border-color: {t['accent']}; image: url({t['arrows']['dot']}); }}
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ background: {t['grid']}; border-color: {t['border']}; }}
+QCheckBox::indicator:checked:disabled {{ background: {t['axis']}; border-color: {t['axis']}; }}
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus, QTimeEdit:focus, QPlainTextEdit:focus {{
+  border-color: {t['accent']}; }}
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QTimeEdit:disabled, QComboBox:disabled {{
+  color: {t['ink2']}; background: {t['grid']}; }}
+QTextBrowser {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 8px; padding: 6px; }}
 QStatusBar {{ background: {t['surface']}; border-top: 1px solid {t['border']}; }}
 QToolTip {{ background: {t['surface']}; color: {t['ink']}; border: 1px solid {t['border']}; padding: 4px 6px; }}
 """

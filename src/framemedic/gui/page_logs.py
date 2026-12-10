@@ -16,6 +16,7 @@ class LogsPage(QWidget):
         lay.setContentsMargins(24, 20, 24, 16)
         lay.addWidget(page_header("Activity log", f"{APP_NAME} {__version__}  ·  data folder: {paths.home()}"))
         self.t = QPlainTextEdit()
+        self.t.setPlaceholderText("Nothing logged yet. Each run, replacement and check is recorded here.")
         self.t.setReadOnly(True)
         self.t.setMaximumBlockCount(5000)
         f = QFont("Cascadia Mono")

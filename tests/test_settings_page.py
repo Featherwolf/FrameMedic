@@ -13,6 +13,9 @@ except ImportError:
     QApplication = None
 
 
+_KEEP = []
+
+
 @unittest.skipIf(QApplication is None, "PySide6 not installed")
 class TestSettingsPage(unittest.TestCase):
     @classmethod
@@ -56,11 +59,12 @@ class TestSettingsPage(unittest.TestCase):
 
     @staticmethod
     def _done(page):
-        import shiboken6
+        """Let background helpers finish; keep the page until exit (deleting Qt widgets by hand from Python
+        leaves dangling wrappers that can crash the process later)."""
         from PySide6.QtCore import QThread
         for t in page.findChildren(QThread):
             t.wait(15000)
-        shiboken6.delete(page)
+        _KEEP.append(page)
 
 
 if __name__ == "__main__":
