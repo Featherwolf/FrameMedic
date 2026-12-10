@@ -113,7 +113,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          python tools/release_notes.py $env:TAG | Set-Content -Encoding utf8 release-notes.md
+          python tools/release_notes.py $env:TAG --out release-notes.md
           $files = "dist/FrameMedic-Setup.exe", "dist/FrameMedic-Setup.exe.sha256", "dist/FrameMedic.exe", "dist/FrameMedic.exe.sha256"
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {

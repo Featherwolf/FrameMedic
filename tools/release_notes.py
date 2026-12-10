@@ -22,4 +22,18 @@ def section(version: str) -> str:
 
 
 if __name__ == "__main__":
-    print(section(sys.argv[1] if len(sys.argv) > 1 else ""))
+    # release_notes.py VERSION [--out FILE]: writing the file directly keeps characters like \u24d8 intact
+    # (a Windows console or a PowerShell pipe would mangle them)
+    args = sys.argv[1:]
+    out = None
+    if "--out" in args:
+        i = args.index("--out")
+        out = args[i + 1]
+        del args[i:i + 2]
+    text = section(args[0] if args else "")
+    if out:
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(text)
+    else:
+        sys.stdout.reconfigure(encoding="utf-8")
+        print(text)
