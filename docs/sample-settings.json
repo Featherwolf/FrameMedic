@@ -1,0 +1,13 @@
+{
+  "mode": "report",
+  "tools": { "ffmpeg": "", "ffprobe": "", "smartctl": "" },
+  "connections": [
+    { "id": "example1", "kind": "sonarr", "name": "Sonarr", "url": "http://localhost:8989", "enabled": true,
+      "libraries": [ { "path": "D:\\Media\\TV", "local": "", "enabled": true } ] },
+    { "id": "example2", "kind": "radarr", "name": "Radarr", "url": "http://nas.local:7878", "enabled": true,
+      "libraries": [ { "path": "/data/movies", "local": "\\\\nas\\media\\movies", "enabled": true } ] }
+  ],
+  "plex": { "enabled": false, "url": "http://127.0.0.1:32400" },
+  "schedule": { "enabled": false, "start_at": "01:00", "stop_at": "07:00", "max_runtime_minutes": 300, "workers": 2 },
+  "replace": { "max_per_run": 5, "quarantine_days": 14 }
+}

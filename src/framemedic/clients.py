@@ -1,0 +1,244 @@
+"""Small HTTP clients for Sonarr / Radarr (API v3) and Plex. Keys only ever go in headers."""
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from .util import key_of
+
+
+class ApiError(RuntimeError):
+    pass
+
+
+def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 60):
+    data = None
+    h = {"Accept": "application/json", **headers}
+    if body is not None:
+        data = json.dumps(body).encode()
+        h["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=h, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+    except urllib.error.HTTPError as e:
+        detail = e.read()[:300].decode("utf-8", "replace")
+        # never include headers (API keys) in errors
+        raise ApiError(f"{method} {urllib.parse.urlsplit(url).path} -> HTTP {e.code}: {detail}") from None
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        reason = getattr(e, "reason", e)
+        raise ApiError(f"{method} {urllib.parse.urlsplit(url).path} -> {reason}") from None
+    if not raw:
+        return None
+    return json.loads(raw)
+
+
+class Arr:
+    """Sonarr / Radarr client. `maps` translate between the app's paths and this PC's paths."""
+
+    def __init__(self, kind: str, url: str, key: str, maps: list[tuple[str, str]] | None = None,
+                 name: str = "", conn_id: str = ""):
+        self.kind, self.url, self._key = kind, url.rstrip("/"), key
+        self.name, self.id = name or kind.capitalize(), conn_id or kind
+        self.maps = [(key_of(r), key_of(l), l) for r, l in (maps or [])]
+        self._series = None
+        self._movies = None
+        self._queue = None
+        self._epfiles: dict[int, list] = {}
+
+    # ---- path translation
+    def to_local(self, p: str) -> str:
+        if not p:
+            return p
+        k = key_of(p)
+        for rk, lk, l in self.maps:
+            if k == rk or k.startswith(rk + os.sep) or k.startswith(rk + "/"):
+                rest = p[len(rk):].lstrip("\\/")
+                return os.path.join(l, rest.replace("/", os.sep))
+        return p
+
+    def call(self, method, path, body=None, **params):
+        q = ("?" + urllib.parse.urlencode(params)) if params else ""
+        return http_json(method, f"{self.url}/api/v3{path}{q}", {"X-Api-Key": self._key}, body)
+
+    # ---- connection test / discovery
+    def status(self) -> dict:
+        return self.call("GET", "/system/status")
+
+    def root_folders(self) -> list[dict]:
+        return self.call("GET", "/rootfolder")
+
+    def media_management(self) -> dict:
+        return self.call("GET", "/config/mediamanagement")
+
+    # ---- lookups
+    def series(self):
+        if self._series is None:
+            self._series = self.call("GET", "/series")
+        return self._series
+
+    def movies(self):
+        if self._movies is None:
+            self._movies = self.call("GET", "/movie")
+        return self._movies
+
+    def queued_ids(self) -> set[int]:
+        """episodeIds (sonarr) or movieIds (radarr) with something in the download queue."""
+        if self._queue is None:
+            recs, page = [], 1
+            while True:
+                r = self.call("GET", "/queue", page=page, pageSize=500)
+                recs += r.get("records", [])
+                if page * 500 >= r.get("totalRecords", 0):
+                    break
+                page += 1
+            field = "episodeId" if self.kind == "sonarr" else "movieId"
+            self._queue = {x[field] for x in recs if x.get(field)}
+        return self._queue
+
+    def match(self, path: str) -> dict | None:
+        """The Sonarr episode file / Radarr movie file at local `path`, or None."""
+        k = key_of(path)
+        if self.kind == "sonarr":
+            best = None
+            for s in self.series():
+                sp = key_of(self.to_local(s["path"])) + os.sep
+                if k.startswith(sp) and (best is None or len(sp) > len(key_of(self.to_local(best["path"])))):
+                    best = s
+            if not best:
+                return None
+            sid = best["id"]
+            if sid not in self._epfiles:
+                self._epfiles[sid] = self.call("GET", "/episodefile", seriesId=sid)
+            ef = next((f for f in self._epfiles[sid] if key_of(self.to_local(f.get("path", ""))) == k), None)
+            if not ef:
+                return None
+            eps = [e for e in self.call("GET", "/episode", seriesId=sid) if e.get("episodeFileId") == ef["id"]]
+            label = best["title"] + " " + ", ".join(
+                f"S{e['seasonNumber']:02d}E{e['episodeNumber']:02d}" for e in eps)
+            return {"parent_id": sid, "file_id": ef["id"], "item_ids": [e["id"] for e in eps],
+                    "monitored": all(e.get("monitored") for e in eps), "label": label}
+        for m in self.movies():
+            mf = m.get("movieFile") or {}
+            p = mf.get("path") or (os.path.join(m["path"], mf["relativePath"]) if mf.get("relativePath") else "")
+            if p and key_of(self.to_local(p)) == k:
+                return {"parent_id": m["id"], "file_id": mf["id"], "item_ids": [m["id"]],
+                        "monitored": bool(m.get("monitored")), "label": f"{m['title']} ({m.get('year')})"}
+        return None
+
+    # ---- actions
+    def delete_file(self, file_id: int):
+        self.call("DELETE", f"/{'episodefile' if self.kind == 'sonarr' else 'moviefile'}/{file_id}")
+
+    def ensure_monitored(self, item_ids: list[int]):
+        if self.kind == "sonarr":
+            self.call("PUT", "/episode/monitor", {"episodeIds": item_ids, "monitored": True})
+        else:
+            self.call("PUT", "/movie/editor", {"movieIds": item_ids, "monitored": True})
+
+    def search(self, item_ids: list[int]):
+        if self.kind == "sonarr":
+            self.call("POST", "/command", {"name": "EpisodeSearch", "episodeIds": item_ids})
+        else:
+            self.call("POST", "/command", {"name": "MoviesSearch", "movieIds": item_ids})
+
+    def rescan(self, parent_id: int):
+        if self.kind == "sonarr":
+            self.call("POST", "/command", {"name": "RescanSeries", "seriesId": parent_id})
+        else:
+            self.call("POST", "/command", {"name": "RescanMovie", "movieIds": [parent_id]})
+
+    def current_file(self, parent_id: int, item_ids: list[int]) -> str | None:
+        """Local path of the file now attached to the item(s), or None."""
+        if self.kind == "sonarr":
+            ep = self.call("GET", f"/episode/{item_ids[0]}")
+            if not ep.get("hasFile") or not ep.get("episodeFileId"):
+                return None
+            return self.to_local(self.call("GET", f"/episodefile/{ep['episodeFileId']}").get("path"))
+        m = self.call("GET", f"/movie/{parent_id}")
+        if not m.get("hasFile"):
+            return None
+        mf = m.get("movieFile") or {}
+        return self.to_local(mf.get("path") or os.path.join(m["path"], mf.get("relativePath", "")))
+
+    def blocklist_release_of(self, path: str, parent_id: int, item_ids: list[int]) -> str:
+        """Mark the download that produced local `path` as failed, which blocklists it."""
+        k = key_of(path)
+        if self.kind == "sonarr":
+            hist = self.call("GET", "/history/series", seriesId=parent_id, episodeId=item_ids[0])
+        else:
+            hist = self.call("GET", "/history/movie", movieId=parent_id)
+        hist = hist if isinstance(hist, list) else hist.get("records", [])
+        imp = next((h for h in hist if h.get("eventType") == "downloadFolderImported"
+                    and key_of(self.to_local((h.get("data") or {}).get("importedPath", "") or "")) == k), None)
+        if not imp or not imp.get("downloadId"):
+            return "could not find the download history for this file, so nothing was blocklisted"
+        grab = next((h for h in hist if h.get("eventType") == "grabbed"
+                     and h.get("downloadId") == imp["downloadId"]), None)
+        if not grab:
+            return "found the import but not the matching grab, so nothing was blocklisted"
+        self.call("POST", f"/history/failed/{grab['id']}")
+        return f"blocklisted release: {grab.get('sourceTitle', '?')}"
+
+
+class Plex:
+    def __init__(self, url: str, token: str):
+        self.url, self._tok = url.rstrip("/"), token
+
+    def get(self, path, start=None, size=None):
+        h = {"X-Plex-Token": self._tok}
+        if start is not None:
+            h["X-Plex-Container-Start"], h["X-Plex-Container-Size"] = str(start), str(size)
+        return http_json("GET", self.url + path, h, timeout=120)["MediaContainer"]
+
+    def identity(self) -> dict:
+        return self.get("/identity")
+
+    def transcoding(self) -> int:
+        mc = self.get("/status/sessions")
+        return sum(1 for m in mc.get("Metadata", []) if m.get("TranscodeSession"))
+
+    def media_problems(self, roots: list[str]) -> dict[str, str]:
+        """{path key: problem} for items in the given library folders that Plex couldn't analyse."""
+        rootkeys = [key_of(r) + os.sep for r in roots]
+        out: dict[str, str] = {}
+        for sec in self.get("/library/sections").get("Directory", []):
+            if sec["type"] not in ("movie", "show"):
+                continue
+            if not any(key_of(loc["path"]) + os.sep in rootkeys for loc in sec.get("Location", [])):
+                continue
+            typ = 1 if sec["type"] == "movie" else 4
+            start, size = 0, 1000
+            while True:
+                mc = self.get(f"/library/sections/{sec['key']}/all?type={typ}", start, size)
+                items = mc.get("Metadata", [])
+                for it in items:
+                    for media in it.get("Media", []):
+                        missing = [n for n, f in (("duration", "duration"), ("container", "container"),
+                                                   ("video codec", "videoCodec")) if not media.get(f)]
+                        if missing:
+                            for part in media.get("Part", []):
+                                if part.get("file"):
+                                    out[key_of(part["file"])] = "Plex shows no " + ", ".join(missing)
+                start += len(items)
+                if not items or start >= mc.get("totalSize", 0):
+                    break
+        return out
+
+
+def read_kometa_section(text: str, section: str) -> dict:
+    """url/token of a top-level section ("sonarr", "radarr", "plex") of a Kometa-style config.yml.
+    A tiny purpose-built reader, so no YAML library is needed."""
+    import re
+    m = re.search(r"^%s:[^\n]*\n((?:[ \t]+.*\n|[ \t]*\n)+)" % re.escape(section), text + "\n", re.M)
+    out: dict = {}
+    if not m:
+        return out
+    for line in m.group(1).splitlines():
+        mm = re.match(r"[ \t]+(url|token):[ \t]*(\S+)", line)
+        if mm and mm.group(1) not in out:
+            out[mm.group(1)] = mm.group(2).strip("'\"")
+    return out

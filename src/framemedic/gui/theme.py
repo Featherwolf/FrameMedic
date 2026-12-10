@@ -1,0 +1,125 @@
+"""Light and dark themes (each chosen deliberately, not an automatic inversion)."""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QGuiApplication, QPalette
+
+from .. import reports
+
+LIGHT = {
+    "page": "#f6f6f7", "surface": "#ffffff", "ink": "#191919", "ink2": "#666666", "grid": "#e7e7e7",
+    "axis": "#c2c2c2", "border": "#e3e3e5", "accent": "#257de0", "accent_ink": "#ffffff",
+    "nav": "#eeeff1", "nav_sel": "#dfe7f5", "hover": "#f0f2f5",
+    "status": reports.STATUS, "series": reports.SERIES,
+    "banner_warn": "#fff4d6", "banner_err": "#fde3e3",
+}
+DARK = {
+    "page": "#0b0b0b", "surface": "#191919", "ink": "#efefef", "ink2": "#9c9c9c", "grid": "#303030",
+    "axis": "#474747", "border": "#2a2a2a", "accent": "#338ced", "accent_ink": "#ffffff",
+    "nav": "#121212", "nav_sel": "#1d2a3d", "hover": "#222222",
+    "status": reports.STATUS_DARK, "series": reports.SERIES_DARK,
+    "banner_warn": "#3a2f10", "banner_err": "#3d1a1a",
+}
+
+current = dict(LIGHT)
+
+
+def is_dark() -> bool:
+    try:
+        return QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    except Exception:
+        return False
+
+
+def _arrow_images(t: dict) -> dict:
+    """Small arrow PNGs for combo/spin boxes (a stylesheet replaces Qt's own arrows)."""
+    import os
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QImage, QPainter, QPolygonF
+    from .. import paths
+    out = {}
+    for name, pts in (("down", [(3, 5), (11, 5), (7, 10)]), ("up", [(3, 10), (11, 10), (7, 5)])):
+        img = QImage(14 * 2, 14 * 2, QImage.Format_ARGB32)
+        img.fill(Qt.transparent)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.scale(2, 2)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(t["ink2"]))
+        p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
+        p.end()
+        f = os.path.join(paths.tmp_dir(), f"arrow-{name}-{t['ink2'].lstrip('#')}.png")
+        img.save(f)
+        out[name] = f.replace("\\", "/")
+    return out
+
+
+def apply(app) -> dict:
+    global current
+    current = dict(DARK if is_dark() else LIGHT)
+    t = current
+    t["arrows"] = _arrow_images(t)
+    app.setStyle("Fusion")
+    pal = QPalette()
+    pal.setColor(QPalette.Window, QColor(t["page"]))
+    pal.setColor(QPalette.WindowText, QColor(t["ink"]))
+    pal.setColor(QPalette.Base, QColor(t["surface"]))
+    pal.setColor(QPalette.AlternateBase, QColor(t["hover"]))
+    pal.setColor(QPalette.Text, QColor(t["ink"]))
+    pal.setColor(QPalette.Button, QColor(t["surface"]))
+    pal.setColor(QPalette.ButtonText, QColor(t["ink"]))
+    pal.setColor(QPalette.Highlight, QColor(t["accent"]))
+    pal.setColor(QPalette.HighlightedText, QColor(t["accent_ink"]))
+    pal.setColor(QPalette.ToolTipBase, QColor(t["surface"]))
+    pal.setColor(QPalette.ToolTipText, QColor(t["ink"]))
+    pal.setColor(QPalette.PlaceholderText, QColor(t["ink2"]))
+    pal.setColor(QPalette.Disabled, QPalette.Text, QColor(t["ink2"]))
+    pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(t["ink2"]))
+    app.setPalette(pal)
+    app.setStyleSheet(stylesheet(t))
+    return t
+
+
+def stylesheet(t: dict) -> str:
+    return f"""
+QWidget {{ font-family: "Segoe UI", system-ui, sans-serif; font-size: 10pt; }}
+QMainWindow, QScrollArea, QScrollArea > QWidget > QWidget {{ background: {t['page']}; }}
+#nav {{ background: {t['nav']}; border: none; padding-top: 8px; outline: 0; }}
+#nav::item {{ padding: 9px 14px; border-radius: 6px; margin: 1px 8px; color: {t['ink']}; }}
+#nav::item:selected {{ background: {t['nav_sel']}; color: {t['ink']}; font-weight: 600; }}
+#nav::item:hover:!selected {{ background: {t['hover']}; }}
+#brand {{ font-size: 12pt; font-weight: 700; padding: 14px 18px 4px 18px; background: {t['nav']}; }}
+#card {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 10px; }}
+#cardTitle {{ font-size: 11pt; font-weight: 600; }}
+#muted {{ color: {t['ink2']}; }}
+#pageTitle {{ font-size: 16pt; font-weight: 700; }}
+#tileValue {{ font-size: 18pt; font-weight: 600; }}
+#tileLabel {{ color: {t['ink2']}; }}
+#bannerWarn {{ background: {t['banner_warn']}; border-radius: 8px; padding: 8px 12px; }}
+#bannerErr {{ background: {t['banner_err']}; border-radius: 8px; padding: 8px 12px; }}
+QPushButton {{ padding: 6px 14px; border: 1px solid {t['border']}; border-radius: 6px; background: {t['surface']}; }}
+QPushButton:hover {{ background: {t['hover']}; }}
+QPushButton#primary {{ background: {t['accent']}; color: {t['accent_ink']}; border: 1px solid {t['accent']}; font-weight: 600; }}
+QPushButton#primary:disabled {{ background: {t['axis']}; border-color: {t['axis']}; }}
+QPushButton#danger {{ color: {t['status']['corrupt']}; }}
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QTimeEdit, QPlainTextEdit {{
+  padding: 4px 6px; border: 1px solid {t['border']}; border-radius: 6px; background: {t['surface']}; }}
+QComboBox::drop-down {{ border: none; width: 22px; }}
+QComboBox::down-arrow {{ image: url({t['arrows']['down']}); width: 14px; height: 14px; }}
+QAbstractSpinBox {{ padding-right: 20px; }}
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{ border: none; width: 18px; background: transparent; }}
+QAbstractSpinBox::up-arrow {{ image: url({t['arrows']['up']}); width: 12px; height: 12px; }}
+QAbstractSpinBox::down-arrow {{ image: url({t['arrows']['down']}); width: 12px; height: 12px; }}
+QPushButton::menu-indicator {{ image: url({t['arrows']['down']}); subcontrol-position: right center; right: 6px; width: 12px; }}
+QGroupBox {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 10px; margin-top: 14px; padding: 14px 12px 10px 12px; font-weight: 600; }}
+QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; }}
+QGroupBox QLabel, QGroupBox QCheckBox, QGroupBox QRadioButton {{ font-weight: normal; }}
+QTableView {{ background: {t['surface']}; border: 1px solid {t['border']}; border-radius: 8px; gridline-color: {t['grid']};
+  selection-background-color: {t['nav_sel']}; selection-color: {t['ink']}; }}
+QHeaderView::section {{ background: {t['surface']}; color: {t['ink2']}; border: none; border-bottom: 1px solid {t['grid']};
+  padding: 6px 8px; font-weight: 600; }}
+QProgressBar {{ border: none; background: {t['grid']}; border-radius: 3px; height: 6px; text-align: center; }}
+QProgressBar::chunk {{ background: {t['accent']}; border-radius: 3px; }}
+QStatusBar {{ background: {t['surface']}; border-top: 1px solid {t['border']}; }}
+QToolTip {{ background: {t['surface']}; color: {t['ink']}; border: 1px solid {t['border']}; padding: 4px 6px; }}
+"""

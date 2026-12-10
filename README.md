@@ -1,0 +1,134 @@
+# FrameMedic
+
+Finds video files in your media library that are corrupt, truncated or won't decode, and (if you
+let it) has **Sonarr** or **Radarr** replace them with fresh downloads. It runs every night,
+gently, and works through even very large libraries a little at a time.
+
+![Dashboard](docs/screenshots/dashboard.png)
+
+## What it does
+
+- **Two-tier checks.**
+  - A *quick check* (ffprobe) on every file confirms it opens, has video and a real duration.
+  - A *deep check* decodes short samples spread through each file, plus one near the end to catch
+    truncated downloads. It works through the library gradually, newest files first.
+- **Careful verdicts.** Every file ends up as one of:
+  - **OK**
+  - **Suspect**: reported only, never replaced automatically
+  - **Corrupt**: clear damage
+  - **Ignored**: you marked it as fine
+
+  Common false alarms are handled: decoder warnings right after a jump, HEVC "hev1" files,
+  video that ends before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
+- **Safe replacement.**
+  1. Each corrupt file is first *moved to a quarantine folder on the same drive* (instant, and
+     recoverable).
+  2. Then Sonarr/Radarr delete their record and search for a new copy.
+  3. A per-run limit applies, and nothing already in the download queue is touched.
+  4. If an item goes bad a second time, the bad release is blocklisted and the item is flagged for you.
+  5. A safety brake stops everything if a run suddenly finds many new problems (usually a drive
+     issue), and so does a failing disk.
+- **Dashboard and reports.** Health overview, per-library breakdown, problems per night,
+  coverage over time. Export to HTML, PDF or CSV.
+- **Connections.**
+  - Any number of Sonarr and Radarr instances, with remote-to-local path mapping for Docker or
+    another machine.
+  - Optional Plex, which flags files Plex couldn't analyse and pauses checks while Plex is
+    transcoding.
+  - Can import connections from a Kometa `config.yml`.
+- **Drive health.** SMART data via smartmontools if installed, otherwise Windows' own disk health.
+- **Re-checks.** Suspect files are re-checked on a schedule. Replacements are verified after
+  import. Optionally, OK files get periodic re-sampling at new points.
+- **Gentle.**
+  - GPU decoding for HD/4K.
+  - Below-normal CPU and low disk priority.
+  - A time window and maximum run time for the nightly run.
+  - Pauses while Plex is transcoding.
+
+| | |
+|---|---|
+| ![Files](docs/screenshots/files.png) | ![Replacements](docs/screenshots/replacements.png) |
+| ![Settings](docs/screenshots/settings.png) | ![Dark mode](docs/screenshots/dashboard-dark.png) |
+
+## Requirements
+
+- Windows 10 or 11
+- **FFmpeg**, which isn't included. Install it with `winget install Gyan.FFmpeg`, or download it
+  from ffmpeg.org. The app finds it on PATH or in common install folders, or you can point
+  Settings > Tools at it.
+- Sonarr v3/v4 and/or Radarr v3+ (API v3)
+- Optional: Plex Media Server. Optional: smartmontools for detailed SMART data (it needs the app
+  to run as administrator to read most disks).
+
+## Getting started
+
+1. Download `FrameMedic.exe` from Releases (or build it, below) and run it. No installer is needed.
+2. **Connections**: add Sonarr and/or Radarr (URL + API key from *Settings > General*). Press
+   **Test and fetch library folders** and tick the folders to scan. If Sonarr/Radarr see the
+   folders under a different path than this PC (Docker, another machine), fill in the "Same
+   folder on this PC" column.
+3. Press **Run now**. The first run quick-checks everything. Deep checks continue across runs.
+4. Review the results on **Dashboard** and **Files**. When you're happy with what it flags, switch
+   **Settings > Mode** to *Auto-replace*, and tick **Run automatically every night**.
+
+The app starts in **Report only** mode and changes nothing until you switch on Auto-replace.
+
+## Where things are kept
+
+- Settings, database, logs and reports: `%LOCALAPPDATA%\FrameMedic` (set `FRAMEMEDIC_HOME` to use
+  another folder).
+- API keys and the Plex token: **Windows Credential Manager** (entries named `FrameMedic:...`).
+  They're never written to the settings file, logs or reports, and only sent in request headers.
+- Quarantine: `<drive>:\FrameMedic-quarantine\<date>\...` on the same drive as each library. Every
+  quarantined file has a `.json` note with its original path. Restore from the **Replacements**
+  page, or move it back by hand and refresh the item in Sonarr/Radarr.
+
+## Command line
+
+The same exe runs headless. That's what the nightly scheduled task uses.
+
+```
+FrameMedic.exe run [--report-only] [--minutes N] [--sample N]
+FrameMedic.exe status
+FrameMedic.exe check "D:\TV\Show\Season 1\file.mkv"
+FrameMedic.exe export html|pdf|csv [--what flagged|all|replacements|runs] [--out FILE]
+FrameMedic.exe quarantine | restore <id> | unbrake
+FrameMedic.exe ignore|replace|unmark "<path>"
+FrameMedic.exe recheck suspect corrupt
+FrameMedic.exe schedule install|remove|status
+FrameMedic.exe set-key <connection name>|plex
+```
+
+## Build from source
+
+```powershell
+git clone <this repo>
+cd FrameMedic
+powershell -ExecutionPolicy Bypass -File build.ps1          # dist\FrameMedic.exe
+powershell -ExecutionPolicy Bypass -File build.ps1 -OneDir  # dist\FrameMedic\ (folder build)
+```
+
+Run from source without building: `python -m pip install PySide6-Essentials`, then
+`cd src; python -m framemedic`. Run the tests with `python -m unittest discover -s tests`.
+
+To try the app without a real library: `python tools/demo_data.py demo-home`, then
+`set FRAMEMEDIC_HOME=demo-home` and start the app.
+
+## How a file is judged
+
+| Result | When |
+|---|---|
+| **Corrupt** | ffprobe can't open it; no video stream; no or too-short duration; a sample decodes nothing (even after retrying with the decoder primed); the file's data stops well before its stated length; or the decode errors across all samples reach the corrupt threshold (default 20) |
+| **Suspect** | errors reach the suspect threshold (default 5); a sample decodes too few frames compared with the file's own norm; a decode timed out; no audio track; or Plex couldn't analyse it |
+| **OK** | none of the above |
+
+All of these thresholds can be changed in **Settings > Tolerances**. Sampling looks at about a
+minute of each file, so a single tiny glitch can be missed. Truncation, unreadable files and
+damage spread through a file are caught reliably.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party components and their licenses are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). FFmpeg and smartmontools are separate programs you
+install yourself; they're not bundled. Sonarr, Radarr, Plex and Kometa are trademarks of their
+respective owners, and this project isn't affiliated with them.

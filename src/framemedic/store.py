@@ -1,0 +1,113 @@
+"""SQLite database: every file checked, every replacement made, every run."""
+from __future__ import annotations
+
+import sqlite3
+
+from . import paths
+from .util import now
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS files(
+  pkey TEXT PRIMARY KEY, path TEXT, root TEXT, size INTEGER, mtime REAL, first_seen REAL, last_seen REAL,
+  probe_at REAL, probe_status TEXT, probe_detail TEXT, duration REAL, info TEXT,
+  deep_at REAL, deep_status TEXT, deep_detail TEXT, deep_errors INTEGER,
+  plex_flag TEXT, user_override TEXT,
+  verdict TEXT, verdict_at REAL
+);
+CREATE INDEX IF NOT EXISTS files_verdict ON files(verdict);
+CREATE INDEX IF NOT EXISTS files_root ON files(root);
+CREATE TABLE IF NOT EXISTS actions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, pkey TEXT, path TEXT, service TEXT, item_key TEXT,
+  parent_id INTEGER, item_ids TEXT, file_id INTEGER, label TEXT, reason TEXT,
+  quarantine_path TEXT, status TEXT, strike INTEGER, created REAL, updated REAL,
+  new_path TEXT, note TEXT
+);
+CREATE TABLE IF NOT EXISTS runs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, started REAL, ended REAL, mode TEXT, stats TEXT
+);
+CREATE TABLE IF NOT EXISTS drive_health(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, disk TEXT, model TEXT, serial TEXT,
+  status TEXT, detail TEXT
+);
+"""
+
+VERDICTS = ("ok", "pending", "suspect", "corrupt", "ignored")
+
+
+def connect(path: str | None = None) -> sqlite3.Connection:
+    con = sqlite3.connect(path or paths.db_file(), timeout=30, check_same_thread=False)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    con.executescript(SCHEMA)
+    return con
+
+
+def compute_verdict(r) -> str | None:
+    """corrupt | suspect | ok | pending (quick check passed, deep not yet) | ignored | None (unchecked)."""
+    if r["user_override"] == "ignore":
+        return "ignored"
+    if r["user_override"] == "replace":
+        return "corrupt"
+    ps, ds = r["probe_status"], r["deep_status"]
+    if ps is None:
+        return None
+    if ps == "corrupt" or ds == "corrupt":
+        return "corrupt"
+    if ps == "suspect" or ds == "suspect" or ps == "error" or ds == "error" or r["plex_flag"]:
+        return "suspect"
+    if ds == "ok":
+        return "ok"
+    return "pending"
+
+
+def refresh_verdict(con, pkey: str) -> str | None:
+    r = con.execute("SELECT * FROM files WHERE pkey=?", (pkey,)).fetchone()
+    if not r:
+        return None
+    v = compute_verdict(r)
+    if v != r["verdict"]:
+        con.execute("UPDATE files SET verdict=?, verdict_at=? WHERE pkey=?", (v, now(), pkey))
+    return v
+
+
+def reset_checks(con, where: str, params=()) -> int:
+    cur = con.execute(f"""UPDATE files SET probe_at=NULL, probe_status=NULL, probe_detail=NULL, deep_at=NULL,
+                          deep_status=NULL, deep_detail=NULL, deep_errors=NULL, verdict=NULL WHERE {where}""",
+                      params)
+    con.commit()
+    return cur.rowcount
+
+
+def set_override(con, pkey: str, value: str | None) -> str | None:
+    con.execute("UPDATE files SET user_override=? WHERE pkey=?", (value, pkey))
+    v = refresh_verdict(con, pkey)
+    con.commit()
+    return v
+
+
+def import_database(con, other_path: str) -> dict:
+    """Copy files/actions/runs from another database with the same layout (e.g. an earlier
+    script version), keeping existing rows. Returns counts."""
+    src = sqlite3.connect(other_path)
+    src.row_factory = sqlite3.Row
+    counts = {}
+    for table, key in (("files", "pkey"), ("actions", None), ("runs", None)):
+        try:
+            rows = src.execute(f"SELECT * FROM {table}").fetchall()
+        except sqlite3.Error:
+            counts[table] = 0
+            continue
+        if not rows:
+            counts[table] = 0
+            continue
+        cols = [c for c in rows[0].keys() if c != "id" or key]
+        mine = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        cols = [c for c in cols if c in mine]
+        ph = ",".join("?" * len(cols))
+        verb = "INSERT OR IGNORE" if key else "INSERT"
+        con.executemany(f"{verb} INTO {table}({','.join(cols)}) VALUES({ph})",
+                        [tuple(r[c] for c in cols) for r in rows])
+        counts[table] = len(rows)
+    con.commit()
+    src.close()
+    return counts

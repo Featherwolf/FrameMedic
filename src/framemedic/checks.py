@@ -1,0 +1,267 @@
+"""The two checks.
+
+Quick check (probe): ffprobe must open the file and find a video stream and a real duration.
+Deep check: decode short segments spread through the file plus one near the end.
+
+Hard-won details (each fixed a real false positive):
+  * after a seek, some decoders (HEVC remuxes, E-AC3 audio) report a couple of errors: ignored
+  * HEVC "hev1" MP4s carry their decoder setup only at the start: a segment that decodes nothing
+    is retried with the first half-second decoded first ("primed")
+  * a video track can end well before the audio: truncation is judged from the last packets
+  * some files report double (or bogus) frame rates: segments are judged against the file's own norm
+  * GPU decoding can hiccup: such segments are redone on the CPU
+"""
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import threading
+
+from . import paths
+from .proc import run_tool
+
+AUDIO_DECODER_LINE = re.compile(r"^\[(eac3|ac3|aac|aac_latm|dca|truehd|mlp|opus|flac|vorbis|mp3\w*|mp2\w*) @")
+HW_FAILURES = ("failed setup for format", "hwaccel initialisation returned error", "avhwframescontext",
+               "staging texture", "failed to create direct3d", "device removed", "no device available",
+               "failed to get hw frames", "hardware accelerator failed")
+
+
+def probe(cfg: dict, path: str) -> dict:
+    th = cfg["thresholds"]
+    cmd = [cfg["general"]["ffprobe"], "-hide_banner", "-v", "error",
+           "-show_entries",
+           "format=format_name,duration,size,bit_rate:stream=index,codec_type,codec_name,width,height,"
+           "channels,avg_frame_rate,r_frame_rate,duration:stream_disposition=attached_pic:stream_tags=DURATION",
+           "-of", "json", path]
+    rc, out, err, to = run_tool(cmd, 120)
+    errs = [ln for ln in err.splitlines() if ln.strip()]
+    if to:
+        return {"status": "error", "detail": "ffprobe timed out after 120s"}
+    try:
+        data = json.loads(out) if out.strip() else {}
+    except json.JSONDecodeError:
+        data = {}
+    if rc != 0 or not data.get("format"):
+        first = errs[-1] if errs else f"ffprobe exit code {rc}"
+        first = first.replace(path + ": ", "").replace(path, "<file>")
+        return {"status": "corrupt", "detail": f"unreadable: {first[-200:]}"}
+    streams = data.get("streams", [])
+    video = [s for s in streams if s.get("codec_type") == "video"
+             and not (s.get("disposition") or {}).get("attached_pic")]
+    audio = [s for s in streams if s.get("codec_type") == "audio"]
+    fmt = data["format"]
+    duration = _num(fmt.get("duration"))
+    if not duration and video:
+        duration = _num(video[0].get("duration"))
+    info = {"container": fmt.get("format_name"),
+            "video": [f"{s.get('codec_name')} {s.get('width')}x{s.get('height')}" for s in video],
+            "audio": [f"{s.get('codec_name')} {s.get('channels')}ch" for s in audio],
+            "video_index": video[0]["index"] if video else None,
+            "fps": parse_fps(video[0]) if video else None,
+            "video_duration": stream_duration(video[0]) if video else None,
+            "probe_warnings": errs[:5]}
+    res = {"duration": duration, "info": info}
+    if not video:
+        return {**res, "status": "corrupt", "detail": "no video stream"}
+    if duration < th["min_duration_seconds"]:
+        return {**res, "status": "corrupt", "detail": f"duration missing or too short ({duration:.1f}s)"}
+    if not audio:
+        return {**res, "status": "corrupt" if th["require_audio"] else "suspect", "detail": "no audio stream"}
+    return {**res, "status": "ok", "detail": ""}
+
+
+def _num(v) -> float:
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def stream_duration(stream: dict) -> float | None:
+    """A stream's own duration, or the DURATION tag Matroska muxers write ("01:02:03.456")."""
+    try:
+        if stream.get("duration") not in (None, "N/A"):
+            return float(stream["duration"])
+    except (TypeError, ValueError):
+        pass
+    tag = (stream.get("tags") or {}).get("DURATION") or ""
+    m = re.match(r"(\d+):(\d+):(\d+(?:\.\d+)?)", tag)
+    if m:
+        return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    return None
+
+
+def parse_fps(stream: dict) -> float | None:
+    for k in ("avg_frame_rate", "r_frame_rate"):
+        v = stream.get(k) or ""
+        if "/" in v:
+            a, b = v.split("/", 1)
+            try:
+                if float(b) and 1 <= float(a) / float(b) <= 240:
+                    return float(a) / float(b)
+            except ValueError:
+                pass
+    return None
+
+
+def ffconcat_escape(path: str) -> str:
+    return "".join("\\" + ch if ch in " '\"\\#\t" else ch for ch in path.replace("\\", "/"))
+
+
+def _last_packets(cfg, path: str, duration: float) -> dict[int, float]:
+    """{stream index: last packet time} over the final 5 minutes."""
+    cmd = [cfg["general"]["ffprobe"], "-v", "error", "-read_intervals", f"{max(0.0, duration - 300):.0f}%+600",
+           "-show_entries", "packet=stream_index,pts_time", "-of", "csv=p=0", path]
+    rc, out, err, to = run_tool(cmd, 180)
+    last: dict[int, float] = {}
+    for line in out.splitlines():
+        parts = line.strip().split(",")
+        if len(parts) < 2:
+            continue
+        try:
+            idx, t = int(parts[0]), float(parts[1])
+        except ValueError:
+            continue
+        last[idx] = max(last.get(idx, 0.0), t)
+    return last
+
+
+def count_errors(err: str, cfg: dict) -> list[str]:
+    """Error lines that count, after ignore patterns and the per-segment audio allowance."""
+    ign = [p.lower() for p in cfg["thresholds"]["ignore_patterns"]]
+    lines = [ln for ln in err.splitlines() if ln.strip()]
+    counted = [ln for ln in lines if not any(p in ln.lower() for p in ign)]
+    forgive = int(cfg["thresholds"].get("audio_errors_forgiven_per_segment", 2))
+    kept = []
+    for ln in counted:
+        if forgive > 0 and AUDIO_DECODER_LINE.match(ln):
+            forgive -= 1
+            continue
+        kept.append(ln)
+    return kept
+
+
+def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0, hw=True) -> dict:
+    c = cfg["checks"]
+    hw_used = bool(c.get("hwaccel") and hw)
+    pre = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-v", "error",
+           "-threads", str(c["decode_threads"]), *(["-hwaccel", c["hwaccel"]] if hw_used else [])]
+    lst = None
+    if primed:
+        lst = os.path.join(paths.tmp_dir(), f"{os.getpid()}-{threading.get_ident()}.ffconcat")
+        e = ffconcat_escape(path)
+        entries = [(0, 0.5)] + ([(start, start + length)] if length > 0 else [])
+        with open(lst, "w", encoding="utf-8") as fh:
+            fh.write("ffconcat version 1.0\n" + "".join(
+                f"file {e}\ninpoint {a:.2f}\noutpoint {b:.2f}\n" for a, b in entries))
+        inp = ["-f", "concat", "-safe", "0", "-i", lst]
+    else:
+        inp = ["-ss", f"{start:.2f}", "-i", path, "-t", f"{length:.2f}"]
+    cmd = pre + inp + ["-map", f"0:{vidx}", "-map", "0:a?", "-progress", "pipe:1", "-nostats", "-f", "null", "-"]
+    timeout = min(c["segment_timeout"], c.get("hw_segment_timeout", 60)) if hw_used else c["segment_timeout"]
+    try:
+        rc, out, err, to = run_tool(cmd, timeout)
+    finally:
+        if lst:
+            try:
+                os.remove(lst)
+            except OSError:
+                pass
+    if hw_used and (to or any(p in err.lower() for p in HW_FAILURES)):
+        return decode_segment(cfg, path, start, length, vidx, primed, primer_frames, hw=False)
+    frames = 0
+    for m in re.finditer(r"^frame=(\d+)", out, re.M):
+        frames = int(m.group(1))
+    frames = max(0, frames - primer_frames)
+    counted = count_errors(err, cfg)
+    return {"start": start, "frames": frames, "errors": len(counted), "sample": counted[:3],
+            "rc": rc, "timeout": to}
+
+
+def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) -> dict:
+    c, th = cfg["checks"], cfg["thresholds"]
+    seg = float(c["segment_seconds"])
+    n = int(c["deep_segments_new"] if is_new else c["deep_segments"])
+    vidx = info.get("video_index")
+    fps = info.get("fps")
+    vd = info.get("video_duration")
+    container_duration = duration
+    if vd and 0.5 * duration < vd < duration:
+        duration = vd
+    if vidx is None:
+        return {"status": "corrupt", "detail": "no video stream", "errors": 0}
+    tail = max(0.0, duration - float(c["tail_offset_seconds"]))
+    if duration <= seg * (n + 1) * 1.5:
+        segs = [(0.0, duration + 5, False)]
+    else:
+        segs = []
+        for i in range(n):
+            lo, hi = tail * i / n, tail * (i + 1) / n - seg
+            segs.append((random.uniform(lo, max(lo, hi)), seg, False))
+        segs.append((tail, seg, True))
+    height = max([int(m.group(1)) for v in info.get("video", []) for m in [re.search(r"x(\d+)", v)] if m] or [0])
+    hw = height >= int(c.get("hwaccel_min_height", 1080))
+
+    def dec(*a, **kw):
+        return decode_segment(*a, hw=hw, **kw)
+
+    results = [(dec(cfg, path, s, ln, vidx), ln, is_tail) for s, ln, is_tail in segs]
+    rates = sorted(r["frames"] / ln for r, ln, t in results if not t and ln > 0 and r["frames"] > 0)
+    own_rate = max(10.0, rates[len(rates) // 2]) if rates else None
+
+    def expected_frames(start, length):
+        rate = min(fps or 24, own_rate) if own_rate else (fps or 24)
+        return rate * min(length, max(0.0, duration - start))
+
+    def dead(r, length):
+        return r["frames"] < max(1.0, 0.1 * expected_frames(r["start"], length))
+
+    primer = None
+    for i, (r, length, is_tail) in enumerate(results):
+        if dead(r, length) and not r["timeout"] and length > 0:
+            if primer is None:
+                primer = dec(cfg, path, 0, 0, vidx, primed=True)["frames"]
+            results[i] = (dec(cfg, path, r["start"], length, vidx, primed=True, primer_frames=primer), length, is_tail)
+    total_err = sum(r["errors"] for r, _, _ in results)
+    problems, hard = [], []
+    for r, length, is_tail in results:
+        where = f"{r['start'] / 60:.1f}min"
+        if r["timeout"]:
+            problems.append(f"decode timed out at {where}")
+            continue
+        expected = expected_frames(r["start"], length)
+        if is_tail and r["frames"] < expected * th["min_frame_ratio"]:
+            last = _last_packets(cfg, path, container_duration)
+            any_last = max(last.values(), default=None)
+            if any_last is None or any_last < container_duration - 60:
+                ends = f"{any_last / 60:.1f}min" if any_last else "well before the end"
+                hard.append(f"truncated: file data stops at {ends} of {container_duration / 60:.1f}min")
+            elif last.get(vidx) is None:
+                problems.append("no video in the last 5 minutes (audio continues)")
+            else:
+                lv = last[vidx]
+                r2 = dec(cfg, path, max(0.0, lv - seg - 2), seg, vidx, primed=True, primer_frames=primer or 0)
+                if dead(r2, seg):
+                    hard.append(f"video won't decode near its end ({lv / 60:.1f}min)")
+                elif r2["frames"] < expected_frames(r2["start"], seg) * th["min_frame_ratio"]:
+                    problems.append(f"only {r2['frames']} frames decode near the video's end ({lv / 60:.1f}min)")
+                total_err += r2["errors"]
+            continue
+        if dead(r, length):
+            if not is_tail:
+                hard.append(f"no frames decode at {where}" + (f" ({r['sample'][0][:120]})" if r["sample"] else ""))
+        elif expected > 0 and r["frames"] < expected * th["min_frame_ratio"]:
+            problems.append(f"only {r['frames']}/{int(expected)} frames decode at {where}")
+    samples = [s for r, _, _ in results for s in r["sample"]][:3]
+    detail_err = f"{total_err} decode errors" + (f" e.g. {samples[0][:160]}" if samples else "")
+    if hard:
+        return {"status": "corrupt", "detail": "; ".join(hard + ([detail_err] if total_err else [])), "errors": total_err}
+    if total_err >= th["deep_errors_corrupt"]:
+        return {"status": "corrupt", "detail": detail_err, "errors": total_err}
+    if total_err >= th["deep_errors_suspect"]:
+        problems.insert(0, detail_err)
+    if problems:
+        return {"status": "suspect", "detail": "; ".join(problems), "errors": total_err}
+    return {"status": "ok", "detail": f"{len(results)} segments clean", "errors": total_err}

@@ -1,0 +1,682 @@
+"""The scan engine: inventory, checks, replacements, follow-ups. Used by both the GUI and the CLI."""
+from __future__ import annotations
+
+import concurrent.futures as cf
+import datetime as dt
+import json
+import logging
+import logging.handlers
+import os
+import random
+import threading
+import time
+
+from . import APP_ID, checks, credstore, paths, proc, settings as settings_mod, smart, store
+from .clients import ApiError, Arr, Plex
+from .util import key_of, now
+
+log = logging.getLogger("framemedic")
+
+
+def setup_logging(console: bool = False, level=logging.INFO) -> None:
+    if getattr(log, "_configured", False):
+        return
+    log.setLevel(level)
+    fh = logging.handlers.TimedRotatingFileHandler(os.path.join(paths.log_dir(), "framemedic.log"),
+                                                   when="midnight", backupCount=30, encoding="utf-8")
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s"))
+    log.addHandler(fh)
+    if console:
+        import sys
+        if sys.stdout is not None:
+            sh = logging.StreamHandler(sys.stdout)
+            sh.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
+            log.addHandler(sh)
+    log._configured = True
+
+
+class SetupError(RuntimeError):
+    """Something the user has to fix in Settings before a scan can run."""
+
+
+class Context:
+    """Everything a run needs. Build with Context.create(settings)."""
+
+    def __init__(self, s: dict):
+        self.settings = s
+        self.tools = proc.find_tools(s["tools"])
+        self.cfg = settings_mod.engine_config(s, self.tools)
+        self.arrs: dict[str, Arr] = {}
+        for c in s["connections"]:
+            if not c.get("enabled", True):
+                continue
+            key = credstore.connection_key(c["id"])
+            if key:
+                self.arrs[c["id"]] = Arr(c["kind"], c["url"], key, settings_mod.path_maps(c), c["name"], c["id"])
+        self.plex = None
+        if s["plex"].get("enabled"):
+            tok = credstore.plex_token()
+            if tok:
+                self.plex = Plex(s["plex"]["url"], tok)
+        self.cancel = threading.Event()
+        self.progress = lambda phase, done, total, current="": None
+        proc.set_priority(s["schedule"].get("priority", "below_normal"))
+
+    def conn_name(self, conn_id: str) -> str:
+        a = self.arrs.get(conn_id)
+        if a:
+            return a.name
+        c = next((c for c in self.settings["connections"] if c["id"] == conn_id), None)
+        return c["name"] if c else conn_id
+
+    def validate(self) -> None:
+        if not self.tools["ffprobe"] or not self.tools["ffmpeg"]:
+            raise SetupError("ffmpeg and ffprobe were not found. Install FFmpeg (for example "
+                             "'winget install Gyan.FFmpeg') or set their location in Settings > Tools.")
+        if not self.cfg["general"]["roots"]:
+            raise SetupError("No library folders yet. Add a Sonarr or Radarr connection in Connections "
+                             "and tick the library folders to scan.")
+
+
+# ---------------------------------------------------------------------------- inventory
+
+def walk_roots(cfg: dict):
+    exts = {e.lower() for e in cfg["checks"]["extensions"]}
+    skips = [s.lower() for s in cfg["checks"]["skip_name_contains"]]
+    for root in cfg["general"]["roots"]:
+        stack = [root]
+        while stack:
+            d = stack.pop()
+            try:
+                with os.scandir(d) as it:
+                    for e in it:
+                        try:
+                            if e.is_dir(follow_symlinks=False):
+                                stack.append(e.path)
+                            elif os.path.splitext(e.name)[1].lower() in exts and \
+                                    not any(s in e.name.lower() for s in skips):
+                                st = e.stat()
+                                yield root, e.path, st.st_size, st.st_mtime
+                        except OSError:
+                            continue
+            except OSError as ex:
+                log.warning("cannot read folder %s: %s", d, ex)
+
+
+def sync_inventory(con, ctx: Context) -> dict:
+    cfg = ctx.cfg
+    t0 = now()
+    for root in cfg["general"]["roots"]:
+        if not os.path.isdir(root):
+            raise SetupError(f"Library folder {root} is not reachable. Is the drive online?")
+        if not any(True for _ in os.scandir(root)):
+            raise SetupError(f"Library folder {root} is empty; refusing to continue.")
+    ctx.progress("inventory", 0, 0, "Listing library files")
+    known = {r["pkey"]: (r["size"], r["mtime"]) for r in con.execute("SELECT pkey,size,mtime FROM files")}
+    seen, new, changed = set(), 0, 0
+    ts = now()
+    for root, path, size, mtime in walk_roots(cfg):
+        k = key_of(path)
+        seen.add(k)
+        old = known.get(k)
+        if old is None:
+            con.execute("INSERT INTO files(pkey,path,root,size,mtime,first_seen,last_seen) VALUES(?,?,?,?,?,?,?)",
+                        (k, path, root, size, mtime, ts, ts))
+            new += 1
+        elif old[0] != size or abs((old[1] or 0) - mtime) > 1:
+            con.execute("""UPDATE files SET path=?, root=?, size=?, mtime=?, last_seen=?, probe_at=NULL,
+                           probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
+                           deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
+                           user_override=NULL, verdict=NULL WHERE pkey=?""", (path, root, size, mtime, ts, k))
+            changed += 1
+        if len(seen) % 2000 == 0:
+            ctx.progress("inventory", len(seen), 0, f"Listing library files ({len(seen):,})")
+    gone = [k for k in known if k not in seen]
+    if known and len(gone) > max(500, 0.2 * len(known)):
+        log.warning("%d known files are missing (%.0f%%) - not forgetting them this run", len(gone),
+                    100 * len(gone) / len(known))
+        gone = []
+    for k in gone:
+        con.execute("DELETE FROM files WHERE pkey=?", (k,))
+    con.commit()
+    stats = {"files": len(seen), "new": new, "changed": changed, "gone": len(gone), "walk_seconds": round(now() - t0)}
+    log.info("inventory: %(files)d files, %(new)d new, %(changed)d changed, %(gone)d gone (%(walk_seconds)ds)", stats)
+    return stats
+
+
+def sync_plex(con, ctx: Context) -> int:
+    if not ctx.plex or not ctx.settings["plex"].get("flag_unanalysed", True):
+        return 0
+    ctx.progress("plex", 0, 0, "Asking Plex for items it couldn't analyse")
+    try:
+        problems = ctx.plex.media_problems(list(ctx.cfg["general"]["roots"]))
+    except Exception as e:
+        log.warning("Plex check skipped: %s", e)
+        return 0
+    before = {r[0] for r in con.execute("SELECT pkey FROM files WHERE plex_flag IS NOT NULL")}
+    con.execute("UPDATE files SET plex_flag=NULL WHERE plex_flag IS NOT NULL")
+    n = 0
+    for k, why in problems.items():
+        n += con.execute("UPDATE files SET plex_flag=? WHERE pkey=?", (why, k)).rowcount
+    for k in before | set(problems):
+        store.refresh_verdict(con, k)
+    con.commit()
+    log.info("Plex: %d library files have no duration/codec info in Plex", n)
+    return n
+
+
+# ---------------------------------------------------------------------------- checks
+
+class Budget:
+    def __init__(self, ctx: Context, minutes: float | None = None, use_window: bool = True):
+        s = ctx.cfg["schedule"]
+        self.ctx = ctx
+        self.deadline = now() + 60 * (minutes if minutes else s["max_runtime_minutes"])
+        if use_window and not minutes and s.get("stop_at"):
+            hh, mm = map(int, s["stop_at"].split(":"))
+            t = dt.datetime.now().replace(hour=hh, minute=mm, second=0, microsecond=0)
+            if t <= dt.datetime.now():
+                t += dt.timedelta(days=1)
+            self.deadline = min(self.deadline, t.timestamp())
+        self.plex = ctx.plex if s.get("pause_while_plex_transcoding") else None
+        self._last_plex = 0.0
+
+    def left(self) -> float:
+        return -1 if self.ctx.cancel.is_set() else self.deadline - now()
+
+    def wait_if_plex_busy(self) -> bool:
+        if not self.plex:
+            return self.left() > 0
+        announced = False
+        while self.left() > 0:
+            if now() - self._last_plex < 60 and not announced:
+                return True
+            self._last_plex = now()
+            try:
+                busy = self.plex.transcoding()
+            except Exception:
+                return True
+            if not busy:
+                if announced:
+                    log.info("Plex idle again, resuming")
+                return True
+            if not announced:
+                log.info("Plex is transcoding (%d); pausing deep checks", busy)
+                self.ctx.progress("paused", 0, 0, "Paused while Plex is transcoding")
+                announced = True
+            for _ in range(60):
+                if self.ctx.cancel.is_set():
+                    return False
+                time.sleep(1)
+        return False
+
+
+def _recheck_clause(cfg) -> str:
+    r = cfg.get("recheck", {})
+    parts = []
+    if r.get("ok_days"):
+        parts.append(f"(deep_at < {now() - 86400 * r['ok_days']} AND probe_status IN ('ok','suspect'))")
+    if r.get("suspect_days"):
+        parts.append(f"(verdict='suspect' AND deep_at < {now() - 86400 * r['suspect_days']} "
+                     f"AND probe_status IN ('ok','suspect'))")
+    return (" OR " + " OR ".join(parts)) if parts else ""
+
+
+def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = None) -> dict:
+    cfg = ctx.cfg
+    c = cfg["checks"]
+    stats = {"probed": 0, "deep_checked": 0, "new_corrupt": [], "new_suspect": [], "stopped_early": False}
+    newcut = now() - 86400 * c["new_file_days"]
+    agecut = now() - 60 * c["min_file_age_minutes"]
+    recheck = _recheck_clause(cfg)
+    s_where, s_params = "", []
+    if sample is not None:
+        s_where = f" AND pkey IN ({','.join('?' * len(sample))})" if sample else " AND 0"
+        s_params = list(sample)
+
+    def q(sql, extra=()):
+        return [r[0] for r in con.execute(sql + s_where + " ORDER BY (plex_flag IS NULL), mtime DESC",
+                                          (*extra, *s_params))]
+
+    def deep_queue(new_only: bool) -> list[str]:
+        sql = f"SELECT pkey FROM files WHERE ((probe_status IN ('ok','suspect') AND deep_status IS NULL){recheck})"
+        params: list = []
+        if new_only:
+            sql += " AND (mtime>=? OR plex_flag IS NOT NULL)"
+            params.append(newcut)
+        return [r[0] for r in con.execute(sql + s_where + " ORDER BY (plex_flag IS NULL), mtime DESC",
+                                          (*params, *s_params))]
+
+    phases = [
+        ("probe", lambda: q("SELECT pkey FROM files WHERE probe_status IS NULL AND mtime<? "
+                            "AND (mtime>=? OR plex_flag IS NOT NULL)", (agecut, newcut)), True),
+        ("deep", lambda: deep_queue(True), True),
+        ("probe", lambda: q("SELECT pkey FROM files WHERE probe_status IS NULL AND mtime<? AND mtime<? "
+                            "AND plex_flag IS NULL", (agecut, newcut)), False),
+        ("deep", lambda: deep_queue(False), False),
+    ]
+    workers = max(1, int(cfg["schedule"]["workers"]))
+    with cf.ThreadPoolExecutor(max_workers=workers) as pool:
+        for task, get_keys, new_only in phases:
+            keys = get_keys()
+            if not keys:
+                continue
+            label = ("Quick check" if task == "probe" else "Deep check") + (" (new files)" if new_only else "")
+            log.info("phase: %s %s files: %d", task, "new/flagged" if new_only else "backlog", len(keys))
+            it = iter(keys)
+            running: dict = {}
+            done_count = 0
+            exhausted = False
+            ctx.progress(label, 0, len(keys), "")
+            while True:
+                while not exhausted and len(running) < workers:
+                    if budget.left() <= 0 or (task == "deep" and not budget.wait_if_plex_busy()):
+                        stats["stopped_early"] = True
+                        exhausted = True
+                        break
+                    k = next(it, None)
+                    if k is None:
+                        exhausted = True
+                        break
+                    r = con.execute("SELECT * FROM files WHERE pkey=?", (k,)).fetchone()
+                    if not r or not os.path.exists(r["path"]):
+                        continue
+                    if task == "probe":
+                        fut = pool.submit(checks.probe, cfg, r["path"])
+                    else:
+                        fut = pool.submit(checks.deep_check, cfg, r["path"], r["duration"] or 0,
+                                          json.loads(r["info"] or "{}"), (r["mtime"] or 0) >= newcut)
+                    running[fut] = r
+                if not running:
+                    break
+                finished, _ = cf.wait(running, return_when=cf.FIRST_COMPLETED)
+                for fut in finished:
+                    r = running.pop(fut)
+                    k = r["pkey"]
+                    try:
+                        res = fut.result()
+                    except Exception as e:
+                        res = {"status": "error", "detail": f"check failed: {e}"}
+                    if task == "probe":
+                        con.execute("UPDATE files SET probe_at=?, probe_status=?, probe_detail=?, duration=?, info=? "
+                                    "WHERE pkey=?", (now(), res["status"], res["detail"], res.get("duration"),
+                                                     json.dumps(res.get("info") or {}), k))
+                        stats["probed"] += 1
+                    else:
+                        con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=? WHERE pkey=?",
+                                    (now(), res["status"], res["detail"], res.get("errors"), k))
+                        stats["deep_checked"] += 1
+                    before = r["verdict"]
+                    v = store.refresh_verdict(con, k)
+                    if v != before and v in ("corrupt", "suspect"):
+                        stats["new_" + v].append(r["path"])
+                        log.warning("%s [%s] %s: %s", v.upper(), task, r["path"], res["detail"])
+                    done_count += 1
+                    if done_count % 20 == 0:
+                        con.commit()
+                    ctx.progress(label, done_count, len(keys), os.path.basename(r["path"]))
+                    if done_count % (500 if task == "probe" else 100) == 0:
+                        log.info("  %s: %d/%d done", task, done_count, len(keys))
+            con.commit()
+            if stats["stopped_early"]:
+                log.info("cancelled" if ctx.cancel.is_set() else "time budget reached; stopping checks")
+                break
+    return stats
+
+
+# ---------------------------------------------------------------------------- replacement
+
+def quarantine_path_for(cfg, path: str, stamp: str) -> str:
+    drive, rest = os.path.splitdrive(path)
+    base = drive + os.sep if drive else os.path.dirname(path)
+    return os.path.join(base, cfg["replace"]["quarantine_dirname"], stamp, rest.lstrip("\\/"))
+
+
+def follow_up_actions(con, ctx: Context) -> dict:
+    """Earlier replacements: arrived? timed out? verified? purge old quarantine."""
+    rc = ctx.cfg["replace"]
+    out = {"replaced": 0, "timed_out": 0, "purged": 0}
+    for a in con.execute("SELECT * FROM actions WHERE status='pending'").fetchall():
+        arr = ctx.arrs.get(a["service"])
+        if not arr:
+            continue
+        try:
+            p = arr.current_file(a["parent_id"], json.loads(a["item_ids"]))
+        except ApiError as e:
+            log.warning("action %d: cannot ask %s: %s", a["id"], arr.name, e)
+            continue
+        if p:
+            con.execute("UPDATE actions SET status='replaced', new_path=?, updated=? WHERE id=?", (p, now(), a["id"]))
+            out["replaced"] += 1
+            log.info("action %d: replacement arrived: %s", a["id"], p)
+        elif now() - a["created"] > 3600 * rc["replacement_timeout_hours"]:
+            con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
+                        (f"no replacement downloaded within {rc['replacement_timeout_hours']}h", now(), a["id"]))
+            out["timed_out"] += 1
+    for a in con.execute("SELECT * FROM actions WHERE status='replaced'").fetchall():
+        f = con.execute("SELECT verdict FROM files WHERE pkey=?", (key_of(a["new_path"] or ""),)).fetchone()
+        if f and f["verdict"] == "ok":
+            con.execute("UPDATE actions SET status='verified', updated=? WHERE id=?", (now(), a["id"]))
+        elif f and f["verdict"] == "corrupt":
+            con.execute("UPDATE actions SET status='superseded', note=COALESCE(note,'')||'; replacement was bad too', "
+                        "updated=? WHERE id=?", (now(), a["id"]))
+    for a in con.execute("SELECT * FROM actions WHERE status='needs_attention' AND quarantine_path IS NULL").fetchall():
+        f = con.execute("SELECT verdict FROM files WHERE pkey=?", (a["pkey"],)).fetchone()
+        if not f or f["verdict"] in ("ok", "ignored"):
+            con.execute("UPDATE actions SET status='resolved', updated=? WHERE id=?", (now(), a["id"]))
+    cutoff = now() - 86400 * rc["quarantine_days"]
+    for a in con.execute("SELECT * FROM actions WHERE status IN ('verified','superseded') "
+                         "AND quarantine_path IS NOT NULL AND created < ?", (cutoff,)).fetchall():
+        if a["status"] == "superseded" and not con.execute(
+                "SELECT 1 FROM actions WHERE item_key=? AND status='verified'", (a["item_key"],)).fetchone():
+            continue
+        q = a["quarantine_path"]
+        try:
+            for f in (q, q + ".json"):
+                if os.path.exists(f):
+                    os.remove(f)
+            con.execute("UPDATE actions SET status='purged', updated=? WHERE id=?", (now(), a["id"]))
+            out["purged"] += 1
+            log.info("action %d: purged quarantined file %s", a["id"], q)
+        except OSError as e:
+            log.warning("action %d: cannot purge %s: %s", a["id"], q, e)
+    prune_quarantine_dirs(ctx.cfg)
+    con.commit()
+    return out
+
+
+def prune_quarantine_dirs(cfg):
+    for drive in {os.path.splitdrive(r)[0] for r in cfg["general"]["roots"]}:
+        qd = os.path.join(drive + os.sep, cfg["replace"]["quarantine_dirname"])
+        if not os.path.isdir(qd):
+            continue
+        for d, _subdirs, _files in os.walk(qd, topdown=False):
+            if d != qd and not os.listdir(d):
+                try:
+                    os.rmdir(d)
+                except OSError:
+                    pass
+
+
+def brake_message() -> str:
+    p = paths.brake_file()
+    if not os.path.exists(p):
+        return ""
+    with open(p, encoding="utf-8") as fh:
+        return fh.read().strip()
+
+
+def release_brake() -> bool:
+    p = paths.brake_file()
+    if os.path.exists(p):
+        os.remove(p)
+        return True
+    return False
+
+
+def plan_replacements(con, ctx: Context, new_corrupt: int, act: bool) -> list[dict]:
+    """Decide (and, if act, perform) replacements for corrupt files."""
+    cfg, rc = ctx.cfg, ctx.cfg["replace"]
+    if act and new_corrupt > rc["abort_if_new_corrupt_over"]:
+        msg = (f"Safety brake: {new_corrupt} new corrupt files in one run (limit "
+               f"{rc['abort_if_new_corrupt_over']}). Automatic replacement is paused until you check "
+               f"the drives and release the brake.")
+        with open(paths.brake_file(), "w", encoding="utf-8") as fh:
+            fh.write(f"{dt.datetime.now():%Y-%m-%d %H:%M} {msg}\n")
+        log.error(msg)
+        return [{"outcome": "braked", "note": msg}]
+    if act and brake_message():
+        return [{"outcome": "braked", "note": "Automatic replacement is paused by the safety brake. "
+                                              "Release it on the Dashboard once you've checked."}]
+    if act and cfg["smart"].get("enabled") and cfg["smart"].get("pause_replacements_if_failing"):
+        bad = [d for d in smart.latest(con) if d["status"] == "failing"]
+        if bad:
+            names = ", ".join(f"{d['model']} ({d['disk']})" for d in bad)
+            return [{"outcome": "braked", "note": f"Replacements paused: drive health reports a failing disk: {names}"}]
+    agecut = now() - 3600 * rc["min_age_hours"]
+    open_keys = {r[0] for r in con.execute(
+        "SELECT pkey FROM actions WHERE status IN ('pending','needs_attention','failed')")}
+    cands = [r for r in con.execute(
+        "SELECT * FROM files WHERE verdict='corrupt' AND mtime < ? ORDER BY (user_override IS NULL), mtime DESC",
+        (agecut,)) if r["pkey"] not in open_keys]
+    stamp = dt.date.today().isoformat()
+    outcomes: list[dict] = []
+    done = 0
+    for f in cands:
+        if ctx.cancel.is_set():
+            break
+        if done >= rc["max_per_run"]:
+            outcomes.append({"path": f["path"], "outcome": "deferred", "note": "per-run limit reached"})
+            continue
+        reason = f["probe_detail"] if f["probe_status"] == "corrupt" else (f["deep_detail"] or "marked by user")
+        conn_id = cfg["general"]["roots"].get(f["root"], "")
+        arr = ctx.arrs.get(conn_id)
+        o = {"path": f["path"], "reason": reason, "service": ctx.conn_name(conn_id)}
+        if not arr:
+            outcomes.append({**o, "outcome": "needs_attention", "note": "no working Sonarr/Radarr connection for this library"})
+            continue
+        try:
+            m = arr.match(f["path"])
+        except ApiError as e:
+            outcomes.append({**o, "outcome": "error", "note": str(e)})
+            continue
+        if not m:
+            o.update(outcome="needs_attention", note=f"file is not tracked by {arr.name}; replace it by hand")
+            outcomes.append(o)
+            if act:
+                _record(con, f, None, conn_id, reason, None, "needs_attention", 0, o["note"])
+            continue
+        o["label"] = m["label"]
+        item_key = f"{conn_id}:{','.join(map(str, sorted(m['item_ids'])))}"
+        try:
+            if any(i in arr.queued_ids() for i in m["item_ids"]):
+                outcomes.append({**o, "outcome": "skipped", "note": "something for it is already in the download queue"})
+                continue
+        except ApiError as e:
+            outcomes.append({**o, "outcome": "error", "note": f"queue check failed: {e}"})
+            continue
+        strikes = con.execute("SELECT COUNT(*) FROM actions WHERE item_key=? AND status NOT IN ('restored')",
+                              (item_key,)).fetchone()[0]
+        if strikes >= rc["max_strikes"]:
+            o.update(outcome="needs_attention",
+                     note=f"replaced {strikes} times already and still bad; not trying again automatically")
+            outcomes.append(o)
+            if act:
+                _record(con, f, m, conn_id, reason, None, "needs_attention", strikes + 1, o["note"], item_key)
+            continue
+        if not act:
+            done += 1
+            outcomes.append({**o, "outcome": "would_replace",
+                             "note": f"would quarantine, delete {arr.name} file #{m['file_id']} and search"
+                                     + (" (and blocklist the bad release: 2nd time)" if strikes else "")})
+            continue
+        qpath = quarantine_path_for(cfg, f["path"], stamp)
+        note = []
+        if strikes:
+            try:
+                note.append(arr.blocklist_release_of(f["path"], m["parent_id"], m["item_ids"]))
+            except ApiError as e:
+                note.append(f"blocklisting failed: {e}")
+        try:
+            os.makedirs(os.path.dirname(qpath), exist_ok=True)
+            if os.path.exists(qpath):
+                raise OSError(f"quarantine target already exists: {qpath}")
+            os.rename(f["path"], qpath)  # same drive: instant
+        except OSError as e:
+            outcomes.append({**o, "outcome": "error", "note": f"could not quarantine: {e}"})
+            continue
+        try:
+            arr.delete_file(m["file_id"])
+        except ApiError as e:
+            os.rename(qpath, f["path"])
+            outcomes.append({**o, "outcome": "error", "note": f"{arr.name} refused the delete ({e}); file put back"})
+            continue
+        with open(qpath + ".json", "w", encoding="utf-8") as fh:
+            json.dump({"original_path": f["path"], "service": arr.name, "label": m["label"], "reason": reason,
+                       "quarantined": dt.datetime.now().isoformat(timespec="seconds"), "ids": m}, fh, indent=2)
+        status = "pending"
+        try:
+            arr.ensure_monitored(m["item_ids"])
+            arr.search(m["item_ids"])
+            note.append("search started")
+        except ApiError as e:
+            status = "needs_attention"
+            note.append(f"deleted, but starting the search failed: {e}")
+        if strikes:
+            note.append(f"bad copy #{strikes + 1} of this item - please check it")
+        aid = _record(con, f, m, conn_id, reason, qpath, status, strikes + 1, "; ".join(note), item_key)
+        con.execute("DELETE FROM files WHERE pkey=?", (f["pkey"],))
+        con.commit()
+        done += 1
+        log.warning("REPLACED (%s) %s -> quarantine; %s", m["label"], f["path"], "; ".join(note))
+        outcomes.append({**o, "outcome": "replaced", "note": "; ".join(note), "action_id": aid, "strike": strikes + 1})
+    return outcomes
+
+
+def _record(con, f, m, conn_id, reason, qpath, status, strike, note, item_key=None) -> int:
+    cur = con.execute(
+        """INSERT INTO actions(pkey,path,service,item_key,parent_id,item_ids,file_id,label,reason,quarantine_path,
+           status,strike,created,updated,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (f["pkey"], f["path"], conn_id, item_key, m and m["parent_id"], json.dumps(m["item_ids"]) if m else None,
+         m and m["file_id"], m and m["label"], reason, qpath, status, strike, now(), now(), note))
+    con.commit()
+    return cur.lastrowid
+
+
+def quarantine_list(con) -> list[dict]:
+    out = []
+    for a in con.execute("SELECT * FROM actions WHERE quarantine_path IS NOT NULL "
+                         "AND status NOT IN ('purged','restored') ORDER BY id DESC").fetchall():
+        size = os.path.getsize(a["quarantine_path"]) if os.path.exists(a["quarantine_path"]) else 0
+        out.append({**dict(a), "size": size})
+    return out
+
+
+def restore_action(con, ctx: Context, action_id: int) -> str:
+    """Move a quarantined file back and ask Sonarr/Radarr to rescan. Returns a message."""
+    a = con.execute("SELECT * FROM actions WHERE id=?", (action_id,)).fetchone()
+    if not a or not a["quarantine_path"]:
+        raise ValueError(f"No quarantined file for #{action_id}.")
+    q, orig = a["quarantine_path"], a["path"]
+    if not os.path.exists(q):
+        raise ValueError(f"The quarantined file is gone: {q}")
+    dest = orig
+    if os.path.exists(dest):
+        base, ext = os.path.splitext(orig)
+        dest = f"{base}.restored{ext}"
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    os.rename(q, dest)
+    for side in (q + ".json",):
+        if os.path.exists(side):
+            os.remove(side)
+    con.execute("UPDATE actions SET status='restored', updated=?, note=COALESCE(note,'')||'; restored by user' "
+                "WHERE id=?", (now(), a["id"]))
+    con.commit()
+    msg = f"Restored to {dest}."
+    arr = ctx.arrs.get(a["service"])
+    if arr and a["parent_id"]:
+        try:
+            arr.rescan(a["parent_id"])
+            msg += f" {arr.name} was asked to rescan it."
+        except ApiError as e:
+            msg += f" Couldn't ask {arr.name} to rescan ({e}); refresh it there by hand."
+        msg += f" If a replacement is still downloading and you don't want it, remove it from the {arr.name} queue."
+    prune_quarantine_dirs(ctx.cfg)
+    return msg
+
+
+# ---------------------------------------------------------------------------- a whole run
+
+class RunLock:
+    """Only one run at a time; the OS releases it if the process dies."""
+
+    def __init__(self):
+        self.f = open(os.path.join(paths.sub("state"), "run.lock"), "a+")
+
+    def __enter__(self):
+        import msvcrt
+        try:
+            self.f.seek(0)
+            msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            self.f.close()
+            raise SetupError("Another scan is already running.") from None
+        return self
+
+    def __exit__(self, *a):
+        import msvcrt
+        try:
+            self.f.seek(0)
+            msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        self.f.close()
+
+
+def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
+        sample: int | None = None, use_window: bool = True) -> dict:
+    """One full run. Returns stats incl. replacement outcomes."""
+    ctx.validate()
+    mode = "report" if report_only else ctx.cfg["mode"]
+    t0 = now()
+    with RunLock():
+        con = store.connect()
+        try:
+            log.info("=== run started (mode=%s) ===", mode)
+            stats: dict = {"mode": mode}
+            if ctx.cfg["smart"].get("enabled"):
+                ctx.progress("drives", 0, 0, "Checking drive health")
+                try:
+                    smart.record(con, smart.scan(ctx.tools.get("smartctl", "")))
+                except Exception as e:
+                    log.warning("drive health check failed: %s", e)
+            stats.update(sync_inventory(con, ctx))
+            keys = None
+            if sample is not None:
+                allk = [r[0] for r in con.execute("SELECT pkey FROM files")]
+                keys = random.sample(allk, min(sample, len(allk)))
+            stats["plex_flagged"] = sync_plex(con, ctx)
+            if keys is not None:
+                flagged = [r[0] for r in con.execute("SELECT pkey FROM files WHERE plex_flag IS NOT NULL")]
+                keys = list(dict.fromkeys(flagged + keys))
+            budget = Budget(ctx, minutes, use_window)
+            stats.update(run_checks(con, ctx, budget, keys))
+            if mode == "replace" and not ctx.cancel.is_set():
+                ctx.progress("replace", 0, 0, "Following up earlier replacements")
+                stats.update(follow_up_actions(con, ctx))
+            try:
+                ctx.progress("replace", 0, 0, "Planning replacements")
+                outcomes = plan_replacements(con, ctx, len(stats["new_corrupt"]), act=(mode == "replace"))
+            except ApiError as e:
+                log.error("Sonarr/Radarr problem, no replacements this run: %s", e)
+                outcomes = [{"outcome": "braked", "note": f"Sonarr/Radarr error: {e}"}]
+            stats["outcomes"] = outcomes
+            stats["cancelled"] = ctx.cancel.is_set()
+            stats["minutes"] = round((now() - t0) / 60, 1)
+            con.execute("INSERT INTO runs(started,ended,mode,stats) VALUES(?,?,?,?)",
+                        (t0, now(), mode, json.dumps(stats, default=str)))
+            con.commit()
+            from . import reports
+            stats["report"] = reports.write_latest(con, ctx)
+            log.info("=== run finished in %.1f min: quick %d, deep %d, new corrupt %d, new suspect %d ===",
+                     stats["minutes"], stats["probed"], stats["deep_checked"], len(stats["new_corrupt"]),
+                     len(stats["new_suspect"]))
+            ctx.progress("done", 1, 1, "Finished")
+            return stats
+        finally:
+            con.close()
+
+
+def check_one(ctx: Context, path: str, dense: bool = False) -> dict:
+    """Check a single file (not stored). For the 'Check a file' tool."""
+    if not ctx.tools["ffprobe"] or not ctx.tools["ffmpeg"]:
+        raise SetupError("ffmpeg and ffprobe were not found; set their location in Settings > Tools.")
+    p = checks.probe(ctx.cfg, path)
+    out = {"probe": p}
+    if p["status"] in ("ok", "suspect"):
+        out["deep"] = checks.deep_check(ctx.cfg, path, p["duration"], p["info"], dense)
+    return out
+
+
+def data_home_note() -> str:
+    return f"{APP_ID} data folder: {paths.home()}"

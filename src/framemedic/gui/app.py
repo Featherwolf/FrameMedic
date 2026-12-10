@@ -1,0 +1,302 @@
+"""Main window."""
+from __future__ import annotations
+
+import os
+import sys
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMenu,
+                               QProgressBar, QPushButton, QStackedWidget, QStatusBar, QVBoxLayout, QWidget,
+                               QDialog, QDialogButtonBox, QPlainTextEdit)
+
+from .. import APP_ID, APP_NAME, __version__, engine, paths, reports, settings as settings_mod, store
+from . import icon, theme
+from .page_connections import ConnectionsPage
+from .page_dashboard import DashboardPage
+from .page_drives import DrivesPage
+from .page_files import FilesPage
+from .page_logs import LogsPage
+from .page_replacements import ReplacementsPage
+from .page_settings import SettingsPage
+from .widgets import confirm, error, info
+from .worker import LogBridge, ScanWorker
+
+PAGES = [("dashboard", "Dashboard"), ("files", "Files"), ("replacements", "Replacements"), ("drives", "Drives"),
+         ("connections", "Connections"), ("settings", "Settings"), ("logs", "Activity log")]
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(icon.app_icon())
+        self.resize(1280, 860)
+        self.con = store.connect()
+        self._ctx = None
+        self.worker: ScanWorker | None = None
+
+        root = QWidget()
+        h = QHBoxLayout(root)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+        side = QWidget()
+        side.setObjectName("nav")
+        side.setFixedWidth(210)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(0, 0, 0, 12)
+        brand = QLabel(APP_NAME)
+        brand.setObjectName("brand")
+        sl.addWidget(brand)
+        self.nav = QListWidget()
+        self.nav.setObjectName("nav")
+        for _, label in PAGES:
+            self.nav.addItem(label)
+        self.nav.addItem("About")
+        self.nav.currentRowChanged.connect(self.show_page)
+        sl.addWidget(self.nav, 1)
+        self.run_btn = QPushButton("Run now")
+        self.run_btn.setObjectName("primary")
+        m = QMenu(self.run_btn)
+        m.addAction("Run now (uses the current mode)", lambda: self.start_scan())
+        m.addAction("Run report-only", lambda: self.start_scan(report_only=True))
+        m.addAction("Quick sample: 200 random files, report-only", lambda: self.start_scan(True, sample=200))
+        self.run_btn.clicked.connect(lambda: self.start_scan())
+        self.run_menu = QPushButton("")
+        self.run_menu.setToolTip("More ways to run")
+        self.run_menu.setMenu(m)
+        self.run_menu.setFixedWidth(34)
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setObjectName("danger")
+        self.stop_btn.clicked.connect(self.stop_scan)
+        self.stop_btn.hide()
+        rb = QHBoxLayout()
+        rb.setContentsMargins(12, 0, 12, 0)
+        rb.setSpacing(4)
+        rb.addWidget(self.run_btn, 1)
+        rb.addWidget(self.run_menu)
+        sl.addLayout(rb)
+        sb2 = QHBoxLayout()
+        sb2.setContentsMargins(12, 4, 12, 0)
+        sb2.addWidget(self.stop_btn)
+        sl.addLayout(sb2)
+        h.addWidget(side)
+
+        self.stack = QStackedWidget()
+        h.addWidget(self.stack, 1)
+        self.setCentralWidget(root)
+
+        self.pages = {
+            "dashboard": DashboardPage(),
+            "files": FilesPage(lambda: self.con, self.ctx),
+            "replacements": ReplacementsPage(lambda: self.con, self.ctx),
+            "drives": DrivesPage(lambda: self.con),
+            "connections": ConnectionsPage(),
+            "settings": SettingsPage(),
+            "logs": LogsPage(),
+        }
+        for key, _ in PAGES:
+            self.stack.addWidget(self.pages[key])
+        self.stack.addWidget(self._about())
+        d = self.pages["dashboard"]
+        d.export_requested.connect(self.export)
+        d.navigate.connect(lambda k: self.nav.setCurrentRow([p[0] for p in PAGES].index(k)))
+        d.on_release_brake = self.release_brake
+        for k in ("files", "replacements", "connections", "settings"):
+            self.pages[k].changed.connect(self.settings_changed)
+
+        self.status = QStatusBar()
+        self.setStatusBar(self.status)
+        self.phase = QLabel("Ready")
+        self.bar = QProgressBar()
+        self.bar.setFixedWidth(220)
+        self.bar.setTextVisible(False)
+        self.bar.hide()
+        self.current = QLabel("")
+        self.current.setObjectName("muted")
+        self.status.addWidget(self.phase)
+        self.status.addWidget(self.bar)
+        self.status.addWidget(self.current, 1)
+
+        self.bridge = LogBridge()
+        self.bridge.record.connect(self.pages["logs"].append)
+        engine.log.addHandler(self.bridge)
+        self.refresh_timer = QTimer(self, interval=8000, timeout=self.refresh_live)
+        self.nav.setCurrentRow(0)
+        QTimer.singleShot(50, self.first_run_hint)
+
+    # ---- helpers
+    def ctx(self):
+        if self._ctx is None:
+            self._ctx = engine.Context(settings_mod.load())
+        return self._ctx
+
+    def settings_changed(self):
+        self._ctx = None
+        self.refresh_current()
+
+    def show_page(self, i):
+        self.stack.setCurrentIndex(i)
+        self.refresh_current()
+
+    def refresh_current(self):
+        i = self.stack.currentIndex()
+        if i >= len(PAGES):
+            return
+        key = PAGES[i][0]
+        page = self.pages[key]
+        try:
+            if key == "dashboard":
+                page.refresh(self.con, self.ctx(), settings_mod.load()["mode"])
+            elif hasattr(page, "reload"):
+                page.reload()
+        except Exception as e:  # never let a refresh take the window down
+            engine.log.exception("refresh failed")
+            self.phase.setText(f"Refresh failed: {e}")
+
+    def refresh_live(self):
+        if self.stack.currentIndex() == 0:
+            self.refresh_current()
+
+    def first_run_hint(self):
+        s = settings_mod.load()
+        if not s["connections"]:
+            self.nav.setCurrentRow([p[0] for p in PAGES].index("connections"))
+            info(self, f"Welcome to {APP_NAME}",
+                 "Start by adding your Sonarr and/or Radarr connection (or import them from a Kometa config). "
+                 "Then choose which library folders to scan and press Run now.\n\n"
+                 "The app starts in Report-only mode: it finds problems but changes nothing until you switch on "
+                 "Auto-replace in Settings.")
+
+    # ---- scanning
+    def start_scan(self, report_only=False, sample=None):
+        if self.worker and self.worker.isRunning():
+            return
+        self.worker = ScanWorker(report_only=report_only, sample=sample, minutes=24 * 60)
+        self.worker.progress.connect(self.on_progress)
+        self.worker.finished_ok.connect(self.on_done)
+        self.worker.failed.connect(self.on_fail)
+        self.run_btn.setEnabled(False)
+        self.run_menu.setEnabled(False)
+        self.stop_btn.show()
+        self.bar.show()
+        self.bar.setRange(0, 0)
+        self.phase.setText("Starting...")
+        self.refresh_timer.start()
+        self.worker.start()
+
+    def stop_scan(self):
+        if self.worker:
+            self.worker.cancel()
+            self.phase.setText("Stopping after the files in progress...")
+
+    def on_progress(self, phase, done, total, current):
+        names = {"inventory": "Listing files", "plex": "Asking Plex", "drives": "Drive health",
+                 "replace": "Replacements", "paused": "Paused", "done": "Finished"}
+        self.phase.setText(names.get(phase, phase) + (f"  {done:,}/{total:,}" if total else ""))
+        if total:
+            self.bar.setRange(0, total)
+            self.bar.setValue(done)
+        else:
+            self.bar.setRange(0, 0)
+        self.current.setText(current)
+
+    def _end_scan(self):
+        self.refresh_timer.stop()
+        self.run_btn.setEnabled(True)
+        self.run_menu.setEnabled(True)
+        self.stop_btn.hide()
+        self.bar.hide()
+        self.current.setText("")
+        self._ctx = None
+        self.refresh_current()
+
+    def on_done(self, st):
+        self._end_scan()
+        rep = [o for o in st.get("outcomes", []) if o.get("outcome") == "replaced"]
+        self.phase.setText(f"{'Stopped' if st.get('cancelled') else 'Done'} in {st['minutes']} min: "
+                           f"{st['probed']:,} quick, {st['deep_checked']:,} deep checks, "
+                           f"{len(st['new_corrupt'])} new corrupt, {len(st['new_suspect'])} new suspect, "
+                           f"{len(rep)} replaced")
+
+    def on_fail(self, msg):
+        self._end_scan()
+        self.phase.setText("Run failed")
+        error(self, "Run", msg)
+
+    def release_brake(self):
+        if confirm(self, "Release the safety brake", "Release the brake and let replacements resume on the next "
+                                                      "run? Only do this once you've checked the drives and the "
+                                                      "flagged files.", "Release"):
+            engine.release_brake()
+            self.refresh_current()
+
+    # ---- export
+    def export(self, kind):
+        ext = {"html": "HTML (*.html)", "pdf": "PDF (*.pdf)"}.get(kind, "CSV (*.csv)")
+        default = os.path.join(os.path.expanduser("~"), "Documents",
+                               f"{APP_ID}-{kind}.{'csv' if kind.startswith('csv') else kind}")
+        path, _ = QFileDialog.getSaveFileName(self, "Export", default, ext)
+        if not path:
+            return
+        try:
+            if kind == "html":
+                reports.export_html(self.con, path, self.ctx())
+            elif kind == "pdf":
+                from .pdf import export_pdf
+                export_pdf(self.con, path, self.ctx())
+            else:
+                reports.export_csv(self.con, path, kind.split("-", 1)[1])
+        except Exception as e:
+            error(self, "Export", str(e))
+            return
+        self.phase.setText(f"Exported {path}")
+        os.startfile(path)
+
+    def _about(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(24, 20, 24, 16)
+        from .widgets import page_header
+        lay.addWidget(page_header(f"About {APP_NAME}", f"Version {__version__}. MIT licensed."))
+        t = QPlainTextEdit()
+        t.setReadOnly(True)
+        t.setPlainText(_notices())
+        lay.addWidget(t, 1)
+        return w
+
+    def closeEvent(self, e):
+        if self.worker and self.worker.isRunning():
+            if not confirm(self, "Scan running", "A scan is running. Stop it and quit?", "Stop and quit"):
+                e.ignore()
+                return
+            self.worker.cancel()
+            self.worker.wait(60000)
+        engine.log.removeHandler(self.bridge)
+        e.accept()
+
+
+def _notices() -> str:
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+    for name in ("THIRD_PARTY_NOTICES.md",):
+        p = os.path.join(base, name)
+        if os.path.exists(p):
+            with open(p, encoding="utf-8") as f:
+                return f.read()
+    return "Third-party notices: see THIRD_PARTY_NOTICES.md in the source repository."
+
+
+def main() -> int:
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(f"{APP_ID}.app")
+        except Exception:
+            pass
+    engine.setup_logging()
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setWindowIcon(icon.app_icon())
+    theme.apply(app)
+    w = MainWindow()
+    w.show()
+    return app.exec()

@@ -1,0 +1,89 @@
+"""Background work for the GUI: scans and one-off jobs run off the UI thread."""
+from __future__ import annotations
+
+import logging
+import traceback
+
+from PySide6.QtCore import QObject, QThread, Signal
+
+from .. import engine, settings as settings_mod
+
+
+class ScanWorker(QThread):
+    progress = Signal(str, int, int, str)   # phase, done, total, current item
+    finished_ok = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, report_only=False, minutes=None, sample=None, parent=None):
+        super().__init__(parent)
+        self.report_only, self.minutes, self.sample = report_only, minutes, sample
+        self.ctx = None
+
+    def run(self):
+        try:
+            self.ctx = engine.Context(settings_mod.load())
+            self.ctx.progress = lambda ph, d, t, cur="": self.progress.emit(ph, d, t, cur)
+            st = self.ctx and engine.run(self.ctx, report_only=self.report_only, minutes=self.minutes,
+                                         sample=self.sample, use_window=False)
+            self.finished_ok.emit(st)
+        except engine.SetupError as e:
+            self.failed.emit(str(e))
+        except Exception as e:
+            engine.log.exception("scan failed")
+            self.failed.emit(f"{type(e).__name__}: {e}")
+
+    def cancel(self):
+        if self.ctx:
+            self.ctx.cancel.set()
+
+
+class Job(QThread):
+    """Run fn(*args) in the background; emit its result or error text."""
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn, *args, parent=None):
+        super().__init__(parent)
+        self.fn, self.args = fn, args
+
+    def run(self):
+        try:
+            self.done.emit(self.fn(*self.args))
+        except Exception as e:
+            self.failed.emit(str(e) or type(e).__name__)
+
+
+class LogBridge(QObject, logging.Handler):
+    """Forwards engine log records to the GUI."""
+    record = Signal(str, str)   # level, message
+
+    def __init__(self):
+        QObject.__init__(self)
+        logging.Handler.__init__(self)
+        self.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
+
+    def emit(self, rec):  # logging.Handler API
+        try:
+            self.record.emit(rec.levelname, self.format(rec))
+        except RuntimeError:
+            pass
+
+
+def run_job(owner, fn, *args, on_done=None, on_fail=None):
+    """Convenience: keep a reference on `owner` so the thread isn't garbage-collected."""
+    j = Job(fn, *args, parent=owner)
+    jobs = getattr(owner, "_jobs", None)
+    if jobs is None:
+        jobs = owner._jobs = []
+    jobs.append(j)
+    if on_done:
+        j.done.connect(on_done)
+    if on_fail:
+        j.failed.connect(on_fail)
+    j.finished.connect(lambda: jobs.remove(j) if j in jobs else None)
+    j.start()
+    return j
+
+
+def _tb() -> str:  # pragma: no cover
+    return traceback.format_exc()

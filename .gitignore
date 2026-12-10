@@ -1,0 +1,16 @@
+.venv/
+build/
+dist/
+__pycache__/
+*.pyc
+*.egg-info/
+assets/app.ico
+# local data folders / outputs that must never be committed
+demo-home/
+*.db
+*.db-wal
+*.db-shm
+settings.json
+*.log
+/screenshots/
+assets/version.txt

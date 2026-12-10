@@ -1,0 +1,199 @@
+"""Headless commands. The scheduled task runs `<exe> run`; everything else is for scripting/admin."""
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import sys
+
+from . import APP_NAME, __version__, credstore, engine, paths, scheduler, settings as settings_mod, store
+from .util import fmt_ts, human_size, key_of
+
+
+def attach_console() -> None:
+    """A windowed exe has no console; when started from a terminal, borrow the parent's."""
+    if os.name != "nt" or (sys.stdout is not None and sys.stdout.isatty()):
+        return
+    try:
+        import ctypes
+        if ctypes.windll.kernel32.AttachConsole(-1):
+            sys.stdout = open("CONOUT$", "w", encoding="utf-8", buffering=1)
+            sys.stderr = open("CONOUT$", "w", encoding="utf-8", buffering=1)
+            sys.stdin = open("CONIN$", "r", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _ctx():
+    return engine.Context(settings_mod.load())
+
+
+def cmd_run(a):
+    ctx = _ctx()
+    from .proc import lower_own_priority
+    lower_own_priority()
+    st = engine.run(ctx, report_only=a.report_only, minutes=a.minutes, sample=a.sample,
+                    use_window=not a.minutes)
+    print(f"done in {st['minutes']} min: quick {st['probed']}, deep {st['deep_checked']}, "
+          f"new corrupt {len(st['new_corrupt'])}, new suspect {len(st['new_suspect'])}; report {st['report']}")
+
+
+def cmd_check(a):
+    print(json.dumps(engine.check_one(_ctx(), os.path.normpath(a.path), a.dense), indent=2))
+
+
+def cmd_status(a):
+    con = store.connect()
+    from .reports import summary
+    s = summary(con)
+    tot = s["files"] or 1
+    print(f"files          {s['files']:>9,}  ({human_size(s['bytes'])})")
+    print(f"quick-checked  {s['probed']:>9,}  ({100 * s['probed'] / tot:.1f}%)")
+    print(f"deep-checked   {s['deep']:>9,}  ({100 * s['deep'] / tot:.1f}%)")
+    for k, v in s["counts"].items():
+        print(f"  {k:12s} {v:>9,}")
+    for k, v in s["actions"].items():
+        print(f"replacements {k:12s} {v}")
+    b = engine.brake_message()
+    if b:
+        print("SAFETY BRAKE:", b)
+    if s["runs"]:
+        r = s["runs"][-1]
+        print(f"last run: {fmt_ts(r['started'])} -> {fmt_ts(r['ended'])} ({r['mode']})")
+
+
+def cmd_export(a):
+    con = store.connect()
+    from . import reports
+    out = a.out or os.path.join(paths.report_dir(), f"export.{a.format}")
+    if a.format == "csv":
+        n = reports.export_csv(con, out, a.what)
+        print(f"{n} rows -> {out}")
+    elif a.format == "html":
+        print(reports.export_html(con, out, _ctx()))
+    else:
+        from .gui.pdf import export_pdf
+        print(export_pdf(con, out, _ctx()))
+
+
+def cmd_quarantine(a):
+    con = store.connect()
+    q = engine.quarantine_list(con)
+    if not q:
+        print("quarantine is empty")
+    for x in q:
+        print(f"#{x['id']:<4} {x['status']:16s} {fmt_ts(x['created'])}  {human_size(x['size']):>9}  {x['label']}\n"
+              f"      was: {x['path']}\n      now: {x['quarantine_path']}")
+
+
+def cmd_restore(a):
+    con = store.connect()
+    if not a.yes:
+        if input(f"Restore quarantined file #{a.id}? [y/N] ").strip().lower() != "y":
+            sys.exit("cancelled")
+    print(engine.restore_action(con, _ctx(), a.id))
+
+
+def cmd_mark(a, value):
+    con = store.connect()
+    k = key_of(a.path)
+    if not con.execute("SELECT 1 FROM files WHERE pkey=?", (k,)).fetchone():
+        sys.exit("that file isn't in the database yet (it's added on the next run)")
+    print(f"{a.path}: {store.set_override(con, k, value)}")
+
+
+def cmd_recheck(a):
+    con = store.connect()
+    q = ",".join("?" * len(a.verdict))
+    print(f"{store.reset_checks(con, f'verdict IN ({q})', a.verdict)} files will be checked again on the next run")
+
+
+def cmd_unbrake(a):
+    print("safety brake released" if engine.release_brake() else "the safety brake is not set")
+
+
+def cmd_import_db(a):
+    con = store.connect()
+    print(store.import_database(con, a.path))
+
+
+def cmd_schedule(a):
+    s = settings_mod.load()
+    if a.action == "install":
+        ok, msg = scheduler.install(s["schedule"]["start_at"], max(1, s["schedule"]["max_runtime_minutes"] / 60 + 1),
+                                    s["schedule"].get("run_when_logged_off", False))
+        print("installed" if ok else msg)
+    elif a.action == "remove":
+        print(scheduler.remove()[1])
+    else:
+        print(json.dumps(scheduler.status(), indent=2))
+
+
+def cmd_set_key(a):
+    s = settings_mod.load()
+    if a.target == "plex":
+        credstore.set_plex_token(getpass.getpass("Plex token: "))
+        print("saved to Windows Credential Manager")
+        return
+    c = next((c for c in s["connections"] if c["id"] == a.target or c["name"].lower() == a.target.lower()), None)
+    if not c:
+        sys.exit("no such connection (use its name or id; see the Connections page)")
+    credstore.set_connection_key(c["id"], getpass.getpass(f"API key for {c['name']}: "))
+    print("saved to Windows Credential Manager")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog=APP_NAME.replace(" ", ""), description=f"{APP_NAME} {__version__} (headless)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("run", help="a full run (what the nightly task does)")
+    p.add_argument("--report-only", action="store_true")
+    p.add_argument("--minutes", type=float, help="time limit instead of the schedule window")
+    p.add_argument("--sample", type=int, help="check only N random files")
+    p = sub.add_parser("check", help="check one file and print details")
+    p.add_argument("path")
+    p.add_argument("--dense", action="store_true", help="use the denser new-file sampling")
+    sub.add_parser("status")
+    p = sub.add_parser("export", help="write a report")
+    p.add_argument("format", choices=["csv", "html", "pdf"])
+    p.add_argument("--what", choices=["flagged", "all", "replacements", "runs"], default="flagged")
+    p.add_argument("--out")
+    sub.add_parser("quarantine")
+    p = sub.add_parser("restore")
+    p.add_argument("id", type=int)
+    p.add_argument("--yes", action="store_true")
+    for name in ("ignore", "replace", "unmark"):
+        p = sub.add_parser(name)
+        p.add_argument("path")
+    p = sub.add_parser("recheck")
+    p.add_argument("verdict", nargs="+", choices=["corrupt", "suspect", "ok", "pending"])
+    sub.add_parser("unbrake")
+    p = sub.add_parser("import-db", help="import results from a compatible database file")
+    p.add_argument("path")
+    p = sub.add_parser("schedule")
+    p.add_argument("action", choices=["install", "remove", "status"])
+    p = sub.add_parser("set-key", help="store an API key / token in Windows Credential Manager")
+    p.add_argument("target", help="connection name or id, or 'plex'")
+    return ap
+
+
+def main(argv: list[str]) -> int:
+    attach_console()
+    a = build_parser().parse_args(argv)
+    engine.setup_logging(console=a.cmd in ("run",))
+    handlers = {"run": cmd_run, "check": cmd_check, "status": cmd_status, "export": cmd_export,
+                "quarantine": cmd_quarantine, "restore": cmd_restore, "recheck": cmd_recheck,
+                "unbrake": cmd_unbrake, "import-db": cmd_import_db, "schedule": cmd_schedule,
+                "set-key": cmd_set_key,
+                "ignore": lambda x: cmd_mark(x, "ignore"), "replace": lambda x: cmd_mark(x, "replace"),
+                "unmark": lambda x: cmd_mark(x, None)}
+    try:
+        handlers[a.cmd](a)
+    except engine.SetupError as e:
+        print(f"error: {e}", file=sys.stderr)
+        engine.log.error("%s", e)
+        return 2
+    except Exception:
+        engine.log.exception("command failed")
+        raise
+    return 0
