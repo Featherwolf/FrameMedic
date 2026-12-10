@@ -34,9 +34,14 @@ def cmd_run(a):
     from .proc import lower_own_priority
     lower_own_priority()
     st = engine.run(ctx, report_only=a.report_only, minutes=a.minutes, sample=a.sample,
-                    use_window=not a.minutes)
-    print(f"done in {st['minutes']} min: quick {st['probed']}, deep {st['deep_checked']}, "
-          f"new corrupt {len(st['new_corrupt'])}, new suspect {len(st['new_suspect'])}; report {st['report']}")
+                    respect_hours=not a.ignore_hours)
+    if st.get("status") == "outside_hours":
+        print(f"outside FrameMedic active hours; next window starts {fmt_ts(st['resume_at'])} "
+              "(use --ignore-hours to run anyway)")
+        return
+    print(f"{st['status']} after {st['minutes']} min: quick {st['probed']}, deep {st['deep_checked']}, "
+          f"new corrupt {len(st['new_corrupt'])}, new suspect {len(st['new_suspect'])}"
+          + (f"; resumes {fmt_ts(st['resume_at'])}" if st.get("resume_at") else "") + f"; report {st['report']}")
 
 
 def cmd_check(a):
@@ -121,8 +126,9 @@ def cmd_import_db(a):
 def cmd_schedule(a):
     s = settings_mod.load()
     if a.action == "install":
-        ok, msg = scheduler.install(s["schedule"]["start_at"], max(1, s["schedule"]["max_runtime_minutes"] / 60 + 1),
-                                    s["schedule"].get("run_when_logged_off", False))
+        sch = s["schedule"]
+        ok, msg = scheduler.install(sch["start_at"], sch.get("end_at"), sch.get("run_when_logged_off", False),
+                                    sch.get("grace_minutes", 3))
         print("installed" if ok else msg)
     elif a.action == "remove":
         print(scheduler.remove()[1])
@@ -148,7 +154,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("run", help="a full run (what the nightly task does)")
     p.add_argument("--report-only", action="store_true")
-    p.add_argument("--minutes", type=float, help="time limit instead of the schedule window")
+    p.add_argument("--minutes", type=float, help="time limit instead of FrameMedic active hours")
+    p.add_argument("--ignore-hours", action="store_true", help="run now even outside active hours, no end time")
     p.add_argument("--sample", type=int, help="check only N random files")
     p = sub.add_parser("check", help="check one file and print details")
     p.add_argument("path")

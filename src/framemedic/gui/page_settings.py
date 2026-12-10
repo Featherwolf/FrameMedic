@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QTime, Signal
+from PySide6.QtCore import QTime, Signal, Qt
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QRadioButton,
                                QSpinBox, QTimeEdit, QVBoxLayout, QWidget)
@@ -43,15 +43,10 @@ SPEC = {
         ("recheck", "suspect_days", "int", "Re-check suspect files every (days)", "0 = never.", (0, 3650)),
         ("recheck", "ok_days", "int", "Re-check OK files every (days)", "New random sample points each time. 0 = never.", (0, 3650)),
     ],
-    "Schedule": [
-        ("schedule", "enabled", "bool", "Run automatically every night", "Uses Windows Task Scheduler.", None),
-        ("schedule", "start_at", "time", "Start at", "", None),
-        ("schedule", "stop_at", "time", "Stop starting new checks at", "", None),
-        ("schedule", "max_runtime_minutes", "int", "Maximum run time (minutes)", "", (5, 1440)),
+    "Performance": [
         ("schedule", "workers", "int", "Files checked at once", "2 is gentle on spinning disks.", (1, 16)),
         ("schedule", "priority", "combo", "Priority", "", [("below_normal", "Below normal (recommended)"), ("idle", "Idle (slowest)")]),
         ("schedule", "pause_while_plex_transcoding", "bool", "Pause while Plex is transcoding", "Needs the Plex connection.", None),
-        ("schedule", "run_when_logged_off", "bool", "Also run when nobody is logged in", "Needs the app to be started as administrator when you save.", None),
     ],
     "Drive health": [
         ("smart", "enabled", "bool", "Check drive health at the start of each run", "", None),
@@ -83,6 +78,43 @@ class SettingsPage(QWidget):
         gl.addWidget(self.r_replace)
         lay.addWidget(g)
 
+        g = QGroupBox("FrameMedic active hours")
+        form = QFormLayout(g)
+        form.setHorizontalSpacing(18)
+        self.sched_on = QCheckBox("Run automatically every day (Windows Task Scheduler)")
+        form.addRow("", self.sched_on)
+        self.start_at = QTimeEdit()
+        self.start_at.setDisplayFormat("HH:mm")
+        self.start_at.setMaximumWidth(100)
+        form.addRow("Start at", self.start_at)
+        row = QHBoxLayout()
+        self.end_on = QCheckBox("Stop at")
+        self.end_at = QTimeEdit()
+        self.end_at.setDisplayFormat("HH:mm")
+        self.end_at.setMaximumWidth(100)
+        row.addWidget(self.end_on)
+        row.addWidget(self.end_at)
+        row.addStretch(1)
+        form.addRow("End time (optional)", row)
+        self.hours_desc = QLabel("")
+        self.hours_desc.setObjectName("muted")
+        self.hours_desc.setWordWrap(True)
+        form.addRow("", self.hours_desc)
+        self.grace = QSpinBox()
+        self.grace.setRange(0, 60)
+        self.grace.setMaximumWidth(140)
+        form.addRow("Let checks in progress finish for (minutes)", self.grace)
+        self.logged_off = QCheckBox("Also run when nobody is logged in (needs the app started as administrator once)")
+        form.addRow("", self.logged_off)
+        self.task_status = QLabel("")
+        self.task_status.setObjectName("muted")
+        self.task_status.setWordWrap(True)
+        form.addRow("Task", self.task_status)
+        for w in (self.start_at, self.end_at):
+            w.timeChanged.connect(self._update_desc)
+        self.end_on.toggled.connect(self._update_desc)
+        lay.addWidget(g)
+
         for title, fields in SPEC.items():
             g = QGroupBox(title)
             form = QFormLayout(g)
@@ -109,22 +141,19 @@ class SettingsPage(QWidget):
                     form.addRow("", w)
                 else:
                     form.addRow(lbl, w)
-            if title == "Schedule":
-                row = QHBoxLayout()
-                self.task_status = QLabel("")
-                self.task_status.setObjectName("muted")
-                self.task_status.setWordWrap(True)
-                row.addWidget(self.task_status, 1)
-                form.addRow("Task", row)
             lay.addWidget(g)
 
         g = QGroupBox("Tools")
         form = QFormLayout(g)
-        note = QLabel("FFmpeg is required and not included. Install it with 'winget install Gyan.FFmpeg' or from "
-                      "ffmpeg.org. smartmontools is optional (smartmontools.org). Leave a path empty to find it "
-                      "automatically.")
+        note = QLabel("FrameMedic needs FFmpeg (ffmpeg + ffprobe) and smartmontools (smartctl). Neither is "
+                      "included. Get them from <a href='https://ffmpeg.org/download.html'>ffmpeg.org</a> "
+                      "(or 'winget install Gyan.FFmpeg') and "
+                      "<a href='https://www.smartmontools.org/wiki/Download'>smartmontools.org</a> "
+                      "(or 'winget install smartmontools.smartmontools'). Leave a path empty to find it automatically.")
         note.setWordWrap(True)
         note.setObjectName("muted")
+        note.setTextFormat(Qt.RichText)
+        note.setOpenExternalLinks(True)
         form.addRow(note)
         self.tool_edits = {}
         for name in ("ffmpeg", "ffprobe", "smartctl"):
@@ -144,6 +173,10 @@ class SettingsPage(QWidget):
             bl.addWidget(st)
             form.addRow(name, box)
             self.tool_edits[name] = (e, st)
+        rc = QPushButton("Recheck for tools")
+        rc.setToolTip("Look for ffmpeg, ffprobe and smartctl again (after installing them)")
+        rc.clicked.connect(self.recheck_tools)
+        form.addRow("", rc)
         lay.addWidget(g)
 
         row = QHBoxLayout()
@@ -198,6 +231,14 @@ class SettingsPage(QWidget):
     def reload(self):
         s = settings_mod.load()
         (self.r_replace if s["mode"] == "replace" else self.r_report).setChecked(True)
+        sch = s["schedule"]
+        self.sched_on.setChecked(bool(sch.get("enabled")))
+        self.start_at.setTime(QTime.fromString(sch.get("start_at") or "01:00", "HH:mm"))
+        self.end_on.setChecked(bool(sch.get("end_at")))
+        self.end_at.setTime(QTime.fromString(sch.get("end_at") or "07:00", "HH:mm"))
+        self.grace.setValue(int(sch.get("grace_minutes", 3)))
+        self.logged_off.setChecked(bool(sch.get("run_when_logged_off")))
+        self._update_desc()
         for (sec, key), w in self.widgets.items():
             v = s[sec].get(key)
             if isinstance(w, QSpinBox):
@@ -213,12 +254,40 @@ class SettingsPage(QWidget):
                 w.setTime(QTime.fromString(v or "00:00", "HH:mm"))
             elif isinstance(w, QPlainTextEdit):
                 w.setPlainText("\n".join(v or []))
-        found = proc.find_tools(s["tools"])
-        for name, (e, st) in self.tool_edits.items():
+        for name, (e, _st) in self.tool_edits.items():
             e.setText(s["tools"].get(name, ""))
-            st.setText(f"Using: {found[name]}" if found[name] else ("Not found" + (" (optional)" if name == "smartctl" else
-                                                                                  " - required")))
+        self._show_tools(s["tools"])
         self.refresh_task_status()
+
+    def _show_tools(self, tools_cfg) -> dict:
+        found = proc.find_tools(tools_cfg)
+        for name, (_e, st) in self.tool_edits.items():
+            st.setText(f"Using: {found[name]}" if found[name] else "Not found - required")
+        return found
+
+    def recheck_tools(self):
+        """Save the tool paths as entered and look for the tools again (clears the dashboard error)."""
+        s = settings_mod.load()
+        for name, (e, _st) in self.tool_edits.items():
+            s["tools"][name] = e.text().strip()
+        settings_mod.save(s)
+        found = self._show_tools(s["tools"])
+        missing = [n for n, p in found.items() if not p]
+        self.changed.emit()
+        info(self, "Tools", "All tools found." if not missing else
+             "Still not found: " + ", ".join(missing) + ". Install them, or set their location above, then "
+             "press Recheck again.")
+
+    def _update_desc(self):
+        from .. import active_hours
+        self.end_at.setEnabled(self.end_on.isChecked())
+        end = self.end_at.time().toString("HH:mm") if self.end_on.isChecked() else ""
+        self.hours_desc.setText(
+            active_hours.describe(self.start_at.time().toString("HH:mm"), end) + "\n\n"
+            "When the end time is reached, checks in progress get a few minutes to finish (or are left for next "
+            "time), a replacement in progress is always completed or undone, and the rest continues at the next "
+            "start. Windows can cross midnight, e.g. 22:00 to 06:00. If the PC restarts during active hours, the "
+            "run picks up again when you log in.")
 
     def refresh_task_status(self):
         run_job(self, scheduler.status, on_done=self._show_task)
@@ -248,6 +317,9 @@ class SettingsPage(QWidget):
                 s[sec][key] = [ln.strip() for ln in w.toPlainText().splitlines() if ln.strip()]
         for name, (e, _st) in self.tool_edits.items():
             s["tools"][name] = e.text().strip()
+        s["schedule"].update(enabled=self.sched_on.isChecked(), start_at=self.start_at.time().toString("HH:mm"),
+                             end_at=self.end_at.time().toString("HH:mm") if self.end_on.isChecked() else "",
+                             grace_minutes=self.grace.value(), run_when_logged_off=self.logged_off.isChecked())
         return s
 
     def save(self):
@@ -266,11 +338,12 @@ class SettingsPage(QWidget):
                 return
         settings_mod.save(s)
         sched_changed = any(s["schedule"].get(k) != old["schedule"].get(k)
-                            for k in ("enabled", "start_at", "max_runtime_minutes", "run_when_logged_off"))
+                            for k in ("enabled", "start_at", "end_at", "grace_minutes", "run_when_logged_off"))
         if sched_changed:
-            if s["schedule"]["enabled"]:
-                hours = max(1, s["schedule"]["max_runtime_minutes"] / 60 + 1)
-                ok, msg = scheduler.install(s["schedule"]["start_at"], hours, s["schedule"]["run_when_logged_off"])
+            sch = s["schedule"]
+            if sch["enabled"]:
+                ok, msg = scheduler.install(sch["start_at"], sch["end_at"], sch["run_when_logged_off"],
+                                            sch["grace_minutes"])
                 if not ok:
                     error(self, "Scheduled task", f"Couldn't create the scheduled task:\n{msg}")
             else:
@@ -282,13 +355,16 @@ class SettingsPage(QWidget):
         info(self, "Settings", "Saved.")
 
     def reset(self):
-        if not confirm(self, "Restore defaults", "Reset checks, tolerances, replacement, schedule and drive settings "
-                                                 "to their defaults? Connections and the mode are kept.", "Reset"):
+        if not confirm(self, "Restore defaults", "Reset checks, tolerances, replacement, performance and drive "
+                                                 "settings to their defaults? Connections, the mode and active "
+                                                 "hours are kept.", "Reset"):
             return
         s = settings_mod.load()
         d = settings_mod.DEFAULTS
-        for sec in ("checks", "thresholds", "replace", "recheck", "schedule", "smart"):
+        for sec in ("checks", "thresholds", "replace", "recheck", "smart"):
             s[sec] = dict(d[sec])
+        for k in ("workers", "priority", "pause_while_plex_transcoding"):
+            s["schedule"][k] = d["schedule"][k]
         settings_mod.save(s)
         self.reload()
         self.changed.emit()

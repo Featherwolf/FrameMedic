@@ -33,12 +33,24 @@ CREATE TABLE IF NOT EXISTS drive_health(
 
 VERDICTS = ("ok", "pending", "suspect", "corrupt", "ignored")
 
+# columns added after 0.1.0 (added to existing databases on open)
+_MIGRATIONS = {
+    "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL")],
+    "actions": [("stage", "TEXT")],
+}
+
 
 def connect(path: str | None = None) -> sqlite3.Connection:
     con = sqlite3.connect(path or paths.db_file(), timeout=30, check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
+    for table, cols in _MIGRATIONS.items():
+        have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        for name, typ in cols:
+            if name not in have:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+    con.commit()
     return con
 
 

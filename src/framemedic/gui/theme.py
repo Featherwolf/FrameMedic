@@ -11,14 +11,14 @@ LIGHT = {
     "axis": "#c2c2c2", "border": "#e3e3e5", "accent": "#257de0", "accent_ink": "#ffffff",
     "nav": "#eeeff1", "nav_sel": "#dfe7f5", "hover": "#f0f2f5",
     "status": reports.STATUS, "series": reports.SERIES,
-    "banner_warn": "#fff4d6", "banner_err": "#fde3e3",
+    "banner_warn": "#fff4d6", "banner_err": "#fde3e3", "banner_info": "#e6f0fc",
 }
 DARK = {
     "page": "#0b0b0b", "surface": "#191919", "ink": "#efefef", "ink2": "#9c9c9c", "grid": "#303030",
     "axis": "#474747", "border": "#2a2a2a", "accent": "#338ced", "accent_ink": "#ffffff",
     "nav": "#121212", "nav_sel": "#1d2a3d", "hover": "#222222",
     "status": reports.STATUS_DARK, "series": reports.SERIES_DARK,
-    "banner_warn": "#3a2f10", "banner_err": "#3d1a1a",
+    "banner_warn": "#3a2f10", "banner_err": "#3d1a1a", "banner_info": "#16253a",
 }
 
 current = dict(LIGHT)
@@ -97,6 +97,7 @@ QMainWindow, QScrollArea, QScrollArea > QWidget > QWidget {{ background: {t['pag
 #tileLabel {{ color: {t['ink2']}; }}
 #bannerWarn {{ background: {t['banner_warn']}; border-radius: 8px; padding: 8px 12px; }}
 #bannerErr {{ background: {t['banner_err']}; border-radius: 8px; padding: 8px 12px; }}
+#bannerInfo {{ background: {t['banner_info']}; border-radius: 8px; padding: 8px 12px; }}
 QPushButton {{ padding: 6px 14px; border: 1px solid {t['border']}; border-radius: 6px; background: {t['surface']}; }}
 QPushButton:hover {{ background: {t['hover']}; }}
 QPushButton#primary {{ background: {t['accent']}; color: {t['accent_ink']}; border: 1px solid {t['accent']}; font-weight: 600; }}

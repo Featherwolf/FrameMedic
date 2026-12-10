@@ -14,17 +14,18 @@ class ScanWorker(QThread):
     finished_ok = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, report_only=False, minutes=None, sample=None, parent=None):
+    def __init__(self, report_only=False, minutes=None, sample=None, respect_hours=False, parent=None):
         super().__init__(parent)
         self.report_only, self.minutes, self.sample = report_only, minutes, sample
+        self.respect_hours = respect_hours
         self.ctx = None
 
     def run(self):
         try:
             self.ctx = engine.Context(settings_mod.load())
             self.ctx.progress = lambda ph, d, t, cur="": self.progress.emit(ph, d, t, cur)
-            st = self.ctx and engine.run(self.ctx, report_only=self.report_only, minutes=self.minutes,
-                                         sample=self.sample, use_window=False)
+            st = engine.run(self.ctx, report_only=self.report_only, minutes=self.minutes,
+                            sample=self.sample, respect_hours=self.respect_hours)
             self.finished_ok.emit(st)
         except engine.SetupError as e:
             self.failed.emit(str(e))
@@ -33,8 +34,15 @@ class ScanWorker(QThread):
             self.failed.emit(f"{type(e).__name__}: {e}")
 
     def cancel(self):
+        """Stop starting new checks; let the ones in progress finish."""
         if self.ctx:
             self.ctx.cancel.set()
+
+    def stop_now(self):
+        """Also abandon checks in progress (their files stay unchecked)."""
+        if self.ctx:
+            self.ctx.cancel.set()
+            self.ctx.stop_now.set()
 
 
 class Job(QThread):

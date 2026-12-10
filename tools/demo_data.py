@@ -79,8 +79,13 @@ def main():
         st = {"probed": 23300 if d == 0 else rnd.randint(20, 90), "deep_checked": rnd.randint(1800, 2600),
               "new_corrupt": ["x"] * found, "new_suspect": ["x"] * rnd.randint(0, 3),
               "outcomes": [{"outcome": "replaced"}] * rep, "minutes": 300}
-        con.execute("INSERT INTO runs(started,ended,mode,stats) VALUES(?,?,?,?)",
-                    (t0, t0 + 5 * 3600, "replace" if d > 1 else "report", json.dumps(st)))
+        last = d == 20
+        if last:
+            st.update(unchecked=0, deep_left=8818, abandoned=1)
+        con.execute("INSERT INTO runs(started,ended,mode,stats,status,reason,resume_at,updated) VALUES(?,?,?,?,?,?,?,?)",
+                    (t0, t0 + 5 * 3600, "replace" if d > 1 else "report", json.dumps(st),
+                     "paused" if last else "completed", "end of FrameMedic active hours" if last else "",
+                     (t0 + 86400) if last else None, t0 + 5 * 3600))
     acts = [("Harbor Lights S02E05", "pending", 1, "search started", None),
             ("The Last Lighthouse (2014)", "replaced", 1, "search started", None),
             ("Paper Moons S01E11", "verified", 1, "search started", None),

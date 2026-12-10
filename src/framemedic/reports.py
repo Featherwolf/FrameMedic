@@ -41,13 +41,17 @@ def summary(con, ctx=None) -> dict:
     libraries = [{"root": r, "service": names.get(os.path.normcase(r or ""), ""), "counts": c,
                   "total": sum(c.values())} for r, c in sorted(libs.items(), key=lambda x: x[0] or "")]
     runs = []
-    for r in con.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 60").fetchall()[::-1]:
+    for r in con.execute("SELECT * FROM runs WHERE COALESCE(status,'') != 'outside_hours' "
+                         "ORDER BY id DESC LIMIT 60").fetchall()[::-1]:
         try:
             st = json.loads(r["stats"] or "{}")
         except json.JSONDecodeError:
             st = {}
         outs = st.get("outcomes") or []
         runs.append({"id": r["id"], "started": r["started"], "ended": r["ended"], "mode": r["mode"],
+                     "status": r["status"] or "completed", "reason": r["reason"] or "", "resume_at": r["resume_at"],
+                     "updated": r["updated"], "unchecked": st.get("unchecked"), "deep_left": st.get("deep_left"),
+                     "abandoned": st.get("abandoned", 0),
                      "probed": st.get("probed", 0), "deep": st.get("deep_checked", 0),
                      "new_corrupt": len(st.get("new_corrupt") or []), "new_suspect": len(st.get("new_suspect") or []),
                      "replaced": sum(1 for o in outs if o.get("outcome") == "replaced"),
@@ -357,7 +361,8 @@ def build_html(con, ctx=None, title: str = "Library health report") -> str:
 
 def coverage_points(con) -> list[tuple[float, float]]:
     """(run end time, % of files deep-checked by then), reconstructed from check timestamps."""
-    runs = [r[0] for r in con.execute("SELECT ended FROM runs ORDER BY id")]
+    runs = [r[0] for r in con.execute("SELECT ended FROM runs WHERE ended IS NOT NULL "
+                                      "AND COALESCE(status,'') != 'outside_hours' ORDER BY id")]
     tot = con.execute("SELECT COUNT(*) FROM files").fetchone()[0] or 1
     out = []
     for t in runs[-60:]:

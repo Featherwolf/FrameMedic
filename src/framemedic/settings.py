@@ -30,8 +30,11 @@ DEFAULTS: dict = {
     #                   local = the same folder as this PC sees it; usually identical)
     "connections": [],
     "plex": {"enabled": False, "url": "http://127.0.0.1:32400", "flag_unanalysed": True},
+    # FrameMedic active hours: runs start at start_at; with an end_at ("" = none) work pauses at
+    # end_at and resumes at the next start. Windows may cross midnight (e.g. 22:00-06:00).
     "schedule": {
-        "enabled": False, "start_at": "01:00", "max_runtime_minutes": 300, "stop_at": "07:00",
+        "enabled": False, "start_at": "01:00", "end_at": "07:00",
+        "grace_minutes": 3,          # at end_at, how long in-flight checks may take to finish
         "workers": 2, "priority": "below_normal", "pause_while_plex_transcoding": True,
         "run_when_logged_off": False,
     },
@@ -95,6 +98,10 @@ def load(path: str | None = None) -> dict:
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
+    sched = data.get("schedule") or {}
+    if "stop_at" in sched and "end_at" not in sched:      # settings from 0.1.0
+        sched["end_at"] = sched.pop("stop_at")
+    sched.pop("max_runtime_minutes", None)
     return _merge(DEFAULTS, data)
 
 

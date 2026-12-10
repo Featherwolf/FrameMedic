@@ -57,10 +57,12 @@ class MainWindow(QMainWindow):
         self.run_btn = QPushButton("Run now")
         self.run_btn.setObjectName("primary")
         m = QMenu(self.run_btn)
-        m.addAction("Run now (uses the current mode)", lambda: self.start_scan())
-        m.addAction("Run report-only", lambda: self.start_scan(report_only=True))
-        m.addAction("Quick sample: 200 random files, report-only", lambda: self.start_scan(True, sample=200))
-        self.run_btn.clicked.connect(lambda: self.start_scan())
+        m.addAction("Run now, ignoring active hours", lambda: self.start_scan(respect_hours=False))
+        m.addAction("Run now within active hours", lambda: self.start_scan(respect_hours=True))
+        m.addAction("Run report-only", lambda: self.start_scan(report_only=True, respect_hours=False))
+        m.addAction("Quick sample: 200 random files, report-only",
+                    lambda: self.start_scan(True, sample=200, respect_hours=False))
+        self.run_btn.clicked.connect(self.run_clicked)
         self.run_menu = QPushButton("")
         self.run_menu.setToolTip("More ways to run")
         self.run_menu.setMenu(m)
@@ -146,7 +148,8 @@ class MainWindow(QMainWindow):
         page = self.pages[key]
         try:
             if key == "dashboard":
-                page.refresh(self.con, self.ctx(), settings_mod.load()["mode"])
+                page.refresh(self.con, self.ctx(), settings_mod.load()["mode"],
+                             running=bool(self.worker and self.worker.isRunning()))
             elif hasattr(page, "reload"):
                 page.reload()
         except Exception as e:  # never let a refresh take the window down
@@ -168,15 +171,46 @@ class MainWindow(QMainWindow):
                  "Auto-replace in Settings.")
 
     # ---- scanning
-    def start_scan(self, report_only=False, sample=None):
+    def run_clicked(self):
+        """Run now. With an end time set, offer to keep to FrameMedic active hours or ignore them."""
+        import datetime as dt
+        from PySide6.QtWidgets import QMessageBox
+        from .. import active_hours
+        sch = settings_mod.load()["schedule"]
+        if not active_hours.normalise(sch["start_at"], sch.get("end_at"))[1]:
+            return self.start_scan(respect_hours=False)
+        nowdt = dt.datetime.now()
+        inside = active_hours.in_window(nowdt, sch["start_at"], sch["end_at"])
+        box = QMessageBox(self)
+        box.setWindowTitle("Run now")
+        box.setIcon(QMessageBox.Question)
+        if inside:
+            box.setText(f"FrameMedic active hours end at {sch['end_at']}.\n\nStop at {sch['end_at']} and continue in the "
+                        "next window, or keep going until the run is finished?")
+            keep = box.addButton(f"Stop at {sch['end_at']}", QMessageBox.AcceptRole)
+        else:
+            box.setText(f"It's outside FrameMedic active hours ({sch['start_at']}-{sch['end_at']}).\n\n"
+                        "Run now anyway? It keeps going until finished or until you press Stop.")
+            keep = None
+        ignore = box.addButton("Ignore active hours" if inside else "Run anyway", QMessageBox.AcceptRole)
+        box.addButton("Cancel", QMessageBox.RejectRole)
+        box.exec()
+        if keep is not None and box.clickedButton() is keep:
+            self.start_scan(respect_hours=True)
+        elif box.clickedButton() is ignore:
+            self.start_scan(respect_hours=False)
+
+    def start_scan(self, report_only=False, sample=None, respect_hours=False):
         if self.worker and self.worker.isRunning():
             return
-        self.worker = ScanWorker(report_only=report_only, sample=sample, minutes=24 * 60)
+        self.worker = ScanWorker(report_only=report_only, sample=sample, respect_hours=respect_hours)
         self.worker.progress.connect(self.on_progress)
         self.worker.finished_ok.connect(self.on_done)
         self.worker.failed.connect(self.on_fail)
         self.run_btn.setEnabled(False)
         self.run_menu.setEnabled(False)
+        self.stop_btn.setText("Stop")
+        self.stop_btn.setToolTip("Stop after the checks in progress finish (progress is saved)")
         self.stop_btn.show()
         self.bar.show()
         self.bar.setRange(0, 0)
@@ -185,13 +219,20 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def stop_scan(self):
-        if self.worker:
+        if not self.worker:
+            return
+        if self.stop_btn.text() == "Stop":
             self.worker.cancel()
-            self.phase.setText("Stopping after the files in progress...")
+            self.phase.setText("Stopping after the checks in progress (progress is saved)...")
+            self.stop_btn.setText("Stop now")
+            self.stop_btn.setToolTip("Abandon the checks in progress too; those files are checked next time")
+        else:
+            self.worker.stop_now()
+            self.phase.setText("Stopping now...")
 
     def on_progress(self, phase, done, total, current):
         names = {"inventory": "Listing files", "plex": "Asking Plex", "drives": "Drive health",
-                 "replace": "Replacements", "paused": "Paused", "done": "Finished"}
+                 "replace": "Replacements", "paused": "Paused", "done": "Finished", "stopping": "Stopping"}
         self.phase.setText(names.get(phase, phase) + (f"  {done:,}/{total:,}" if total else ""))
         if total:
             self.bar.setRange(0, total)
@@ -212,8 +253,14 @@ class MainWindow(QMainWindow):
 
     def on_done(self, st):
         self._end_scan()
+        from ..util import fmt_ts
+        if st.get("status") == "outside_hours":
+            self.phase.setText(f"Outside FrameMedic active hours; next window starts {fmt_ts(st['resume_at'])}")
+            return
         rep = [o for o in st.get("outcomes", []) if o.get("outcome") == "replaced"]
-        self.phase.setText(f"{'Stopped' if st.get('cancelled') else 'Done'} in {st['minutes']} min: "
+        word = {"paused": "Paused (end of active hours)", "stopped": "Stopped", "completed": "Done"}.get(
+            st.get("status"), "Done")
+        self.phase.setText(f"{word} after {st['minutes']} min: "
                            f"{st['probed']:,} quick, {st['deep_checked']:,} deep checks, "
                            f"{len(st['new_corrupt'])} new corrupt, {len(st['new_suspect'])} new suspect, "
                            f"{len(rep)} replaced")

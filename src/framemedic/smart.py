@@ -18,7 +18,7 @@ log = logging.getLogger("framemedic")
 
 def _ps_json(script: str, timeout: float = 60):
     rc, out, err, to = run_tool(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                                timeout, low_priority=False)
+                                timeout, low_priority=False, abortable=False)
     if rc != 0 or not out.strip():
         return []
     try:
@@ -66,7 +66,7 @@ def _windows_disks() -> list[dict]:
 
 
 def _smartctl_disks(smartctl: str) -> list[dict] | None:
-    rc, out, err, to = run_tool([smartctl, "--scan-open", "-j"], 60, low_priority=False)
+    rc, out, err, to = run_tool([smartctl, "--scan-open", "-j"], 60, low_priority=False, abortable=False)
     try:
         devs = json.loads(out).get("devices", [])
     except (json.JSONDecodeError, AttributeError):
@@ -77,7 +77,7 @@ def _smartctl_disks(smartctl: str) -> list[dict] | None:
     for dev in devs:
         name = dev.get("name")
         args = [smartctl, "-a", "-j"] + (["-d", dev["type"]] if dev.get("type") else []) + [name]
-        rc, out, err, to = run_tool(args, 90, low_priority=False)
+        rc, out, err, to = run_tool(args, 90, low_priority=False, abortable=False)
         try:
             j = json.loads(out)
         except json.JSONDecodeError:

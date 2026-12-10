@@ -36,13 +36,23 @@ gently, and works through even very large libraries a little at a time.
   - Optional Plex, which flags files Plex couldn't analyse and pauses checks while Plex is
     transcoding.
   - Can import connections from a Kometa `config.yml`.
-- **Drive health.** SMART data via smartmontools if installed, otherwise Windows' own disk health.
+- **Drive health.** SMART data via smartmontools, with Windows' own disk health filling in for
+  disks smartctl can't read.
 - **Re-checks.** Suspect files are re-checked on a schedule. Replacements are verified after
   import. Optionally, OK files get periodic re-sampling at new points.
+- **FrameMedic active hours.** Pick a daily start time and, optionally, an end time. Windows can
+  cross midnight, e.g. 22:00 to 06:00. At the end time:
+  - Checks in progress get a few minutes to finish, or are left for next time. A file is never
+    recorded as checked unless its check completed.
+  - A replacement in progress is always completed or undone.
+  - Everything else continues from where it left off at the next start.
+
+  With no end time, a run keeps going until it's done. If the app crashes or the PC restarts, the
+  next run picks up from the last saved progress, and a half-done replacement is rolled back or
+  finished. The dashboard says when a run paused, how far it got and when it resumes.
 - **Gentle.**
   - GPU decoding for HD/4K.
   - Below-normal CPU and low disk priority.
-  - A time window and maximum run time for the nightly run.
   - Pauses while Plex is transcoding.
 
 | | |
@@ -53,12 +63,15 @@ gently, and works through even very large libraries a little at a time.
 ## Requirements
 
 - Windows 10 or 11
-- **FFmpeg**, which isn't included. Install it with `winget install Gyan.FFmpeg`, or download it
-  from ffmpeg.org. The app finds it on PATH or in common install folders, or you can point
-  Settings > Tools at it.
+- **FFmpeg** (ffmpeg + ffprobe) and **smartmontools** (smartctl). Neither is included. Install them
+  with `winget install Gyan.FFmpeg` and `winget install smartmontools.smartmontools`, or download
+  them from https://ffmpeg.org/download.html and https://www.smartmontools.org/wiki/Download.
+  The app finds them on PATH or in common install folders, or you can point Settings > Tools at
+  them. The dashboard shows an error with download links while either is missing, and
+  **Recheck for tools** clears it once they're installed.
 - Sonarr v3/v4 and/or Radarr v3+ (API v3)
-- Optional: Plex Media Server. Optional: smartmontools for detailed SMART data (it needs the app
-  to run as administrator to read most disks).
+- Optional: Plex Media Server. Reading full SMART data from most disks needs the app to run as
+  administrator.
 
 ## Getting started
 
@@ -69,7 +82,10 @@ gently, and works through even very large libraries a little at a time.
    folder on this PC" column.
 3. Press **Run now**. The first run quick-checks everything. Deep checks continue across runs.
 4. Review the results on **Dashboard** and **Files**. When you're happy with what it flags, switch
-   **Settings > Mode** to *Auto-replace*, and tick **Run automatically every night**.
+   **Settings > Mode** to *Auto-replace*. Then set **FrameMedic active hours** and tick **Run
+   automatically every day**.
+   - Run now offers to keep to active hours or ignore them.
+   - Stop finishes the checks in progress. Stop now abandons them; those files are checked next time.
 
 The app starts in **Report only** mode and changes nothing until you switch on Auto-replace.
 
@@ -88,7 +104,7 @@ The app starts in **Report only** mode and changes nothing until you switch on A
 The same exe runs headless. That's what the nightly scheduled task uses.
 
 ```
-FrameMedic.exe run [--report-only] [--minutes N] [--sample N]
+FrameMedic.exe run [--report-only] [--ignore-hours] [--minutes N] [--sample N]
 FrameMedic.exe status
 FrameMedic.exe check "D:\TV\Show\Season 1\file.mkv"
 FrameMedic.exe export html|pdf|csv [--what flagged|all|replacements|runs] [--out FILE]

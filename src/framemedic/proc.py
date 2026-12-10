@@ -6,6 +6,8 @@ import glob
 import os
 import shutil
 import subprocess
+import threading
+import time
 
 IDLE_PRIORITY_CLASS = 0x00000040
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
@@ -44,8 +46,21 @@ def _lower_child_io(proc: subprocess.Popen) -> None:
         pass
 
 
-def run_tool(cmd: list[str], timeout: float, low_priority: bool = True) -> tuple[int, str, str, bool]:
-    """Returns (returncode, stdout, stderr, timed_out). Never opens a console window."""
+class Aborted(Exception):
+    """The run was told to stop now; whatever this tool was doing is discarded (never recorded)."""
+
+
+# Set by the engine when in-flight checks must be abandoned (end of active hours + grace, or
+# "Stop now"). Checks interrupted this way raise Aborted and their file stays unchecked.
+ABORT = threading.Event()
+
+
+def run_tool(cmd: list[str], timeout: float, low_priority: bool = True,
+             abortable: bool = True) -> tuple[int, str, str, bool]:
+    """Returns (returncode, stdout, stderr, timed_out). Never opens a console window.
+    Raises Aborted if ABORT is set while it runs (only when abortable)."""
+    if abortable and ABORT.is_set():
+        raise Aborted()
     flags = 0
     if os.name == "nt":
         flags = CREATE_NO_WINDOW | (_child_priority if low_priority else 0)
@@ -53,13 +68,22 @@ def run_tool(cmd: list[str], timeout: float, low_priority: bool = True) -> tuple
                             stdin=subprocess.DEVNULL, creationflags=flags)
     if low_priority:
         _lower_child_io(proc)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-        timed_out = False
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        out, err = proc.communicate()
-        timed_out = True
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    while True:
+        try:
+            out, err = proc.communicate(timeout=0.5)
+            break
+        except subprocess.TimeoutExpired:
+            if abortable and ABORT.is_set():
+                proc.kill()
+                proc.communicate()
+                raise Aborted()
+            if time.monotonic() >= deadline:
+                proc.kill()
+                out, err = proc.communicate()
+                timed_out = True
+                break
     return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), timed_out
 
 
@@ -107,7 +131,7 @@ def tool_version(path: str) -> str:
         return ""
     try:
         rc, out, err, _ = run_tool([path, "-version"] if "smartctl" not in path.lower() else [path, "--version"],
-                                   20, low_priority=False)
+                                   20, low_priority=False, abortable=False)
         first = (out or err).splitlines()[0] if (out or err) else ""
         return first[:120]
     except OSError:

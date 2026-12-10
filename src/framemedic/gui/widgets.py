@@ -80,11 +80,16 @@ def page_header(title: str, subtitle: str = "") -> QWidget:
     return w
 
 
-def banner(text: str, kind: str = "warn") -> QLabel:
+def banner(text: str, kind: str = "warn", rich: bool = False) -> QLabel:
     lb = QLabel(text)
-    lb.setObjectName("bannerWarn" if kind == "warn" else "bannerErr")
+    lb.setObjectName({"warn": "bannerWarn", "err": "bannerErr", "info": "bannerInfo"}.get(kind, "bannerWarn"))
     lb.setWordWrap(True)
-    lb.setTextInteractionFlags(Qt.TextSelectableByMouse)
+    if rich:
+        lb.setTextFormat(Qt.RichText)
+        lb.setOpenExternalLinks(True)
+        lb.setTextInteractionFlags(Qt.TextBrowserInteraction)
+    else:
+        lb.setTextInteractionFlags(Qt.TextSelectableByMouse)
     return lb
 
 

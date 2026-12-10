@@ -117,7 +117,52 @@ class DashboardPage(QWidget):
         t.setShowGrid(False)
         t.setMinimumHeight(150)
 
-    def refresh(self, con, ctx=None, mode: str = "report"):
+    def _run_status(self, s, running: bool):
+        """A banner explaining the last run when it didn't simply finish."""
+        import datetime as dt
+        from .. import active_hours, settings as settings_mod
+        if running or not s["runs"]:
+            return None
+        r = s["runs"][-1]
+        st = r["status"]
+        if st in ("completed", "", None):
+            return None
+        sch = settings_mod.load()["schedule"]
+        nxt = active_hours.next_start(dt.datetime.now(), sch["start_at"]) if sch.get("enabled") else None
+        left = []
+        if r.get("unchecked"):
+            left.append(f"{r['unchecked']:,} files not quick-checked yet")
+        if r.get("deep_left"):
+            left.append(f"{r['deep_left']:,} waiting for a deep check")
+        left_txt = (" Still to do: " + " and ".join(left) + ".") if left else ""
+        done = f"{r['probed']:,} quick and {r['deep']:,} deep checks done in that run"
+        if st == "paused":
+            when = fmt_ts(r["resume_at"]) if r.get("resume_at") else "the next run"
+            return banner(f"The last run paused at {fmt_ts(r['ended'])} because FrameMedic active hours ended "
+                          f"({done}).{left_txt} It resumes where it left off at {when}.", "info")
+        if st == "interrupted":
+            when = f"at {fmt_ts(nxt.timestamp())}" if nxt else "the next time you press Run now"
+            return banner(f"The last run was interrupted around {fmt_ts(r['ended'])} (the app was closed, it crashed "
+                          f"or the PC restarted). Everything checked up to then is saved and it carries on {when}."
+                          f"{left_txt}", "warn")
+        if st == "stopped":
+            when = f"at {fmt_ts(nxt.timestamp())}" if nxt else "the next time you press Run now"
+            return banner(f"You stopped the last run at {fmt_ts(r['ended'])} ({done}). Progress is saved; it "
+                          f"carries on {when}.{left_txt}", "info")
+        if st == "running" and not engine.run_active():
+            st = "interrupted"
+            r = {**r, "ended": r.get("updated")}
+        if st == "interrupted":
+            when = f"at {fmt_ts(nxt.timestamp())}" if nxt else "the next time you press Run now"
+            return banner(f"The last run was interrupted around {fmt_ts(r['ended'])} (the app was closed, it crashed "
+                          f"or the PC restarted). Everything checked up to then is saved and it carries on {when}."
+                          f"{left_txt}", "warn")
+        if st == "running":
+            return banner(f"A run is in progress (started {fmt_ts(r['started'])}, last update "
+                          f"{fmt_ts(r.get('updated'))}).", "info")
+        return None
+
+    def refresh(self, con, ctx=None, mode: str = "report", running: bool = False):
         s = reports.summary(con, ctx)
         c, tot = s["counts"], s["files"] or 0
         last = s["runs"][-1] if s["runs"] else None
@@ -129,6 +174,22 @@ class DashboardPage(QWidget):
             w = self.banners.takeAt(0).widget()
             if w:
                 w.deleteLater()
+        tools = ctx.tools if ctx is not None else {}
+        for prob in engine.tool_problems(tools):
+            links = " or ".join(f"<a href='{u}'>{t}</a>" for t, u in prob["links"])
+            w = QWidget()
+            h = QHBoxLayout(w)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(banner(f"<b>{prob['tool']} not found ({', '.join(prob['missing'])}).</b> {prob['why']} "
+                               f"Download it from {links} ({prob['hint']}), then press <i>Recheck for tools</i>.",
+                               "err", rich=True), 1)
+            go = QPushButton("Recheck for tools")
+            go.clicked.connect(lambda: self.navigate.emit("settings"))
+            h.addWidget(go)
+            self.banners.addWidget(w)
+        st_banner = self._run_status(s, running)
+        if st_banner:
+            self.banners.addWidget(st_banner)
         b = engine.brake_message()
         if b:
             w = QWidget()
