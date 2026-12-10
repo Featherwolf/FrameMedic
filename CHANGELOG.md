@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.10
+
+- **Connection problems are caught and explained.** FrameMedic checks Sonarr, Radarr and Plex at
+  start-up, every 5 minutes, after each scan and whenever you press **Try again**. When one can't be
+  reached, it says why in plain words (nothing answering, a refused API key or token, or an address
+  that isn't Sonarr/Radarr) and what to check:
+  - **Connections:** a Status column for each connection, an alert with **Try again**, and the Plex
+    status under its settings
+  - **Replacements:** an alert that replacements for that connection can't go ahead, with **Try
+    again** and **Open Connections**
+  - **Setup check:** listed as a problem
+- **Red ! in the sidebar** on any page with something to fix: Connections (a connection can't be
+  reached), Replacements (Sonarr/Radarr unreachable, safety brake on, or replacements needing
+  attention), Files (silent corruption found), Drives (a failing drive), Settings (a required tool is
+  missing, or the scheduled task is missing or starts a copy that's gone) and Dashboard (any of
+  these). Hover over the item to see why.
+
 ## 0.1.9
 
 - **The nightly task follows the copy of FrameMedic you use.** After switching from the portable exe

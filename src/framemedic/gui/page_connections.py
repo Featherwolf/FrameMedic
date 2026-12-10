@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogBut
 
 from .. import credstore, settings as settings_mod
 from ..clients import ApiError, Arr, Plex, read_kometa_section
-from .widgets import Card, confirm, error, info, page_header, page_scroll
+from .widgets import Card, alert_row, confirm, error, info, page_header, page_scroll
 from .worker import run_job
 
 
@@ -169,9 +169,14 @@ class ConnectionsPage(QWidget):
             "Connections",
             "Sonarr and Radarr instances whose library folders are scanned, and that replace bad files. "
             "API keys and tokens are stored in Windows Credential Manager, never in a settings file."))
+        self.alerts = QVBoxLayout()
+        self.alerts.setSpacing(6)
+        lay.addLayout(self.alerts)
+        self.retry = None              # set by the main window: re-checks every connection
+        self.health: dict = {}
         c = Card("Sonarr and Radarr")
-        self.t = QTableWidget(0, 5)
-        self.t.setHorizontalHeaderLabels(["Name", "Type", "URL", "Library folders", "Key"])
+        self.t = QTableWidget(0, 6)
+        self.t.setHorizontalHeaderLabels(["Status", "Name", "Type", "URL", "Library folders", "Key"])
         self.t.verticalHeader().hide()
         self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -179,7 +184,7 @@ class ConnectionsPage(QWidget):
         self.t.setMinimumHeight(180)
         h = self.t.horizontalHeader()
         h.setSectionResizeMode(QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(3, QHeaderView.Stretch)
+        h.setSectionResizeMode(4, QHeaderView.Stretch)
         self.t.doubleClicked.connect(lambda _: self.edit())
         c.add(self.t)
         row = QHBoxLayout()
@@ -224,23 +229,67 @@ class ConnectionsPage(QWidget):
     def reload(self):
         s = settings_mod.load()
         self.t.setRowCount(0)
+        from . import theme
         for conn in s["connections"]:
             i = self.t.rowCount()
             self.t.insertRow(i)
             libs = [(l.get("local") or l["path"]) for l in conn.get("libraries", []) if l.get("enabled", True)]
-            vals = [conn["name"] + ("" if conn.get("enabled", True) else " (off)"), conn["kind"].capitalize(),
+            h = self.health.get(conn["id"])
+            if not conn.get("enabled", True):
+                status, tip, color = "off", "This connection is switched off.", None
+            elif h is None:
+                status, tip, color = "checking...", "Not checked yet.", None
+            elif h.get("ok"):
+                status, tip, color = "\u2713 connected", f"{h['name']} {h.get('version', '')} answered.", \
+                    theme.current["status"]["ok"]
+            else:
+                status, tip, color = "! can't connect", f"{h['problem']}. {h['advice']}", theme.current["status"]["corrupt"]
+            vals = [status, conn["name"] + ("" if conn.get("enabled", True) else " (off)"), conn["kind"].capitalize(),
                     conn["url"], ", ".join(libs) or "none selected",
                     "saved" if credstore.connection_key(conn["id"]) else "missing"]
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 it.setData(Qt.UserRole, conn["id"])
-                it.setToolTip(v)
+                it.setToolTip(tip if j == 0 else v)
+                if j == 0 and color:
+                    from PySide6.QtGui import QColor, QFont
+                    it.setForeground(QColor(color))
+                    f = QFont()
+                    f.setBold(True)
+                    it.setFont(f)
                 self.t.setItem(i, j, it)
+        self._show_alerts(s)
         self.plex_on.setChecked(s["plex"].get("enabled", False))
         self.plex_url.setText(s["plex"].get("url", ""))
         tok = credstore.plex_token()
         self.plex_tok.setText("")
         self.plex_tok.setPlaceholderText(f"saved ({credstore.mask(tok)})" if tok else "Plex token")
+
+    def show_health(self, results: dict):
+        self.health = results or {}
+        self.reload()
+
+    def _show_alerts(self, s):
+        from .. import health
+        while self.alerts.count():
+            w = self.alerts.takeAt(0).widget()
+            if w:
+                w.hide()
+                w.deleteLater()
+        bad = health.failing(s, self.health)
+        for r in bad:
+            self.alerts.addWidget(alert_row(health.message(r), [("Try again", lambda: self.retry and self.retry())]))
+        p = self.health.get("plex")
+        if s["plex"].get("enabled") and p:
+            from . import theme
+            if p.get("ok"):
+                self.plex_status.setText(f"\u2713 Connected: Plex {p.get('version', '')}")
+                self.plex_status.setStyleSheet(f"color:{theme.current['status']['ok']};")
+            else:
+                self.plex_status.setText(f"! Can't connect: {p['problem']}.")
+                self.plex_status.setStyleSheet(f"color:{theme.current['status']['corrupt']}; font-weight:600;")
+        elif not s["plex"].get("enabled"):
+            self.plex_status.setStyleSheet("")
 
     def _sel_id(self):
         r = self.t.currentRow()

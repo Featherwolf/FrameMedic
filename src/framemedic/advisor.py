@@ -162,6 +162,11 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
             "connections")
     if not s["fingerprint"].get("enabled"):
         add("tip", "Checksums are off, so silent corruption (bitrot) can't be detected.", "settings")
+    # --- reachability (checked in the background; see health.py)
+    if not demo:
+        from . import health
+        for r in health.failing(s):
+            add("problem", f"Can't reach {r['name']}: {r['problem']}.", "connections")
     # --- drives
     drives = summary.get("drives") or []
     for d in drives:

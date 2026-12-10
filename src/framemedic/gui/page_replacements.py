@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeade
 
 from .. import engine
 from ..util import fmt_ts, human_size
-from .widgets import Card, confirm, error, info, page_header
+from .widgets import Card, alert_row, confirm, error, info, page_header
 
 STATUS_TEXT = {"pending": "Waiting for download", "replaced": "Downloaded, waiting for its check",
                "verified": "Replaced and verified", "superseded": "Replacement was bad too",
@@ -34,6 +34,11 @@ class ReplacementsPage(QWidget):
             "Each replaced file is first moved to a quarantine folder on the same drive, then Sonarr/Radarr delete "
             "their record and search for a new copy. Quarantined files are deleted automatically once a good "
             "replacement has passed its own check and the retention period is over."))
+        self.alerts = QVBoxLayout()
+        self.alerts.setSpacing(6)
+        lay.addLayout(self.alerts)
+        self.retry = None
+        self.open_connections = None
 
         c = Card("Replacements")
         bar = QHBoxLayout()
@@ -79,6 +84,20 @@ class ReplacementsPage(QWidget):
         h.setSectionResizeMode(QHeaderView.ResizeToContents)
         for i in stretch:
             h.setSectionResizeMode(i, QHeaderView.Stretch)
+
+    def show_health(self, results: dict):
+        from .. import health, settings as settings_mod
+        while self.alerts.count():
+            w = self.alerts.takeAt(0).widget()
+            if w:
+                w.hide()
+                w.deleteLater()
+        for r in health.failing(settings_mod.load(), results, arr_only=True):
+            self.alerts.addWidget(alert_row(
+                f"Replacements for {r['name']} can't go ahead: FrameMedic can't reach it ({r['problem']}). "
+                f"{r['advice']}",
+                [("Try again", lambda: self.retry and self.retry()),
+                 ("Open Connections", lambda: self.open_connections and self.open_connections())]))
 
     def reload(self):
         con = self.get_con()

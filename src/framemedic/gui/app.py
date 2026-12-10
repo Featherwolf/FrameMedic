@@ -61,6 +61,9 @@ class MainWindow(QMainWindow):
         sl.addWidget(bb)
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
+        from . import theme as _theme
+        from .widgets import NavDelegate
+        self.nav.setItemDelegate(NavDelegate(lambda: _theme.current["status"]["corrupt"], self.nav))
         for _, label in PAGES:
             self.nav.addItem(label)
         self.nav.addItem("About")
@@ -135,6 +138,15 @@ class MainWindow(QMainWindow):
         d.on_refresh_request = lambda: self.stack.currentIndex() == 0 and self.refresh_current()
         for k in ("files", "replacements", "connections", "settings"):
             self.pages[k].changed.connect(self.settings_changed)
+        self.pages["connections"].changed.connect(self.check_connections)
+        self.pages["connections"].retry = self.check_connections
+        self.pages["replacements"].retry = self.check_connections
+        self.pages["replacements"].open_connections = lambda: self.go_to("connections")
+        from .. import health
+        self.health = health.load()
+        self._health_busy = False
+        self.pages["connections"].health = self.health
+        self.pages["replacements"].show_health(self.health)
 
         self.status = QStatusBar()
         self.setStatusBar(self.status)
@@ -163,6 +175,12 @@ class MainWindow(QMainWindow):
         self._update_info = None
         QTimer.singleShot(4000, self.background_update_check)
         QTimer.singleShot(2500, self.startup_task_repair)
+        QTimer.singleShot(1500, self.check_connections)
+        self.health_timer = QTimer(self, interval=5 * 60 * 1000, timeout=self.check_connections)
+        self.health_timer.start()
+        self.badge_timer = QTimer(self, interval=30 * 1000, timeout=self.update_badges)
+        self.badge_timer.start()
+        QTimer.singleShot(800, self.update_badges)
 
     # ---- helpers
     def go_to(self, key: str):
@@ -300,6 +318,7 @@ class MainWindow(QMainWindow):
 
     def on_done(self, st):
         self._end_scan()
+        self.check_connections()
         from ..util import fmt_ts
         if st.get("status") == "outside_hours":
             self.phase.setText(f"Outside FrameMedic active hours; next window starts {fmt_ts(st['resume_at'])}")
@@ -435,6 +454,91 @@ class MainWindow(QMainWindow):
             error(self, "Install FrameMedic", f"Couldn't get the installer: {e}")
 
         run_job(self, work, on_done=done, on_fail=fail)
+
+    # ---- connection health and sidebar badges
+    def check_connections(self):
+        """Check Sonarr/Radarr/Plex in the background and show the result everywhere."""
+        from .. import health
+        from .worker import run_job
+        if self._health_busy:
+            return
+        self._health_busy = True
+
+        def done(res):
+            self._health_busy = False
+            self.health = res
+            self.pages["connections"].show_health(res)
+            self.pages["replacements"].show_health(res)
+            self.update_badges()
+            if self.stack.currentIndex() == 0:
+                self.refresh_current()
+
+        def fail(e):
+            self._health_busy = False
+            engine.log.info("connection check: %s", e)
+        run_job(self, lambda: health.check_all(settings_mod.load()), on_done=done, on_fail=fail)
+
+    def page_errors(self) -> dict:
+        """{page: [reasons]} for the red "!" in the sidebar. Only cheap, already-known facts: nothing here
+        touches the network or runs a tool."""
+        from .. import advisor, health, scheduler, smart
+        s = settings_mod.load()
+        out: dict[str, list[str]] = {}
+
+        def flag(page, why):
+            out.setdefault(page, []).append(why)
+        conns = [c for c in s["connections"] if c.get("enabled", True)]
+        if not conns:
+            flag("connections", "No Sonarr or Radarr connection yet")
+        for r in health.failing(s, self.health):
+            flag("connections", f"Can't reach {r['name']}")
+            if r["kind"] != "plex":
+                flag("replacements", f"Can't reach {r['name']}")
+        if engine.brake_message():
+            flag("replacements", "The safety brake is on")
+        try:
+            con = self.con
+            n = con.execute("SELECT COUNT(*) FROM actions WHERE status='needs_attention'").fetchone()[0]
+            if n:
+                flag("replacements", f"{n} replacement(s) need attention")
+            from ..reports import BITROT_SQL
+            bit = con.execute(BITROT_SQL).fetchone()[0]
+            if bit:
+                flag("files", f"{bit} file(s) changed silently (bitrot)")
+            for d in smart.latest(con):
+                if d.get("status") == "failing":
+                    flag("drives", f"Drive {d.get('model') or d.get('disk')} is failing")
+        except Exception:
+            pass
+        try:
+            if engine.tool_problems(self.ctx().tools):
+                flag("settings", "A required tool (FFmpeg or smartmontools) wasn't found")
+        except Exception:
+            pass
+        if s["schedule"].get("enabled") and advisor.task_cache_fresh():
+            st = advisor._task_cache["value"] or {}
+            other = scheduler.runs_other_copy(st) if st.get("installed") else None
+            if not st.get("installed") and not st.get("error"):
+                flag("settings", "The scheduled task is missing")
+            elif other and not os.path.exists(other):
+                flag("settings", "The scheduled task starts a copy of FrameMedic that no longer exists")
+        if out:
+            flag("dashboard", "See the notices and Setup check")
+        return out
+
+    def update_badges(self):
+        from .widgets import ERROR_ROLE
+        try:
+            errs = self.page_errors()
+        except Exception as e:  # badges must never take the window down
+            engine.log.info("sidebar badges: %s", e)
+            return
+        for i, (key, label) in enumerate(PAGES):
+            it = self.nav.item(i)
+            why = errs.get(key, [])
+            if it.data(ERROR_ROLE) != why:
+                it.setData(ERROR_ROLE, why)
+                it.setToolTip("Needs attention: " + "; ".join(why) if why else "")
 
     # ---- scheduled task
     def fix_task(self):

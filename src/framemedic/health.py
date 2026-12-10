@@ -1,0 +1,121 @@
+"""Can FrameMedic reach each Sonarr/Radarr connection and Plex? Checked in the background (at start-up,
+every few minutes, after a scan and on "Try again"). The last result is kept in state/connections.json
+so every page, and the next start, can show it."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+
+from . import credstore, paths
+from .clients import ApiError, Arr, Plex
+
+TIMEOUT = 10
+
+
+def _state_path() -> str:
+    return os.path.join(paths.sub("state"), "connections.json")
+
+
+def load() -> dict:
+    try:
+        with open(_state_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save(results: dict) -> None:
+    try:
+        with open(_state_path(), "w", encoding="utf-8") as f:
+            json.dump(results, f)
+    except OSError:
+        pass
+
+
+def explain(app: str, url: str, err: str) -> tuple[str, str]:
+    """(what went wrong, what to do) in plain words, from a client error."""
+    e = err or ""
+    m = re.search(r"HTTP (\d{3})", e)
+    code = int(m.group(1)) if m else None
+    if code in (401, 403):
+        if app == "Plex":
+            return "Plex refused the token", "Check the Plex token under Connections and try again."
+        return f"{app} refused the API key", "Check the API key under Connections (Edit) and try again."
+    if code == 404:
+        return (f"the address {url} doesn't look like {app}",
+                f"Check the URL under Connections, including any URL base set in {app}, and try again.")
+    if code and code >= 500:
+        return (f"{app} answered with an error (HTTP {code})",
+                f"Check that {app} is running properly, then try again.")
+    low = e.lower()
+    if any(w in low for w in ("refused", "10061", "timed out", "timeout", "unreachable", "10060", "10065",
+                              "getaddrinfo", "11001", "name or service", "no route")):
+        return (f"nothing answered at {url}",
+                f"Check that {app} is running and the address is right, then try again.")
+    return (f"couldn't connect ({e})" if e else "couldn't connect",
+            f"Check the {app} settings under Connections and that {app} is running, then try again.")
+
+
+def check_connection(conn: dict) -> dict:
+    app = conn["kind"].capitalize()
+    res = {"id": conn["id"], "name": conn.get("name") or app, "kind": conn["kind"], "url": conn.get("url", ""),
+           "checked": time.time(), "ok": False, "problem": "", "advice": "", "version": ""}
+    key = credstore.connection_key(conn["id"])
+    if not key:
+        res["problem"], res["advice"] = "no API key is saved", "Add the API key under Connections (Edit)."
+        return res
+    try:
+        st = Arr(conn["kind"], conn["url"], key).status(timeout=TIMEOUT) or {}
+        app_name = (st.get("appName") or "").lower()
+        if app_name and app_name != conn["kind"]:
+            res["problem"] = f"that address is {st.get('appName')}, not {app}"
+            res["advice"] = "Check the URL under Connections and try again."
+            return res
+        res["ok"], res["version"] = True, st.get("version", "")
+    except (ApiError, ValueError, OSError) as e:
+        res["problem"], res["advice"] = explain(app, res["url"], str(e))
+    return res
+
+
+def check_plex(plex: dict) -> dict:
+    url = plex.get("url", "")
+    res = {"id": "plex", "name": "Plex", "kind": "plex", "url": url, "checked": time.time(), "ok": False,
+           "problem": "", "advice": "", "version": ""}
+    tok = credstore.plex_token()
+    if not tok:
+        res["problem"], res["advice"] = "no Plex token is saved", "Add the token under Connections."
+        return res
+    try:
+        res["version"] = (Plex(url, tok).identity(timeout=TIMEOUT) or {}).get("version", "")
+        res["ok"] = True
+    except (ApiError, ValueError, OSError, KeyError, TypeError) as e:
+        res["problem"], res["advice"] = explain("Plex", url, str(e))
+    return res
+
+
+def check_all(s: dict) -> dict:
+    """Check every enabled connection (and Plex, when it's used); saves and returns {id: result}."""
+    out = {}
+    for c in s.get("connections", []):
+        if c.get("enabled", True):
+            out[c["id"]] = check_connection(c)
+    if s.get("plex", {}).get("enabled"):
+        out["plex"] = check_plex(s["plex"])
+    save(out)
+    return out
+
+
+def failing(s: dict, results: dict | None = None, arr_only: bool = False) -> list[dict]:
+    """Results that failed, for connections that are still configured and enabled."""
+    results = load() if results is None else results
+    live = {c["id"] for c in s.get("connections", []) if c.get("enabled", True)}
+    if s.get("plex", {}).get("enabled") and not arr_only:
+        live.add("plex")
+    return [r for k, r in results.items() if k in live and not r.get("ok")]
+
+
+def message(r: dict) -> str:
+    return f"Can't reach {r['name']}: {r['problem']}. {r['advice']}"

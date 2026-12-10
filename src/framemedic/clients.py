@@ -60,13 +60,13 @@ class Arr:
                 return os.path.join(l, rest.replace("/", os.sep))
         return p
 
-    def call(self, method, path, body=None, **params):
+    def call(self, method, path, body=None, _timeout: float = 60, **params):
         q = ("?" + urllib.parse.urlencode(params)) if params else ""
-        return http_json(method, f"{self.url}/api/v3{path}{q}", {"X-Api-Key": self._key}, body)
+        return http_json(method, f"{self.url}/api/v3{path}{q}", {"X-Api-Key": self._key}, body, timeout=_timeout)
 
     # ---- connection test / discovery
-    def status(self) -> dict:
-        return self.call("GET", "/system/status")
+    def status(self, timeout: float = 60) -> dict:
+        return self.call("GET", "/system/status", _timeout=timeout)
 
     def root_folders(self) -> list[dict]:
         return self.call("GET", "/rootfolder")
@@ -188,14 +188,14 @@ class Plex:
     def __init__(self, url: str, token: str):
         self.url, self._tok = url.rstrip("/"), token
 
-    def get(self, path, start=None, size=None):
+    def get(self, path, start=None, size=None, timeout: float = 120):
         h = {"X-Plex-Token": self._tok}
         if start is not None:
             h["X-Plex-Container-Start"], h["X-Plex-Container-Size"] = str(start), str(size)
-        return http_json("GET", self.url + path, h, timeout=120)["MediaContainer"]
+        return http_json("GET", self.url + path, h, timeout=timeout)["MediaContainer"]
 
-    def identity(self) -> dict:
-        return self.get("/identity")
+    def identity(self, timeout: float = 120) -> dict:
+        return self.get("/identity", timeout=timeout)
 
     def transcoding(self) -> int:
         mc = self.get("/status/sessions")

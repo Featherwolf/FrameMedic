@@ -1,9 +1,12 @@
 """Small shared widgets."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMessageBox, QScrollArea, QSizePolicy, QVBoxLayout,
-                               QWidget)
+from PySide6.QtCore import QRect, Qt
+from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
+                               QStyledItemDelegate, QVBoxLayout, QWidget)
+
+ERROR_ROLE = Qt.UserRole + 41     # sidebar rows: list of reasons; non-empty draws the red "!"
 
 
 class Card(QFrame):
@@ -91,6 +94,48 @@ def banner(text: str, kind: str = "warn", rich: bool = False) -> QLabel:
     else:
         lb.setTextInteractionFlags(Qt.TextSelectableByMouse)
     return lb
+
+
+def alert_row(text: str, buttons=(), kind: str = "err") -> QWidget:
+    """A banner with buttons on its right, e.g. [("Try again", fn), ("Open Connections", fn)]."""
+    w = QWidget()
+    h = QHBoxLayout(w)
+    h.setContentsMargins(0, 0, 0, 0)
+    h.addWidget(banner(text, kind), 1)
+    for i, (label, fn) in enumerate(buttons):
+        b = QPushButton(label)
+        if i == 0:
+            b.setObjectName("primary")
+        b.clicked.connect(lambda _=False, f=fn: f())
+        h.addWidget(b, 0, Qt.AlignTop)
+    return w
+
+
+class NavDelegate(QStyledItemDelegate):
+    """Sidebar rows with a red "!" badge on the right when the page has something to fix."""
+
+    def __init__(self, color_fn, parent=None):
+        super().__init__(parent)
+        self.color_fn = color_fn
+
+    def paint(self, painter: QPainter, option, index):
+        super().paint(painter, option, index)
+        if not index.data(ERROR_ROLE):
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        d = 16
+        r = QRect(option.rect.right() - d - 10, option.rect.center().y() - d // 2, d, d)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(self.color_fn()))
+        painter.drawEllipse(r)
+        f = QFont(option.font)
+        f.setBold(True)
+        f.setPointSizeF(max(7.0, f.pointSizeF() * 0.85))
+        painter.setFont(f)
+        painter.setPen(QColor("#ffffff"))
+        painter.drawText(r, Qt.AlignCenter, "!")
+        painter.restore()
 
 
 def confirm(parent, title: str, text: str, ok: str = "Continue") -> bool:

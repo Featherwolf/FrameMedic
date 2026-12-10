@@ -79,6 +79,9 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
   - a scheduled task that's missing or points at an old copy
   - a slow backlog, or GPU decoding switched off
   - low disk space or a drive warning
+- **Connection watch.** Sonarr, Radarr and Plex are checked every few minutes. If one can't be reached,
+  Connections and Replacements say why and what to check, with a **Try again** button, and a red **!**
+  marks every sidebar page that has something to fix.
 - **FrameMedic active hours.** A start time and an optional end time, even across midnight
   (22:00–06:00). Work pauses at the end and resumes at the next start.
 - **Reports.** Export HTML, PDF or CSV (flagged files, every file, replacements, run history, junk).

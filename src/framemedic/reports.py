@@ -25,6 +25,8 @@ VERDICT_LABEL = {"ok": "OK", "pending": "Quick-checked", "suspect": "Suspect", "
                  "ignored": "Ignored", "unchecked": "Not checked yet"}
 
 
+BITROT_SQL = ("SELECT COUNT(*) FROM files WHERE hash_detail LIKE '%bitrot%' "
+              "AND hash_status IN ('suspect','corrupt')")
 _risky_cache: dict = {}
 
 
@@ -114,8 +116,7 @@ def summary(con, ctx=None) -> dict:
         except OSError:
             pass
     hashed = con.execute("SELECT COUNT(*) FROM files WHERE hash IS NOT NULL").fetchone()[0]
-    bitrot = con.execute("SELECT COUNT(*) FROM files WHERE hash_detail LIKE '%bitrot%' "
-                         "AND hash_status IN ('suspect','corrupt')").fetchone()[0]
+    bitrot = con.execute(BITROT_SQL).fetchone()[0]
     junk = {k: n for k, n in con.execute("SELECT kind, COUNT(*) FROM junk GROUP BY 1")}
     return {"generated": now(), "files": tot[0], "bytes": tot[1], "counts": counts, "probed": probed,
             "timing": timing, "backlog": backlog,
