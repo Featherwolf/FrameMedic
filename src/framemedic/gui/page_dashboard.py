@@ -34,7 +34,7 @@ class DashboardPage(QWidget):
         m = QMenu(exp)
         for key, text in (("html", "HTML report"), ("pdf", "PDF report"), ("csv-flagged", "CSV: flagged files"),
                           ("csv-all", "CSV: every file"), ("csv-replacements", "CSV: replacements"),
-                          ("csv-runs", "CSV: run history")):
+                          ("csv-runs", "CSV: run history"), ("csv-junk", "CSV: junk & leftovers")):
             m.addAction(text, lambda k=key: self.export_requested.emit(k))
         exp.setMenu(m)
         top.addWidget(exp, 0, Qt.AlignTop)
@@ -47,12 +47,17 @@ class DashboardPage(QWidget):
         grid.setSpacing(12)
         self.tiles = {}
         for i, (k, label) in enumerate((("files", "Files in libraries"), ("probed", "Quick-checked"),
-                                        ("deep", "Deep-checked"), ("corrupt", "Corrupt"),
-                                        ("suspect", "Suspect"), ("progress", "Replacements in progress"),
-                                        ("attention", "Needs attention"), ("quarantine", "Quarantine"))):
+                                        ("deep", "Deep-checked"), ("hashed", "Checksummed"),
+                                        ("corrupt", "Corrupt"), ("suspect", "Suspect"),
+                                        ("progress", "Replacements in progress"), ("attention", "Needs attention"),
+                                        ("quarantine", "Quarantine"), ("junk", "Junk & leftovers"))):
             t = StatTile(label)
             self.tiles[k] = t
-            grid.addWidget(t, i // 4, i % 4)
+            grid.addWidget(t, i // 5, i % 5)
+        jb = QPushButton("Review")
+        jb.clicked.connect(lambda: self.review_junk and self.review_junk())
+        self.tiles["junk"].layout().addWidget(jb)
+        self.review_junk = None
         lay.addLayout(grid)
 
         c = Card("Verdicts", "Every file's latest result")
@@ -187,6 +192,21 @@ class DashboardPage(QWidget):
             go.clicked.connect(lambda: self.navigate.emit("settings"))
             h.addWidget(go)
             self.banners.addWidget(w)
+        if s["junk"].get("dangerous"):
+            w = QWidget()
+            h = QHBoxLayout(w)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(banner(f"{s['junk']['dangerous']} program or shortcut file(s) were found in your library "
+                               "folders. Media folders shouldn't contain these; they're a common way malware "
+                               "hides in downloads.", "warn"), 1)
+            rv = QPushButton("Review")
+            rv.clicked.connect(lambda: self.review_junk and self.review_junk())
+            h.addWidget(rv)
+            self.banners.addWidget(w)
+        if s["bitrot"]:
+            self.banners.addWidget(banner(f"{s['bitrot']} file(s) changed since their checksum was taken, although "
+                                          "nothing modified them (silent corruption). They're listed under Files.",
+                                          "err"))
         st_banner = self._run_status(s, running)
         if st_banner:
             self.banners.addWidget(st_banner)
@@ -207,6 +227,10 @@ class DashboardPage(QWidget):
         self.tiles["files"].set(compact(tot), human_size(s["bytes"]))
         self.tiles["probed"].set(f"{100 * s['probed'] / max(tot, 1):.0f}%", f"{s['probed']:,} files")
         self.tiles["deep"].set(f"{100 * s['deep'] / max(tot, 1):.0f}%", f"{s['deep']:,} files")
+        self.tiles["hashed"].set(f"{100 * s['hashed'] / max(tot, 1):.0f}%",
+                                 f"{s['hashed']:,} files" + (f", {s['bitrot']} changed" if s["bitrot"] else ""))
+        nj = sum(s["junk"].values())
+        self.tiles["junk"].set(f"{nj:,}", f"{s['junk'].get('dangerous', 0)} programs/shortcuts" if nj else "none found")
         self.tiles["corrupt"].set(f"{c['corrupt']:,}", "eligible for replacement")
         self.tiles["suspect"].set(f"{c['suspect']:,}", "reported only")
         self.tiles["progress"].set(f"{len(s['in_progress']):,}", "waiting for download or check")

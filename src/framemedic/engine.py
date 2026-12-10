@@ -13,7 +13,7 @@ import time
 
 from . import APP_ID, active_hours, checks, credstore, paths, proc, settings as settings_mod, smart, store
 from .clients import ApiError, Arr, Plex
-from .util import key_of, now
+from .util import fmt_ts, key_of, now
 
 log = logging.getLogger("framemedic")
 
@@ -81,7 +81,22 @@ class Context:
 
 # ---------------------------------------------------------------------------- inventory
 
-def walk_roots(cfg: dict):
+def junk_kind(name: str, cfg: dict) -> str | None:
+    """'dangerous' (programs, scripts, shortcuts), 'leftover' (partial downloads, archives) or None."""
+    j = cfg.get("junk", {})
+    if not j.get("enabled", True):
+        return None
+    low = name.lower()
+    ext = os.path.splitext(low)[1]
+    if ext in {e.lower() for e in j.get("dangerous", [])}:
+        return "dangerous"
+    if ext in {e.lower() for e in j.get("leftover", [])} or low.endswith(".mkv.part") or ".partial" in low:
+        return "leftover"
+    return None
+
+
+def walk_roots(cfg: dict, junk: list | None = None):
+    """Yield (root, path, size, mtime) for every video file; append junk files to `junk`."""
     exts = {e.lower() for e in cfg["checks"]["extensions"]}
     skips = [s.lower() for s in cfg["checks"]["skip_name_contains"]]
     for root in cfg["general"]["roots"]:
@@ -98,6 +113,11 @@ def walk_roots(cfg: dict):
                                     not any(s in e.name.lower() for s in skips):
                                 st = e.stat()
                                 yield root, e.path, st.st_size, st.st_mtime
+                            elif junk is not None:
+                                kind = junk_kind(e.name, cfg)
+                                if kind:
+                                    st = e.stat()
+                                    junk.append((root, e.path, kind, st.st_size, st.st_mtime))
                         except OSError:
                             continue
             except OSError as ex:
@@ -118,7 +138,8 @@ def sync_inventory(con, ctx: Context) -> dict:
     known = {r["pkey"]: (r["size"], r["mtime"]) for r in con.execute("SELECT pkey,size,mtime FROM files")}
     seen, new, changed = set(), 0, 0
     ts = now()
-    for root, path, size, mtime in walk_roots(cfg):
+    junk: list = []
+    for root, path, size, mtime in walk_roots(cfg, junk):
         k = key_of(path)
         seen.add(k)
         old = known.get(k)
@@ -130,7 +151,9 @@ def sync_inventory(con, ctx: Context) -> dict:
             con.execute("""UPDATE files SET path=?, root=?, size=?, mtime=?, last_seen=?, probe_at=NULL,
                            probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
                            deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
-                           user_override=NULL, verdict=NULL WHERE pkey=?""", (path, root, size, mtime, ts, k))
+                           user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
+                           hash_detail=NULL, meta_status=NULL, meta_detail=NULL WHERE pkey=?""",
+                        (path, root, size, mtime, ts, k))
             changed += 1
         if len(seen) % 2000 == 0:
             ctx.progress("inventory", len(seen), 0, f"Listing library files ({len(seen):,})")
@@ -141,10 +164,81 @@ def sync_inventory(con, ctx: Context) -> dict:
         gone = []
     for k in gone:
         con.execute("DELETE FROM files WHERE pkey=?", (k,))
+    first = {r[0]: r[1] for r in con.execute("SELECT pkey, first_seen FROM junk")}
+    con.execute("DELETE FROM junk")
+    con.executemany("INSERT OR REPLACE INTO junk(pkey,path,root,kind,size,mtime,first_seen) VALUES(?,?,?,?,?,?,?)",
+                    [(key_of(p), p, r, kind, sz, mt, first.get(key_of(p), ts)) for r, p, kind, sz, mt in junk])
     con.commit()
-    stats = {"files": len(seen), "new": new, "changed": changed, "gone": len(gone), "walk_seconds": round(now() - t0)}
+    stats = {"files": len(seen), "new": new, "changed": changed, "gone": len(gone), "junk": len(junk),
+             "walk_seconds": round(now() - t0)}
     log.info("inventory: %(files)d files, %(new)d new, %(changed)d changed, %(gone)d gone (%(walk_seconds)ds)", stats)
     return stats
+
+
+def classify_runtime(duration_s: float | None, expected_min: float | None, rc: dict) -> tuple[str | None, str]:
+    """Compare a file's length with the runtime Sonarr/Radarr expect. Only too-short files are flagged
+    (multi-episode files and extended cuts are longer, which is fine)."""
+    if not duration_s or not expected_min or expected_min < 5:
+        return None, ""
+    ratio = duration_s / 60.0 / expected_min
+    text = (f"plays {duration_s / 60:.0f} min but normally runs about {expected_min:.0f} min "
+            f"(a sample, trailer, wrong file or a cut-short copy?)")
+    if ratio < rc.get("corrupt_below", 0.25):
+        return "corrupt", text
+    if ratio < rc.get("suspect_below", 0.5):
+        return "suspect", text
+    return "ok", ""
+
+
+def sync_runtimes(con, ctx: Context) -> int:
+    """Store the runtime Sonarr/Radarr expect for each file (series runtime / movie runtime)."""
+    if not ctx.cfg.get("runtime", {}).get("enabled", True):
+        return 0
+    expected: dict[str, float] = {}
+    by_series_dir: dict[str, float] = {}
+    for arr in ctx.arrs.values():
+        try:
+            if arr.kind == "sonarr":
+                for s in arr.series():
+                    if s.get("runtime"):
+                        by_series_dir[key_of(arr.to_local(s["path"]))] = float(s["runtime"])
+            else:
+                for m in arr.movies():
+                    mf = m.get("movieFile") or {}
+                    p = mf.get("path") or (os.path.join(m["path"], mf["relativePath"]) if mf.get("relativePath") else "")
+                    if p and m.get("runtime"):
+                        expected[key_of(arr.to_local(p))] = float(m["runtime"])
+        except ApiError as e:
+            log.warning("runtime check: couldn't read %s: %s", arr.name, e)
+    n = 0
+    rows = con.execute("SELECT pkey, path, root FROM files").fetchall()
+    for r in rows:
+        exp = expected.get(r["pkey"])
+        if exp is None and by_series_dir:
+            rel = os.path.relpath(r["path"], r["root"]) if r["root"] else ""
+            parts = rel.split(os.sep)
+            low = rel.lower()
+            if len(parts) > 1 and "specials" not in low and "season 0" not in low.replace("season 00", "season 0"):
+                exp = by_series_dir.get(key_of(os.path.join(r["root"], parts[0])))
+        if exp is not None:
+            con.execute("UPDATE files SET expected_minutes=? WHERE pkey=?", (exp, r["pkey"]))
+            n += 1
+    con.commit()
+    return n
+
+
+def apply_runtime_checks(con, ctx: Context) -> int:
+    rc = ctx.cfg.get("runtime", {})
+    flagged = 0
+    for r in con.execute("SELECT pkey, duration, expected_minutes, meta_status FROM files "
+                         "WHERE duration IS NOT NULL").fetchall():
+        st, text = classify_runtime(r["duration"], r["expected_minutes"], rc) if rc.get("enabled", True) else (None, "")
+        if st != r["meta_status"]:
+            con.execute("UPDATE files SET meta_status=?, meta_detail=? WHERE pkey=?", (st, text or None, r["pkey"]))
+            store.refresh_verdict(con, r["pkey"])
+        flagged += st in ("suspect", "corrupt")
+    con.commit()
+    return flagged
 
 
 def sync_plex(con, ctx: Context) -> int:
@@ -287,7 +381,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
     c = cfg["checks"]
     stats = stats if stats is not None else {}
     stats.update({"probed": 0, "deep_checked": 0, "new_corrupt": [], "new_suspect": [], "stopped_early": False,
-                  "abandoned": 0})
+                  "abandoned": 0, "fingerprinted": 0, "verified": 0, "bitrot": 0})
     newcut = now() - 86400 * c["new_file_days"]
     agecut = now() - 60 * c["min_file_age_minutes"]
     recheck = _recheck_clause(cfg)
@@ -309,13 +403,33 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         return [r[0] for r in con.execute(sql + s_where + " ORDER BY (plex_flag IS NULL), mtime DESC",
                                           (*params, *s_params))]
 
+    fp = cfg.get("fingerprint", {})
+    fp_on = fp.get("enabled", True)
+    verify_cut = now() - 86400 * float(fp.get("verify_days") or 0)
+
+    def hash_queue(new_only: bool) -> list[str]:
+        if not fp_on:
+            return []
+        extra = (" AND mtime>=?", (newcut,)) if new_only else ("", ())
+        return q("SELECT pkey FROM files WHERE verdict='ok' AND hash IS NULL AND hash_status IS NULL" + extra[0],
+                 extra[1])
+
+    def verify_queue() -> list[str]:
+        if not fp_on or not fp.get("verify_days"):
+            return []
+        return [r[0] for r in con.execute("SELECT pkey FROM files WHERE hash IS NOT NULL AND hash_status='ok' "
+                                          "AND hash_at < ?" + s_where + " ORDER BY hash_at", (verify_cut, *s_params))]
+
     phases = [
         ("probe", lambda: q("SELECT pkey FROM files WHERE probe_status IS NULL AND mtime<? "
                             "AND (mtime>=? OR plex_flag IS NOT NULL)", (agecut, newcut)), True),
         ("deep", lambda: deep_queue(True), True),
+        ("hash", lambda: hash_queue(True), True),
         ("probe", lambda: q("SELECT pkey FROM files WHERE probe_status IS NULL AND mtime<? AND mtime<? "
                             "AND plex_flag IS NULL", (agecut, newcut)), False),
         ("deep", lambda: deep_queue(False), False),
+        ("verify", verify_queue, False),
+        ("hash", lambda: hash_queue(False), False),
     ]
     workers = max(1, int(cfg["schedule"]["workers"]))
     grace = 60 * float(cfg["schedule"].get("grace_minutes", 3))
@@ -325,7 +439,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
             keys = get_keys()
             if not keys:
                 continue
-            label = ("Quick check" if task == "probe" else "Deep check") + (" (new files)" if new_only else "")
+            label = {"probe": "Quick check", "deep": "Deep check", "hash": "Checksums",
+                     "verify": "Verifying checksums"}[task] + (" (new files)" if new_only else "")
             log.info("phase: %s %s files: %d", task, "new/flagged" if new_only else "backlog", len(keys))
             it = iter(keys)
             running: dict = {}
@@ -348,6 +463,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         continue
                     if task == "probe":
                         fut = pool.submit(checks.probe, cfg, r["path"])
+                    elif task in ("hash", "verify"):
+                        fut = pool.submit(checks.fingerprint, r["path"])
                     else:
                         fut = pool.submit(checks.deep_check, cfg, r["path"], r["duration"] or 0,
                                           json.loads(r["info"] or "{}"), (r["mtime"] or 0) >= newcut)
@@ -375,7 +492,13 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         continue
                     except Exception as e:
                         res = {"status": "error", "detail": f"check failed: {e}"}
-                    if task == "probe":
+                    if task in ("hash", "verify") and "hash" in res:
+                        res = _apply_fingerprint(con, r, res, fp)
+                        stats["fingerprinted" if task == "hash" else "verified"] += 1
+                        stats["bitrot"] += res.get("bitrot", 0)
+                    elif task in ("hash", "verify"):
+                        pass     # read error: try again next run
+                    elif task == "probe":
                         con.execute("UPDATE files SET probe_at=?, probe_status=?, probe_detail=?, duration=?, info=? "
                                     "WHERE pkey=?", (now(), res["status"], res["detail"], res.get("duration"),
                                                      json.dumps(res.get("info") or {}), k))
@@ -388,7 +511,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     v = store.refresh_verdict(con, k)
                     if v != before and v in ("corrupt", "suspect"):
                         stats["new_" + v].append(r["path"])
-                        log.warning("%s [%s] %s: %s", v.upper(), task, r["path"], res["detail"])
+                        log.warning("%s [%s] %s: %s", v.upper(), task, r["path"], res.get("detail", ""))
                     done_count += 1
                     if done_count % 20 == 0:
                         con.commit()
@@ -396,7 +519,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         record.save(stats)
                     if not stats["stopped_early"]:
                         ctx.progress(label, done_count, len(keys), os.path.basename(r["path"]))
-                    if done_count % (500 if task == "probe" else 100) == 0:
+                    if done_count % (500 if task in ("probe", "hash", "verify") else 100) == 0:
                         log.info("  %s: %d/%d done", task, done_count, len(keys))
             con.commit()
             if stats["stopped_early"]:
@@ -407,6 +530,32 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         pool.shutdown(wait=True, cancel_futures=True)
         con.commit()
     return stats
+
+
+def _apply_fingerprint(con, r, res: dict, fp: dict) -> dict:
+    """Record a checksum result: a new baseline, a successful re-verification, or a mismatch."""
+    k = r["pkey"]
+    if res["zero_mib"] >= 2:
+        detail = f"{res['zero_mib']} MiB of the file are zero bytes (unwritten data: an incomplete download or copy)"
+        con.execute("UPDATE files SET hash_status='corrupt', hash_detail=?, hash_at=? WHERE pkey=?", (detail, now(), k))
+        return {"status": "corrupt", "detail": detail}
+    if r["hash"] is None:
+        st = "suspect" if res["zero_mib"] == 1 else "ok"
+        detail = "1 MiB of the file is zero bytes" if st == "suspect" else None
+        con.execute("UPDATE files SET hash=?, hash_at=?, hash_status=?, hash_detail=? WHERE pkey=?",
+                    (res["hash"], now(), st, detail, k))
+        return {"status": st, "detail": detail or ""}
+    if res["size"] != r["size"]:
+        return {"status": "ok", "detail": ""}       # modified: the next inventory resets it
+    if res["hash"] == r["hash"]:
+        con.execute("UPDATE files SET hash_at=? WHERE pkey=?", (now(), k))
+        return {"status": "ok", "detail": ""}
+    level = "corrupt" if fp.get("changed_verdict") == "corrupt" else "suspect"
+    when = f" (last verified {fmt_ts(r['hash_at'])})" if r["hash_at"] else ""
+    detail = (f"checksum changed{when} although the file wasn't modified: silent corruption (bitrot)")
+    con.execute("UPDATE files SET hash_status=?, hash_detail=? WHERE pkey=?", (level, detail, k))
+    log.error("BITROT %s: %s", r["path"], detail)
+    return {"status": level, "detail": detail, "bitrot": 1}
 
 
 # ---------------------------------------------------------------------------- replacement
@@ -817,6 +966,11 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                 allk = [r[0] for r in con.execute("SELECT pkey FROM files")]
                 keys = random.sample(allk, min(sample, len(allk)))
             stats["plex_flagged"] = sync_plex(con, ctx)
+            try:
+                sync_runtimes(con, ctx)
+                apply_runtime_checks(con, ctx)
+            except Exception as e:
+                log.warning("runtime check skipped: %s", e)
             if keys is not None:
                 flagged = [r[0] for r in con.execute("SELECT pkey FROM files WHERE plex_flag IS NOT NULL")]
                 keys = list(dict.fromkeys(flagged + keys))
@@ -833,6 +987,10 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                     outcomes.append({"outcome": "braked", "note": f"Sonarr/Radarr error: {e}"})
             rec.save(stats, force=True)
             run_checks(con, ctx, budget, keys, rec, stats)
+            try:
+                stats["runtime_flagged"] = apply_runtime_checks(con, ctx)
+            except Exception as e:
+                log.warning("runtime check skipped: %s", e)
             if mode == "replace":
                 apply_brake(ctx, len(stats["new_corrupt"]))
             used = sum(1 for o in outcomes if o.get("outcome") == "replaced")
@@ -867,6 +1025,20 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
         finally:
             proc.ABORT.clear()
             con.close()
+
+
+def quarantine_junk(cfg, path: str) -> str:
+    """Move a junk file into the quarantine folder (same drive), with a note of where it came from."""
+    stamp = dt.date.today().isoformat()
+    q = quarantine_path_for(cfg, path, os.path.join("junk", stamp))
+    os.makedirs(os.path.dirname(q), exist_ok=True)
+    if os.path.exists(q):
+        raise OSError(f"already in quarantine: {q}")
+    os.rename(path, q)
+    with open(q + ".json", "w", encoding="utf-8") as fh:
+        json.dump({"original_path": path, "moved": dt.datetime.now().isoformat(timespec="seconds"),
+                   "reason": "junk or leftover file in a library folder"}, fh, indent=2)
+    return q
 
 
 def check_one(ctx: Context, path: str, dense: bool = False) -> dict:

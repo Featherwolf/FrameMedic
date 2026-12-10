@@ -103,6 +103,7 @@ class MainWindow(QMainWindow):
         d.export_requested.connect(self.export)
         d.navigate.connect(lambda k: self.nav.setCurrentRow([p[0] for p in PAGES].index(k)))
         d.on_release_brake = self.release_brake
+        d.review_junk = self.review_junk
         for k in ("files", "replacements", "connections", "settings"):
             self.pages[k].changed.connect(self.settings_changed)
 
@@ -276,6 +277,11 @@ class MainWindow(QMainWindow):
                                                       "flagged files.", "Release"):
             engine.release_brake()
             self.refresh_current()
+
+    def review_junk(self):
+        from .dialog_junk import JunkDialog
+        JunkDialog(self.con, self.ctx(), self).exec()
+        self.refresh_current()
 
     # ---- export
     def export(self, kind):

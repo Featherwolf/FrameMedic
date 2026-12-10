@@ -71,7 +71,12 @@ def summary(con, ctx=None) -> dict:
             qsize += os.path.getsize(a[0])
         except OSError:
             pass
+    hashed = con.execute("SELECT COUNT(*) FROM files WHERE hash IS NOT NULL").fetchone()[0]
+    bitrot = con.execute("SELECT COUNT(*) FROM files WHERE hash_detail LIKE '%bitrot%' "
+                         "AND hash_status IN ('suspect','corrupt')").fetchone()[0]
+    junk = {k: n for k, n in con.execute("SELECT kind, COUNT(*) FROM junk GROUP BY 1")}
     return {"generated": now(), "files": tot[0], "bytes": tot[1], "counts": counts, "probed": probed,
+            "hashed": hashed, "bitrot": bitrot, "junk": junk,
             "deep": deep, "libraries": libraries, "runs": runs, "actions": acts, "attention": attention,
             "in_progress": in_progress, "quarantine_count": qcount, "quarantine_bytes": qsize,
             "drives": smart.latest(con)}
@@ -97,6 +102,10 @@ def problem_text(r) -> str:
         parts.append(r["deep_detail"] or r["deep_status"])
     if r["plex_flag"]:
         parts.append(r["plex_flag"])
+    keys = r.keys()
+    for col, st in (("hash_detail", "hash_status"), ("meta_detail", "meta_status")):
+        if col in keys and r[col] and r[st] in ("suspect", "corrupt"):
+            parts.append(r[col])
     if r["user_override"] == "replace":
         parts.append("marked for replacement by you")
     return "; ".join(p for p in parts if p)
@@ -123,6 +132,11 @@ def export_csv(con, path: str, what: str = "flagged") -> int:
             for a in con.execute("SELECT * FROM actions ORDER BY id"):
                 w.writerow([a["id"], a["label"], a["status"], a["strike"], fmt_ts(a["created"]), fmt_ts(a["updated"]),
                             a["path"], a["quarantine_path"], a["new_path"], a["reason"], a["note"]])
+                n += 1
+        elif what == "junk":
+            w.writerow(["kind", "path", "size_bytes", "modified", "first_seen"])
+            for j in con.execute("SELECT * FROM junk ORDER BY kind, path"):
+                w.writerow([j["kind"], j["path"], j["size"], fmt_ts(j["mtime"]), fmt_ts(j["first_seen"])])
                 n += 1
         elif what == "runs":
             w.writerow(["started", "ended", "mode", "quick_checks", "deep_checks", "new_corrupt", "new_suspect",
@@ -296,6 +310,7 @@ def build_html(con, ctx=None, title: str = "Library health report") -> str:
     tiles = [("Files in libraries", compact(tot), human_size(s["bytes"])),
              ("Quick-checked", f"{100 * s['probed'] / max(tot, 1):.0f}%", f"{s['probed']:,} files"),
              ("Deep-checked", f"{100 * s['deep'] / max(tot, 1):.0f}%", f"{s['deep']:,} files"),
+             ("Checksummed", f"{100 * s['hashed'] / max(tot, 1):.0f}%", f"{s['hashed']:,} files"),
              ("Corrupt", f"{c['corrupt']:,}", "eligible for replacement"),
              ("Suspect", f"{c['suspect']:,}", "reported only"),
              ("Replacements in progress", f"{len(s['in_progress']):,}", ""),
@@ -339,6 +354,14 @@ def build_html(con, ctx=None, title: str = "Library health report") -> str:
         for r in rows:
             P.append(f"<tr><td>{_badge(r['verdict'])}</td><td><code>{_e(r['path'])}</code></td>"
                      f"<td class=num>{human_size(r['size'])}</td><td>{_e(r['problem'][:260])}</td></tr>")
+        P.append("</table></div>")
+    junk_rows = con.execute("SELECT * FROM junk ORDER BY kind, path LIMIT 500").fetchall()
+    if junk_rows:
+        P.append(f"<h2>Junk and leftover files ({sum(s['junk'].values()):,})</h2><div class=card><table>"
+                 "<tr><th>Kind</th><th>File</th><th class=num>Size</th></tr>")
+        for j in junk_rows:
+            kind = "program / shortcut" if j["kind"] == "dangerous" else "leftover download"
+            P.append(f"<tr><td>{_e(kind)}</td><td><code>{_e(j['path'])}</code></td><td class=num>{human_size(j['size'])}</td></tr>")
         P.append("</table></div>")
     if s["drives"]:
         P.append("<h2>Drive health</h2><div class=card><table><tr><th>Disk</th><th>Model</th><th>Status</th><th>Detail</th></tr>")

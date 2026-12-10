@@ -39,6 +39,28 @@ SPEC = {
         ("replace", "replacement_timeout_hours", "int", "Flag if no replacement arrives within (hours)", "", (1, 2000)),
         ("replace", "quarantine_days", "int", "Keep quarantined files for (days)", "After a good replacement passed its own check.", (0, 3650)),
     ],
+    "Silent corruption (checksums)": [
+        ("fingerprint", "enabled", "bool", "Keep checksums of every file that passed its checks",
+         "A SHA-256 fingerprint, taken once and re-verified later. Reads each file in full, gradually, at low priority.", None),
+        ("fingerprint", "verify_days", "int", "Re-verify checksums every (days)", "0 = never re-verify.", (0, 3650)),
+        ("fingerprint", "changed_verdict", "combo", "A changed checksum on an unmodified file is",
+         "Silent corruption (bitrot): the content changed although nothing modified the file.",
+         [("suspect", "Suspect (report only)"), ("corrupt", "Corrupt (replace automatically)")]),
+    ],
+    "Content checks": [
+        ("content", "detect_black", "bool", "Flag files whose picture is black in most samples", "", None),
+        ("content", "detect_frozen", "bool", "Flag files whose picture is frozen in most samples", "", None),
+        ("content", "detect_silence", "bool", "Flag files whose audio is silent in most samples", "", None),
+        ("content", "share", "float", "Share of samples that must be affected", "One black or quiet sample is normal (fades, credits).", (0.2, 1.0)),
+        ("runtime", "enabled", "bool", "Compare each file's length with the runtime Sonarr/Radarr expect", "", None),
+        ("runtime", "suspect_below", "float", "Suspect when shorter than this share of the runtime", "", (0.05, 1.0)),
+        ("runtime", "corrupt_below", "float", "Corrupt when shorter than this share of the runtime", "Samples, trailers and cut-off copies.", (0.0, 1.0)),
+        ("checks", "zero_blocks_sampled", "int", "Blocks read to spot zero-filled data (quick check)", "Unwritten data from incomplete downloads or copies. 0 = off.", (0, 256)),
+    ],
+    "Junk & leftovers": [
+        ("junk", "enabled", "bool", "List programs, shortcuts, partial downloads and leftover archives found in library folders",
+         "Nothing is deleted or moved automatically.", None),
+    ],
     "Re-checking": [
         ("recheck", "suspect_days", "int", "Re-check suspect files every (days)", "0 = never.", (0, 3650)),
         ("recheck", "ok_days", "int", "Re-check OK files every (days)", "New random sample points each time. 0 = never.", (0, 3650)),

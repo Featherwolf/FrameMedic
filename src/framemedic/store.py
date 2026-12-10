@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS actions(
 CREATE TABLE IF NOT EXISTS runs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, started REAL, ended REAL, mode TEXT, stats TEXT
 );
+CREATE TABLE IF NOT EXISTS junk(
+  pkey TEXT PRIMARY KEY, path TEXT, root TEXT, kind TEXT, size INTEGER, mtime REAL, first_seen REAL
+);
 CREATE TABLE IF NOT EXISTS drive_health(
   id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, disk TEXT, model TEXT, serial TEXT,
   status TEXT, detail TEXT
@@ -37,6 +40,8 @@ VERDICTS = ("ok", "pending", "suspect", "corrupt", "ignored")
 _MIGRATIONS = {
     "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL")],
     "actions": [("stage", "TEXT")],
+    "files": [("hash", "TEXT"), ("hash_at", "REAL"), ("hash_status", "TEXT"), ("hash_detail", "TEXT"),
+              ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT")],
 }
 
 
@@ -61,11 +66,14 @@ def compute_verdict(r) -> str | None:
     if r["user_override"] == "replace":
         return "corrupt"
     ps, ds = r["probe_status"], r["deep_status"]
+    keys = r.keys() if hasattr(r, "keys") else r
+    hs = r["hash_status"] if "hash_status" in keys else None
+    ms = r["meta_status"] if "meta_status" in keys else None
     if ps is None:
         return None
-    if ps == "corrupt" or ds == "corrupt":
+    if "corrupt" in (ps, ds, hs, ms):
         return "corrupt"
-    if ps == "suspect" or ds == "suspect" or ps == "error" or ds == "error" or r["plex_flag"]:
+    if "suspect" in (ps, ds, hs, ms) or ps == "error" or ds == "error" or r["plex_flag"]:
         return "suspect"
     if ds == "ok":
         return "ok"
@@ -84,7 +92,8 @@ def refresh_verdict(con, pkey: str) -> str | None:
 
 def reset_checks(con, where: str, params=()) -> int:
     cur = con.execute(f"""UPDATE files SET probe_at=NULL, probe_status=NULL, probe_detail=NULL, deep_at=NULL,
-                          deep_status=NULL, deep_detail=NULL, deep_errors=NULL, verdict=NULL WHERE {where}""",
+                          deep_status=NULL, deep_detail=NULL, deep_errors=NULL, hash_status=NULL,
+                          hash_detail=NULL, verdict=NULL WHERE {where}""",
                       params)
     con.commit()
     return cur.rowcount

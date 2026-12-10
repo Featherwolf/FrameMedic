@@ -53,6 +53,23 @@ DEFAULTS: dict = {
         "hwaccel_min_height": 1080,
         "hw_segment_timeout": 60,
         "segment_timeout": 300,
+        "zero_blocks_sampled": 16,   # quick check: 64 KB blocks read to spot zero-filled (unwritten) data
+    },
+    # Black / frozen picture and silent audio, detected in the deep-check samples (report only)
+    "content": {"detect_black": True, "detect_frozen": True, "detect_silence": True, "share": 0.6},
+    # Checksums against silent corruption (bitrot): a SHA-256 baseline once a file has passed its
+    # checks, re-verified every verify_days. A changed checksum on an unmodified file is reported
+    # as `changed_verdict` ("suspect" = report only, "corrupt" = replace automatically).
+    "fingerprint": {"enabled": True, "verify_days": 90, "changed_verdict": "suspect"},
+    # Compare each file's length with the runtime Sonarr/Radarr expect for it
+    "runtime": {"enabled": True, "suspect_below": 0.5, "corrupt_below": 0.25},
+    # Executables, shortcuts, partial downloads and leftover archives in library folders (listed only)
+    "junk": {
+        "enabled": True,
+        "dangerous": [".exe", ".scr", ".bat", ".cmd", ".com", ".pif", ".lnk", ".url", ".js", ".jse", ".vbs",
+                      ".vbe", ".wsf", ".hta", ".ps1", ".msi", ".jar", ".reg", ".dll"],
+        "leftover": [".part", ".partial", ".!qb", ".crdownload", ".download", ".!ut", ".bc!", ".tmp", ".nzb",
+                     ".rar", ".par2", ".zip", ".7z", ".r00", ".r01"],
     },
     "thresholds": {
         "min_duration_seconds": 10,
@@ -148,5 +165,6 @@ def engine_config(s: dict, tools: dict[str, str]) -> dict:
                     "ffprobe": tools.get("ffprobe", "")},
         "schedule": s["schedule"], "checks": s["checks"], "thresholds": s["thresholds"],
         "replace": s["replace"], "recheck": s["recheck"], "plex": s["plex"], "smart": s["smart"],
+        "content": s["content"], "fingerprint": s["fingerprint"], "runtime": s["runtime"], "junk": s["junk"],
         "mode": s["mode"],
     }

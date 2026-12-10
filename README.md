@@ -12,6 +12,17 @@ gently, and works through even very large libraries a little at a time.
   - A *quick check* (ffprobe) on every file confirms it opens, has video and a real duration.
   - A *deep check* decodes short samples spread through each file, plus one near the end to catch
     truncated downloads. It works through the library gradually, newest files first.
+- **Silent corruption (bitrot).** Every file that passes its checks gets a SHA-256 checksum, which
+  is re-verified on a schedule (default every 90 days). Files are read in full, gradually, at low
+  priority. A checksum that changes while the file's size and modified date don't is reported as
+  silent corruption. It's report-only by default, or can be set to replace automatically.
+- **More problems caught.**
+  - Zero-filled (never written) data from incomplete downloads or copies.
+  - Files much shorter than the runtime Sonarr/Radarr expect: samples, trailers, wrong or cut-off files.
+  - Picture that's black or frozen, or audio that's silent, across most samples.
+- **Junk and leftovers.** Programs, scripts and shortcuts in library folders (a common way malware
+  hides in downloads), and partial downloads and leftover archives, are listed for review. You can
+  move them to quarantine with a click. Nothing is touched automatically.
 - **Careful verdicts.** Every file ends up as one of:
   - **OK**
   - **Suspect**: reported only, never replaced automatically
@@ -134,13 +145,16 @@ To try the app without a real library: `python tools/demo_data.py demo-home`, th
 
 | Result | When |
 |---|---|
-| **Corrupt** | ffprobe can't open it; no video stream; no or too-short duration; a sample decodes nothing (even after retrying with the decoder primed); the file's data stops well before its stated length; or the decode errors across all samples reach the corrupt threshold (default 20) |
-| **Suspect** | errors reach the suspect threshold (default 5); a sample decodes too few frames compared with the file's own norm; a decode timed out; no audio track; or Plex couldn't analyse it |
+| **Corrupt** | ffprobe can't open it; no video stream; no or too-short duration; zero-filled (unwritten) data; shorter than a quarter of its expected runtime; a sample decodes nothing (even after retrying with the decoder primed); the file's data stops well before its stated length; or the decode errors across all samples reach the corrupt threshold (default 20) |
+| **Suspect** | errors reach the suspect threshold (default 5); a sample decodes too few frames compared with the file's own norm; a decode timed out; no audio track; Plex couldn't analyse it; the file is shorter than half its expected runtime; the picture is black or frozen, or the audio silent, in most samples; or its checksum changed although the file wasn't modified (bitrot) |
 | **OK** | none of the above |
 
-All of these thresholds can be changed in **Settings > Tolerances**. Sampling looks at about a
-minute of each file, so a single tiny glitch can be missed. Truncation, unreadable files and
-damage spread through a file are caught reliably.
+All of these thresholds can be changed in Settings. The deep check samples about a minute of each
+file, so a single tiny glitch can slip past it. The checksums cover the whole file, and once a
+file's checksum is taken, any later change to its content is caught.
+
+Not detected: audio slightly out of sync, poor-quality or fake (upscaled) releases, and wrong
+language tracks.
 
 ## License
 

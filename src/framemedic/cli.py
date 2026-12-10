@@ -163,7 +163,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status")
     p = sub.add_parser("export", help="write a report")
     p.add_argument("format", choices=["csv", "html", "pdf"])
-    p.add_argument("--what", choices=["flagged", "all", "replacements", "runs"], default="flagged")
+    p.add_argument("--what", choices=["flagged", "all", "replacements", "runs", "junk"], default="flagged")
     p.add_argument("--out")
     sub.add_parser("quarantine")
     p = sub.add_parser("restore")

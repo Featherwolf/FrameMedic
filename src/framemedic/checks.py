@@ -13,16 +13,19 @@ Hard-won details (each fixed a real false positive):
 """
 from __future__ import annotations
 
+import ctypes
+import hashlib
 import json
 import os
 import random
 import re
 import threading
 
-from . import paths
+from . import paths, proc
 from .proc import run_tool
 
 AUDIO_DECODER_LINE = re.compile(r"^\[(eac3|ac3|aac|aac_latm|dca|truehd|mlp|opus|flac|vorbis|mp3\w*|mp2\w*) @")
+LEVEL_TAG = re.compile(r"\[(trace|debug|verbose|info|warning|error|fatal|panic)\] ")
 HW_FAILURES = ("failed setup for format", "hwaccel initialisation returned error", "avhwframescontext",
                "staging texture", "failed to create direct3d", "device removed", "no device available",
                "failed to get hw frames", "hardware accelerator failed")
@@ -67,9 +70,74 @@ def probe(cfg: dict, path: str) -> dict:
         return {**res, "status": "corrupt", "detail": "no video stream"}
     if duration < th["min_duration_seconds"]:
         return {**res, "status": "corrupt", "detail": f"duration missing or too short ({duration:.1f}s)"}
+    zb = zero_blocks_sampled(path, int(cfg["checks"].get("zero_blocks_sampled", 16)))
+    if zb["zero"] >= 2:
+        return {**res, "status": "corrupt", "detail": f"{zb['zero']} of {zb['sampled']} sampled blocks are all zero "
+                                                       f"bytes (unwritten data: an incomplete download or copy)"}
     if not audio:
         return {**res, "status": "corrupt" if th["require_audio"] else "suspect", "detail": "no audio stream"}
+    if zb["zero"] == 1:
+        return {**res, "status": "suspect", "detail": f"1 of {zb['sampled']} sampled blocks is all zero bytes"}
     return {**res, "status": "ok", "detail": ""}
+
+
+def zero_blocks_sampled(path: str, n: int = 16, block: int = 65536) -> dict:
+    """Read n 64 KB blocks spread through the file (skipping the very start and end, where headers and
+    padding live) and count those that are entirely zero bytes. Compressed video essentially never
+    contains 64 KB of zeros, but data that was never written (incomplete downloads/copies) does."""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return {"sampled": 0, "zero": 0}
+    if n <= 0 or size < block * 8:
+        return {"sampled": 0, "zero": 0}
+    zero, sampled = 0, 0
+    with open(path, "rb", buffering=0) as f:
+        for i in range(1, n + 1):
+            f.seek(int(size * i / (n + 1)) // 4096 * 4096)
+            b = f.read(block)
+            if len(b) == block:
+                sampled += 1
+                if not b.strip(b"\0"):
+                    zero += 1
+    return {"sampled": sampled, "zero": zero}
+
+
+def _thread_background(on: bool) -> None:
+    """Lower (or restore) this thread's disk and CPU priority while it reads a whole file."""
+    if os.name != "nt":
+        return
+    try:
+        k = ctypes.windll.kernel32
+        k.SetThreadPriority(k.GetCurrentThread(), 0x00010000 if on else 0x00020000)
+    except Exception:
+        pass
+
+
+def fingerprint(path: str, chunk: int = 4 * 1024 * 1024) -> dict:
+    """SHA-256 of the whole file plus how many whole MiB are zero bytes. Reads at background priority
+    and gives up (raises proc.Aborted) as soon as the run is told to stop now."""
+    h = hashlib.sha256()
+    zero_mib = 0
+    zeros = bytes(1024 * 1024)
+    size = 0
+    _thread_background(True)
+    try:
+        with open(path, "rb", buffering=0) as f:
+            while True:
+                if proc.ABORT.is_set():
+                    raise proc.Aborted()
+                b = f.read(chunk)
+                if not b:
+                    break
+                h.update(b)
+                size += len(b)
+                for off in range(0, len(b) - 1024 * 1024 + 1, 1024 * 1024):
+                    if b[off:off + 1024 * 1024] == zeros:
+                        zero_mib += 1
+    finally:
+        _thread_background(False)
+    return {"hash": h.hexdigest(), "zero_mib": zero_mib, "size": size}
 
 
 def _num(v) -> float:
@@ -128,10 +196,43 @@ def _last_packets(cfg, path: str, duration: float) -> dict[int, float]:
     return last
 
 
+def error_lines(err: str) -> list[str]:
+    """Error-level lines of ffmpeg output. Works with plain "-v error" output and with level-tagged
+    output (-loglevel level+info), where only [error]/[fatal]/[panic] lines count (tag removed)."""
+    out = []
+    for ln in err.splitlines():
+        if not ln.strip():
+            continue
+        m = LEVEL_TAG.search(ln)
+        if m:
+            if m.group(1) in ("error", "fatal", "panic"):
+                out.append(ln[:m.start()] + ln[m.end():])
+        elif not ln.startswith(" "):
+            out.append(ln)
+    return out
+
+
+def parse_detections(err: str, length: float) -> dict:
+    """Seconds of black picture, frozen picture and silent audio reported by ffmpeg's detectors
+    within one decoded sample of `length` seconds."""
+    def total(start_re, end_re):
+        starts = [float(x) for x in re.findall(start_re, err)]
+        ends = [float(x) for x in re.findall(end_re, err)]
+        secs = 0.0
+        for i, s in enumerate(starts):
+            e = ends[i] if i < len(ends) else length          # still going at the end of the sample
+            secs += max(0.0, min(e, length) - max(0.0, s))
+        return secs
+    black = sum(float(x) for x in re.findall(r"black_duration:\s*([\d.]+)", err))
+    frozen = total(r"freeze_start:\s*([\d.]+)", r"freeze_end:\s*([\d.]+)")
+    silent = total(r"silence_start:\s*(-?[\d.]+)", r"silence_end:\s*([\d.]+)")
+    return {"black": min(black, length), "frozen": frozen, "silent": silent}
+
+
 def count_errors(err: str, cfg: dict) -> list[str]:
     """Error lines that count, after ignore patterns and the per-segment audio allowance."""
     ign = [p.lower() for p in cfg["thresholds"]["ignore_patterns"]]
-    lines = [ln for ln in err.splitlines() if ln.strip()]
+    lines = error_lines(err)
     counted = [ln for ln in lines if not any(p in ln.lower() for p in ign)]
     forgive = int(cfg["thresholds"].get("audio_errors_forgiven_per_segment", 2))
     kept = []
@@ -145,8 +246,11 @@ def count_errors(err: str, cfg: dict) -> list[str]:
 
 def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0, hw=True) -> dict:
     c = cfg["checks"]
+    cc = cfg.get("content", {})
     hw_used = bool(c.get("hwaccel") and hw)
-    pre = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-v", "error",
+    detect = (not primed and length >= 4 and
+              any(cc.get(k) for k in ("detect_black", "detect_frozen", "detect_silence")))
+    pre = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-loglevel", "level+info",
            "-threads", str(c["decode_threads"]), *(["-hwaccel", c["hwaccel"]] if hw_used else [])]
     lst = None
     if primed:
@@ -159,7 +263,16 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
         inp = ["-f", "concat", "-safe", "0", "-i", lst]
     else:
         inp = ["-ss", f"{start:.2f}", "-i", path, "-t", f"{length:.2f}"]
-    cmd = pre + inp + ["-map", f"0:{vidx}", "-map", "0:a?", "-progress", "pipe:1", "-nostats", "-f", "null", "-"]
+    filters = []
+    if detect:
+        vf = [f for k, f in (("detect_black", "blackdetect=d=1:pix_th=0.10"),
+                             ("detect_frozen", "freezedetect=n=0.003:d=3")) if cc.get(k)]
+        if vf:
+            filters += ["-filter:v:0", "scale=320:-2," + ",".join(vf)]
+        if cc.get("detect_silence"):
+            filters += ["-filter:a:0", "silencedetect=n=-55dB:d=2"]
+    cmd = pre + inp + ["-map", f"0:{vidx}", "-map", "0:a?", *filters, "-progress", "pipe:1", "-nostats",
+                       "-f", "null", "-"]
     timeout = min(c["segment_timeout"], c.get("hw_segment_timeout", 60)) if hw_used else c["segment_timeout"]
     try:
         rc, out, err, to = run_tool(cmd, timeout)
@@ -177,7 +290,27 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
     frames = max(0, frames - primer_frames)
     counted = count_errors(err, cfg)
     return {"start": start, "frames": frames, "errors": len(counted), "sample": counted[:3],
-            "rc": rc, "timeout": to}
+            "rc": rc, "timeout": to, "detect": parse_detections(err, length) if detect else None}
+
+
+def content_problems(cfg: dict, results) -> list[str]:
+    """Black / frozen picture or silent audio across most samples (a single black or quiet sample is
+    normal: fades, credits, quiet scenes). Report-only problems."""
+    cc = cfg.get("content", {})
+    share = float(cc.get("share", 0.6))
+    det = [(r["detect"], ln) for r, ln, tail in results if not tail and r.get("detect") and r["frames"] > 0]
+    if len(det) < 3:
+        return []
+    out = []
+    for key, flag, text in (("black", "detect_black", "the picture is black"),
+                            ("frozen", "detect_frozen", "the picture is frozen"),
+                            ("silent", "detect_silence", "the audio is silent")):
+        if not cc.get(flag):
+            continue
+        hits = sum(1 for d, ln in det if d[key] >= 0.8 * ln)
+        if hits / len(det) >= share:
+            out.append(f"{text} in {hits} of {len(det)} samples")
+    return out
 
 
 def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) -> dict:
@@ -254,6 +387,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
                 hard.append(f"no frames decode at {where}" + (f" ({r['sample'][0][:120]})" if r["sample"] else ""))
         elif expected > 0 and r["frames"] < expected * th["min_frame_ratio"]:
             problems.append(f"only {r['frames']}/{int(expected)} frames decode at {where}")
+    problems += content_problems(cfg, results)
     samples = [s for r, _, _ in results for s in r["sample"]][:3]
     detail_err = f"{total_err} decode errors" + (f" e.g. {samples[0][:160]}" if samples else "")
     if hard:
