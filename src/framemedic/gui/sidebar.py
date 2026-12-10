@@ -1,8 +1,10 @@
-"""The sidebar's at-a-glance status: three short lines with coloured dots (the run, the connections, the
-drives). Problems, warnings and tips are dashboard notices, not sidebar items."""
+"""The sidebar's at-a-glance status: one item per row, grouped by type (the run; each connection with its
+library folders under it; each drive), every row with a coloured dot. Problems, warnings and tips are
+dashboard notices, not sidebar items."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout
 
 
@@ -11,26 +13,46 @@ def dot(color: str) -> str:
 
 
 class StatusBlock(QFrame):
-    """Three short lines: the run, the connections, the drives."""
+    """Rows: ("header", text) or ("item", text, colour, tooltip, indent)."""
+
+    TEXT_W = 148          # room for a row's text next to its dot in the sidebar
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("sideStatus")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 8, 12, 8)
-        lay.setSpacing(3)
-        self.lines = []
-        for _ in range(3):
-            lb = QLabel("")
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(12, 6, 8, 6)
+        self.lay.setSpacing(1)
+        self._rows: list = []
+
+    def set_rows(self, rows: list[tuple]):
+        if rows == self._rows:
+            return
+        self._rows = list(rows)
+        while self.lay.count():
+            w = self.lay.takeAt(0).widget()
+            if w:
+                w.hide()
+                w.deleteLater()
+        for i, r in enumerate(rows):
+            if r[0] == "header":
+                lb = QLabel(r[1])
+                lb.setObjectName("sideHeader")
+                if i:
+                    lb.setContentsMargins(0, 6, 0, 0)
+                self.lay.addWidget(lb)
+                continue
+            _, text, color, tip, indent = r
+            lb = QLabel()
             lb.setObjectName("sideLine")
             lb.setTextFormat(Qt.RichText)
-            lb.setWordWrap(True)
-            lay.addWidget(lb)
-            self.lines.append(lb)
+            fm = QFontMetrics(lb.font())
+            short = fm.elidedText(text, Qt.ElideMiddle, self.TEXT_W - 14 * indent)
+            safe = short.replace("&", "&amp;").replace("<", "&lt;")
+            lb.setText(f"{'&nbsp;' * 4 * indent}{dot(color)}&nbsp; {safe}")
+            lb.setToolTip(tip or text)
+            self.lay.addWidget(lb)
 
-    def set_lines(self, lines: list[tuple[str, str]]):
-        """[(html, tooltip)]"""
-        for lb, (html, tip) in zip(self.lines, lines + [("", "")] * 3):
-            lb.setText(html)
-            lb.setToolTip(tip)
-            lb.setVisible(bool(html))
+    def lines(self) -> list[str]:
+        """The rows as plain text (for tests)."""
+        return [r[1] for r in self._rows]

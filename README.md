@@ -79,8 +79,8 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
   - a scheduled task that's missing or points at an old copy
   - a slow backlog, or GPU decoding switched off
   - low disk space or a drive warning
-- **At a glance.** The sidebar shows the current run or the next one, a coloured dot for each
-  connection, and drive health.
+- **At a glance.** The sidebar lists, one per row with a coloured dot: the current or next run; each
+  connection with its library folders under it; and each drive.
 - **Run what you need.** Run now offers a full run, quick checks only, deep checks only, checksums
   only, or a sample of random files.
 - **Act on many files at once.** Tick files on the Files page; a *Scheduled* column shows what's

@@ -76,6 +76,7 @@ class MainWindow(QMainWindow):
         box.addWidget(self.side_status)
         sl.addLayout(box)
         self.findings: list[dict] = []
+        self.lib_status: dict[str, bool] = {}     # library folder -> reachable (checked in the background)
         self._run_text = ""
         self._glance_at = 0.0
         sup = QPushButton("\u2665  Support FrameMedic")
@@ -587,56 +588,70 @@ class MainWindow(QMainWindow):
 
     # ---- sidebar: at a glance, and Needs attention
     def update_glance(self, force: bool = True):
+        """Sidebar status, one item per row, grouped: the run; each connection with its library folders;
+        each drive."""
         import datetime as dt
         import time as _t
         from .. import active_hours, smart
-        from .sidebar import dot
         if not force and _t.monotonic() - self._glance_at < 2:
             return
         self._glance_at = _t.monotonic()
         st, t = theme.current["status"], theme.current
         grey = st.get("pending", t["ink2"])
-        lines = []
+        rows: list[tuple] = [("header", "Run")]
         mine = bool(self.worker and self.worker.isRunning())
         if mine:
-            lines.append((f"{dot(t['accent'])} {self._run_text or 'Scanning'}", "A scan is running"))
+            rows.append(("item", self._run_text or "Scanning", t["accent"], "A scan is running", 0))
         elif engine.run_active():
-            lines.append((f"{dot(t['accent'])} Nightly run in progress", "Started by the scheduled task"))
+            rows.append(("item", "Nightly run in progress", t["accent"], "Started by the scheduled task", 0))
         else:
             sch = settings_mod.load()["schedule"]
             if sch.get("enabled"):
                 nxt = active_hours.next_start(dt.datetime.now(), sch["start_at"])
                 days = (nxt.date() - dt.date.today()).days
                 day = "today" if days == 0 else "tomorrow" if days == 1 else nxt.strftime("%a")
-                lines.append((f"{dot(grey)} Next run {day} {nxt:%H:%M}", "Automatic runs are on"))
+                rows.append(("item", f"Next run {day} {nxt:%H:%M}", grey, "Automatic runs are on", 0))
             else:
-                lines.append((f"{dot(grey)} Automatic runs off", "Turn them on in Settings > General"))
+                rows.append(("item", "Automatic runs off", grey, "Turn them on in Settings > General", 0))
+
         s = settings_mod.load()
-        parts, tips = [], []
-        items = [(c["id"], c["name"]) for c in s["connections"] if c.get("enabled", True)]
-        if s["plex"].get("enabled"):
-            items.append(("plex", "Plex"))
-        for cid, name in items:
-            h = self.health.get(cid) if not getattr(self, "_demo", False) else {"ok": True}
+        demo = getattr(self, "_demo", False)
+        conns = sorted((c for c in s["connections"] if c.get("enabled", True)),
+                       key=lambda c: ({"sonarr": 0, "radarr": 1}.get(c["kind"], 2), c["name"].lower()))
+        rows.append(("header", "Connections"))
+        if not conns and not s["plex"].get("enabled"):
+            rows.append(("item", "None yet", grey, "Add Sonarr or Radarr under Connections", 0))
+        for c in conns:
+            h = {"ok": True} if demo else self.health.get(c["id"])
             color = grey if h is None else (st["ok"] if h.get("ok") else st["corrupt"])
-            parts.append(f"{dot(color)} {name}")
-            tips.append(f"{name}: " + ("not checked yet" if h is None else "connected" if h.get("ok")
-                                        else h.get("problem", "can't connect")))
-        lines.append(("&nbsp; ".join(parts) or f"{dot(grey)} No connections", "\n".join(tips)))
+            tip = "not checked yet" if h is None else "connected" if h.get("ok") else h.get("problem", "can't connect")
+            rows.append(("item", c["name"], color, f"{c['name']}: {tip}", 0))
+            for lib in c.get("libraries", []):
+                if not lib.get("enabled", True):
+                    continue
+                path = os.path.normpath(lib.get("local") or lib["path"])
+                ok = True if demo else self.lib_status.get(path)
+                color = grey if ok is None else (st["ok"] if ok else st["corrupt"])
+                rows.append(("item", path, color, f"{path}: " + ("not checked yet" if ok is None else
+                             "reachable" if ok else "not reachable from this PC"), 1))
+        if s["plex"].get("enabled"):
+            h = {"ok": True} if demo else self.health.get("plex")
+            color = grey if h is None else (st["ok"] if h.get("ok") else st["corrupt"])
+            rows.append(("item", "Plex", color, "Plex: " + ("not checked yet" if h is None else "connected"
+                                                            if h.get("ok") else h.get("problem", "can't connect")), 0))
+
+        rows.append(("header", "Drives"))
         try:
             ds = smart.latest(self.con)
         except Exception:
             ds = []
-        if ds:
-            bad = [d for d in ds if d["status"] == "failing"]
-            warn = [d for d in ds if d["status"] == "warning"]
-            color = st["corrupt"] if bad else st["suspect"] if warn else st["ok"]
-            text = (f"{len(bad)} drive(s) failing" if bad else f"{len(warn)} drive warning(s)" if warn
-                    else f"{len(ds)} drives healthy")
-            lines.append((f"{dot(color)} {text}", "\n".join(f"{d['disk']}: {d['status']}" for d in ds)))
-        else:
-            lines.append((f"{dot(grey)} Drives not checked yet", "Checked at the start of each run"))
-        self.side_status.set_lines(lines)
+        if not ds:
+            rows.append(("item", "Not checked yet", grey, "Checked at the start of each run", 0))
+        for d in ds:
+            color = {"failing": st["corrupt"], "warning": st["suspect"]}.get(d["status"], st["ok"])
+            name = f"{d['disk']} \u00b7 {d['model']}" if d.get("model") else d["disk"]
+            rows.append(("item", name, color, f"{name}: {d['status']}. {d.get('detail') or ''}".strip(), 0))
+        self.side_status.set_rows(rows)
 
     def refresh_findings(self):
         """The Setup check, worked out in the background (it reads the whole library summary)."""
@@ -653,12 +668,18 @@ class MainWindow(QMainWindow):
                 con.close()
             if not advisor.task_cache_fresh():
                 advisor._task_status()
-            return advisor.findings(s, ctx, summary, check_task=True)
+            libs = {os.path.normpath(p): os.path.isdir(p) for p in settings_mod.library_roots(s)}
+            return advisor.findings(s, ctx, summary, check_task=True), libs
         run_job(self, work, key="findings", on_done=self._set_findings,
                 on_fail=lambda e: engine.log.info("setup check: %s", e))
 
-    def _set_findings(self, found: list[dict]):
-        """The Setup check's results show as dashboard notices (problems, warnings, tips)."""
+    def _set_findings(self, result):
+        """The Setup check's results show as dashboard notices (problems, warnings, tips); the library
+        reachability it measured feeds the sidebar."""
+        found, libs = result if isinstance(result, tuple) else (result, None)
+        if libs is not None and libs != self.lib_status:
+            self.lib_status = libs
+            self.update_glance()
         if [(f["level"], f["text"]) for f in found] == [(f["level"], f["text"]) for f in self.findings]:
             return
         self.findings = found

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.17
+
+- **Sidebar status, one per row and grouped.** *Run* (the current or next run), *Connections* (Sonarr,
+  then Radarr, each with its library folders under it, then Plex) and *Drives* (each drive), every row
+  with its own coloured dot and a tooltip. Library folders show whether this PC can reach them; that's
+  checked in the background so an offline drive can't slow the window down.
+
 ## 0.1.16
 
 - **Refresh on the Replacements page.** A Refresh button reloads both lists and shows when they were

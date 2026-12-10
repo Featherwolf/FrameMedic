@@ -103,5 +103,26 @@ class TestWindowClose(unittest.TestCase):
         self._done(w)
 
 
+    def test_sidebar_status_is_grouped_one_per_row(self):
+        from framemedic import settings
+        s = settings.load()
+        rad = settings.new_connection("radarr")
+        rad.update(name="Radarr", libraries=[{"path": r"D:\Movies", "local": "", "enabled": True}])
+        son = settings.new_connection("sonarr")
+        son.update(name="Sonarr", libraries=[{"path": r"D:\TV", "local": "", "enabled": True},
+                                             {"path": r"E:\Kids", "local": "", "enabled": True}])
+        s["connections"] = [rad, son]                       # stored Radarr first: shown Sonarr first
+        settings.save(s)
+        w = self.gapp.MainWindow()
+        self.addCleanup(self._done, w)                  # even if an assertion fails
+        w.update_glance()
+        lines = w.side_status.lines()
+        self.assertEqual(lines[0], "Run")
+        i = lines.index("Connections")
+        self.assertEqual(lines[i + 1:i + 6], ["Sonarr", r"D:\TV", r"E:\Kids", "Radarr", r"D:\Movies"])
+        self.assertEqual(lines[i + 6], "Drives")
+        w.quit_app(force=True)
+
+
 if __name__ == "__main__":
     unittest.main()
