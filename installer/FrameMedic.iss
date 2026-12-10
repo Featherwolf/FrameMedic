@@ -37,7 +37,9 @@ LicenseFile=..\LICENSE
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
-CloseApplications=yes
+; FrameMedic is a one-file app that Windows' Restart Manager can't close cleanly, so instead the app
+; holds the "FrameMedicApp" mutex while it runs and the code below waits for it to exit.
+CloseApplications=no
 RestartApplications=no
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName=FrameMedic
@@ -64,6 +66,66 @@ Filename: "{app}\FrameMedic.exe"; Flags: nowait; Check: RestartAfterUpdate
 [Code]
 var
   RemoveData: Boolean;
+
+const
+  AppMutexName = 'FrameMedicApp';
+
+{ Wait (up to Seconds) for FrameMedic to exit; True when it isn't running. }
+function WaitForAppExit(Seconds: Integer): Boolean;
+var
+  i: Integer;
+begin
+  i := 0;
+  while CheckForMutexes(AppMutexName) and (i < Seconds * 2) do
+  begin
+    Sleep(500);
+    i := i + 1;
+  end;
+  Result := not CheckForMutexes(AppMutexName);
+end;
+
+{ Before installing or upgrading: FrameMedic must not be running. An in-app update starts this setup
+  and then quits, so give it time; otherwise ask the user to close it. A scan running from the nightly
+  task also keeps it busy: never cut that off. }
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  if WizardSilent then
+  begin
+    if not WaitForAppExit(60) then
+    begin
+      Log('FrameMedic is still running (a scan in progress?); not updating now.');
+      Result := False;
+    end;
+    Exit;
+  end;
+  while not WaitForAppExit(3) do
+    if MsgBox('FrameMedic is running. Please close it first (stop any scan in progress; its progress is ' +
+              'saved), then click OK.', mbInformation, MB_OKCANCEL) = IDCANCEL then
+    begin
+      Result := False;
+      Exit;
+    end;
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := True;
+  while not WaitForAppExit(3) do
+  begin
+    if UninstallSilent then
+    begin
+      Result := False;
+      Exit;
+    end;
+    if MsgBox('FrameMedic is running. Please close it first (stop any scan in progress), then click OK.',
+              mbInformation, MB_OKCANCEL) = IDCANCEL then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
 
 function RestartAfterUpdate: Boolean;
 begin

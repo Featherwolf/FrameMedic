@@ -163,7 +163,7 @@ def run_setup(setup_path: str, silent: bool = True, restart_app: bool = True) ->
     restart_app, starts the new version."""
     args = [setup_path]
     if silent:
-        args += ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"]
+        args += ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
         if restart_app:
             args.append("/RESTARTAPP=1")
     flags = 0x00000008 | 0x00000200               # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP

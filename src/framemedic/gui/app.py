@@ -484,6 +484,8 @@ def main() -> int:
         except Exception:
             pass
     engine.setup_logging()
+    from .. import proc
+    proc.hold_app_mutex()
     try:
         from .. import updater
         updater.cleanup_after_update()

@@ -30,6 +30,8 @@ def _ctx():
 
 
 def cmd_run(a):
+    from .proc import hold_app_mutex
+    hold_app_mutex()
     ctx = _ctx()
     from .proc import lower_own_priority
     lower_own_priority()
@@ -188,9 +190,14 @@ def cmd_uninstall_cleanup(a):
             pass
     logging.shutdown()
     st = scheduler.status()
-    if st.get("installed"):
+    mine, _args, _wd = scheduler.launch_command()
+    task_exe = (st.get("execute") or "").strip().strip('"')
+    if st.get("installed") and task_exe and os.path.normcase(os.path.normpath(task_exe)) == \
+            os.path.normcase(os.path.normpath(mine)):
         scheduler.remove()
         print("removed the scheduled task")
+    elif st.get("installed"):
+        print(f"left the scheduled task alone: it runs another copy ({task_exe})")
     if not a.all:
         return
     try:

@@ -108,6 +108,21 @@ def _candidates(exe: str) -> list[str]:
     return c
 
 
+APP_MUTEX = "FrameMedicApp"     # the installer waits while this exists (see installer/FrameMedic.iss)
+_mutex_handle = None
+
+
+def hold_app_mutex() -> None:
+    """Announce that FrameMedic is running, for the installer/uninstaller. Held until the process exits."""
+    global _mutex_handle
+    if os.name != "nt" or _mutex_handle:
+        return
+    try:
+        _mutex_handle = ctypes.windll.kernel32.CreateMutexW(None, False, APP_MUTEX)
+    except Exception:
+        pass
+
+
 TOOLS = ("ffmpeg", "ffprobe", "smartctl")
 
 
