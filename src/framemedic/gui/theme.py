@@ -27,7 +27,20 @@ DARK = {
 current = dict(LIGHT)
 
 
+def chosen_mode() -> str:
+    """'system' (follow Windows), 'light' or 'dark' (Settings > General > Appearance)."""
+    try:
+        from .. import settings as settings_mod
+        m = settings_mod.load().get("ui", {}).get("theme", "system")
+    except Exception:
+        m = "system"
+    return m if m in ("system", "light", "dark") else "system"
+
+
 def is_dark() -> bool:
+    mode = chosen_mode()
+    if mode != "system":
+        return mode == "dark"
     try:
         return QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
     except Exception:
@@ -135,7 +148,8 @@ QMainWindow, QScrollArea, QScrollArea > QWidget > QWidget {{ background: {t['pag
 #bannerErr {{ background: {t['banner_err']}; border-radius: 8px; padding: 8px 12px; }}
 #bannerInfo {{ background: {t['banner_info']}; border-radius: 8px; padding: 8px 12px; }}
 QPushButton {{ padding: 6px 14px; border: 1px solid {t['field_border']}; border-radius: 6px; background: {t['button']}; }}
-QPushButton:disabled {{ color: {t['ink2']}; }}
+QPushButton:disabled {{ color: {t['axis']}; border-color: {t['border']}; }}
+QPushButton#primary:disabled {{ color: {t['surface']}; }}
 QPushButton:hover {{ background: {t['hover']}; }}
 QPushButton#primary {{ background: {t['accent']}; color: {t['accent_ink']}; border: 1px solid {t['accent']}; font-weight: 600; }}
 QPushButton#primary:disabled {{ background: {t['axis']}; border-color: {t['axis']}; }}
@@ -180,6 +194,8 @@ QHeaderView::section:last {{ border-right: none; }}
 QLabel#infoHint {{ color: {t['ink2']}; border: 1px solid {t['axis']}; border-radius: 8px; font-weight: 700;
   font-size: 10px; font-family: Georgia, serif; background: {t['surface']}; }}
 QLabel#infoHint:hover {{ color: {t['accent']}; border-color: {t['accent']}; }}
+#sideStatus {{ background: transparent; }}
+QLabel#sideLine {{ color: {t['ink2']}; font-size: 9pt; }}
 QPushButton#dismiss {{ padding: 0; border: none; background: transparent; color: {t['ink2']}; font-size: 13px; }}
 QPushButton#dismiss:hover {{ color: {t['ink']}; background: {t['grid']}; border-radius: 13px; }}
 QTabWidget::pane {{ border: none; border-top: 1px solid {t['border']}; }}

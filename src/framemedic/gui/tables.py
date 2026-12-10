@@ -51,7 +51,11 @@ class ColumnWidths(QObject):
 
     def __init__(self, view: QTableView, key: str, defaults: dict[int, int] | None = None):
         super().__init__(view)
-        self.view, self.key, self.defaults = view, key, defaults or {}
+        # the table keeps this object alive (view._column_widths); this keeps only a weak link back, so the
+        # pair isn't a reference cycle that Python's garbage collector frees on some other thread
+        import weakref
+        self._view = weakref.ref(view)
+        self.key, self.defaults = key, defaults or {}
         self.h = view.horizontalHeader()
         self._user = False              # True while the user drags a divider
         self._save_timer = QTimer(self, singleShot=True, interval=400, timeout=self._save)
@@ -63,6 +67,10 @@ class ColumnWidths(QObject):
         self.restore()
 
     # the user's own widths win; otherwise the table's defaults, or a fit to the contents
+    @property
+    def view(self):
+        return self._view()
+
     def restore(self):
         w = saved_widths(self.key)
         n = self.h.count()
@@ -77,6 +85,8 @@ class ColumnWidths(QObject):
 
     def fit(self, force: bool = False):
         """Fit columns to their contents (capped), unless the user has set widths themselves."""
+        if self.view is None:           # the table is gone (a closed dialog)
+            return
         if not force and (saved_widths(self.key) or self.defaults):
             return
         n = self.h.count()

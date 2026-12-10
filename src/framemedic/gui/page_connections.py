@@ -131,7 +131,7 @@ class ConnectionDialog(QDialog):
             self.test_btn.setEnabled(True)
             self.status.setText(f"Couldn't connect: {e}")
 
-        run_job(self, work, on_done=done, on_fail=fail)
+        run_job(self, work, key="test", busy=self.test_btn, on_done=done, on_fail=fail)
 
     def save(self):
         if not self.url.text().strip():
@@ -198,7 +198,7 @@ class ConnectionsPage(QWidget):
         g.add("URL", self.plex_url, expand=True)
         g.add("Token", self.plex_tok, "Your X-Plex-Token. Kometa's config has it.", expand=True)
         prow = QHBoxLayout()
-        tb = QPushButton("Test")
+        tb = self.plex_test_btn = QPushButton("Test")
         tb.clicked.connect(self.test_plex)
         sb = QPushButton("Save Plex settings")
         sb.setObjectName("primary")
@@ -371,6 +371,6 @@ class ConnectionsPage(QWidget):
         tok = self.plex_tok.text().strip() or credstore.plex_token()
         url = self.plex_url.text().strip()
         self.plex_status.setText("Connecting...")
-        run_job(self, lambda: Plex(url, tok).identity(),
+        run_job(self, lambda: Plex(url, tok).identity(), key="plex-test", busy=self.plex_test_btn,
                 on_done=lambda r: self.plex_status.setText(f"Connected: Plex {r.get('version', '')}"),
                 on_fail=lambda e: self.plex_status.setText(f"Couldn't connect: {e}"))

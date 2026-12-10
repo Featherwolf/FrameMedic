@@ -15,11 +15,12 @@ class ScanWorker(QThread):
     failed = Signal(str)
 
     def __init__(self, report_only=False, minutes=None, sample=None, respect_hours=False, quick_only=False,
-                 parent=None):
+                 only=None, parent=None):
         super().__init__(parent)
         self.report_only, self.minutes, self.sample = report_only, minutes, sample
         self.respect_hours = respect_hours
         self.quick_only = quick_only
+        self.only = only
         self.ctx = None
 
     def run(self):
@@ -27,7 +28,8 @@ class ScanWorker(QThread):
             self.ctx = engine.Context(settings_mod.load())
             self.ctx.progress = lambda ph, d, t, cur="": self.progress.emit(ph, d, t, cur)
             st = engine.run(self.ctx, report_only=self.report_only, minutes=self.minutes,
-                            sample=self.sample, respect_hours=self.respect_hours, quick_only=self.quick_only)
+                            sample=self.sample, respect_hours=self.respect_hours, quick_only=self.quick_only,
+                            only=self.only)
             self.finished_ok.emit(st)
         except engine.SetupError as e:
             self.failed.emit(str(e))
@@ -79,9 +81,33 @@ class LogBridge(QObject, logging.Handler):
             pass
 
 
-def run_job(owner, fn, *args, on_done=None, on_fail=None):
-    """Convenience: keep a reference on `owner` so the thread isn't garbage-collected."""
+def run_job(owner, fn, *args, on_done=None, on_fail=None, key=None, busy=()):
+    """Run fn in the background; keeps a reference on `owner` so the thread isn't garbage-collected.
+
+    key: only one job with this key at a time per owner; asking again while it runs does nothing and returns
+    None, so a double click can never start the same work twice. busy: widgets disabled while it runs."""
+    if key is not None:
+        keys = getattr(owner, "_job_keys", None)
+        if keys is None:
+            keys = owner._job_keys = set()
+        if key in keys:
+            return None
+        keys.add(key)
+    if busy and not isinstance(busy, (list, tuple)):
+        busy = (busy,)
+    for w in busy:
+        w.setEnabled(False)
+
+    def release():
+        if key is not None:
+            owner._job_keys.discard(key)
+        for w in busy:
+            try:
+                w.setEnabled(True)
+            except RuntimeError:        # the widget is gone (dialog closed)
+                pass
     j = Job(fn, *args, parent=owner)
+    j.finished.connect(release)
     jobs = getattr(owner, "_jobs", None)
     if jobs is None:
         jobs = owner._jobs = []

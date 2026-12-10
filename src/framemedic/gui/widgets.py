@@ -66,6 +66,11 @@ class WheelGuard(QObject):
 
     def eventFilter(self, obj, ev):
         t = ev.type()
+        if t not in (QEvent.Wheel, QEvent.MouseButtonPress, QEvent.FocusOut, QEvent.Polish):
+            return False
+        import shiboken6
+        if not shiboken6.isValid(obj):          # an object on its way out (e.g. while the app closes)
+            return False
         if t == QEvent.Wheel:
             if isinstance(obj, self.tabbar):
                 ev.ignore()
@@ -91,6 +96,19 @@ def install_wheel_guard(app) -> None:
     if not getattr(app, "_wheel_guard", None):
         app._wheel_guard = WheelGuard(app)
         app.installEventFilter(app._wheel_guard)
+
+        def remove():
+            """Detach before shutdown: widgets torn down at exit must not reach Python code."""
+            g = getattr(app, "_wheel_guard", None)
+            if g is not None:
+                try:
+                    app.removeEventFilter(g)
+                except RuntimeError:
+                    pass
+                app._wheel_guard = None
+        import atexit
+        atexit.register(remove)
+        app.aboutToQuit.connect(remove)
 
 
 class ClickLabel(QLabel):

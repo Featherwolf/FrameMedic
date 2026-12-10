@@ -44,7 +44,7 @@ def _risky_next(con) -> int:
     hit = _risky_cache.get(ck)
     if hit and now_t - hit[0] < 60:
         return hit[1]
-    n = sum(1 for sc, _ in risk_scores(con, keys).values() if sc >= 30)
+    n = sum(1 for sc, why in risk_scores(con, keys).values() if sc - (1000 if 'requested' in why else 0) >= 30)
     _risky_cache.clear()
     _risky_cache[ck] = (now_t, n)
     return n

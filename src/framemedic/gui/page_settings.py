@@ -67,6 +67,8 @@ SPEC = {
     "Window & tips": [
         ("ui", "close_to_tray", "bool", "Keep running in the notification area when the window is closed",
          "Scans keep going. Right-click the icon near the clock to open or quit.", None),
+        ("ui", "theme", "combo", "Appearance", "Switches straight away.",
+         [("system", "Follow Windows"), ("light", "Light"), ("dark", "Dark")]),
         ("ui", "show_tips", "bool", "Show tips in the Setup check",
          "Problems and warnings always show.", None),
     ],
@@ -109,6 +111,7 @@ class Section(FormCard):
 
 class SettingsPage(QWidget):
     changed = Signal()
+    theme_changed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -194,6 +197,7 @@ class SettingsPage(QWidget):
                     g.add(label, w, help_, expand=(kind == "lines"), top=(kind == "lines"))
             pages[tab_of.get(title, "General")].addWidget(g)
 
+        self.widgets[("ui", "theme")].currentIndexChanged.connect(self._theme_picked)
         self.restore_tips = QPushButton("Show dismissed tips again")
         self.restore_tips.clicked.connect(self._restore_tips)
         self.sections["Window & tips"].add("", self.restore_tips)
@@ -230,7 +234,7 @@ class SettingsPage(QWidget):
             g.add(name, r, expand=True)
             g.add("", st, expand=True)
             self.tool_edits[name] = (e, st)
-        rc = QPushButton("Recheck")
+        rc = self.recheck_btn = QPushButton("Recheck")
         rc.setObjectName("primary")
         rc.setToolTip("Save these locations and check that each tool runs")
         rc.clicked.connect(self.recheck_tools)
@@ -314,6 +318,13 @@ class SettingsPage(QWidget):
         self.tool_edits["ffmpeg"][0].setFocus()
 
     def reload(self):
+        self._loading = True
+        try:
+            self._reload()
+        finally:
+            self._loading = False
+
+    def _reload(self):
         s = settings_mod.load()
         (self.r_replace if s["mode"] == "replace" else self.r_report).setChecked(True)
         sch = s["schedule"]
@@ -370,7 +381,7 @@ class SettingsPage(QWidget):
             if after:
                 after(rep)
 
-        run_job(self, proc.tool_report, tools_cfg, on_done=done,
+        run_job(self, proc.tool_report, tools_cfg, key="tools", busy=self.recheck_btn, on_done=done,
                 on_fail=lambda e: [st.setText(f"Check failed: {e}") for _n, (_e2, st) in self.tool_edits.items()])
 
     def recheck_tools(self):
@@ -404,6 +415,17 @@ class SettingsPage(QWidget):
         end = self.end_at.time().toString("HH:mm") if self.end_on.isChecked() else ""
         self.hours_desc.setText(active_hours.describe(self.start_at.time().toString("HH:mm"), end))
 
+    def _theme_picked(self, _i=None):
+        """Appearance is a display choice, not a scan setting: it's saved and applied at once."""
+        if getattr(self, "_loading", False):
+            return
+        s = settings_mod.load()
+        new = self.widgets[("ui", "theme")].currentData()
+        if s["ui"].get("theme", "system") != new:
+            s["ui"]["theme"] = new
+            settings_mod.save(s)
+            self.theme_changed.emit()
+
     def _restore_tips(self):
         s = settings_mod.load()
         n = len(s["ui"].get("dismissed_tips") or [])
@@ -422,7 +444,7 @@ class SettingsPage(QWidget):
             self._show_task({"installed": True, "state": "Ready", "next_run": "at the start time", "last_run": "-",
                              "last_result": "0"})
             return
-        run_job(self, scheduler.status, on_done=self._show_task)
+        run_job(self, scheduler.status, key="task", on_done=self._show_task)
 
     def _show_task(self, st):
         if not st.get("installed"):

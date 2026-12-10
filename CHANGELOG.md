@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.1.15
+
+- **Choose what to run.** Run now's menu offers a full run, quick checks only, deep checks only,
+  checksums only, a 200-file sample, a report-only run, or a run that stops at the end of active hours.
+  `run --only quick|deep|checksums` does the same from the command line.
+- **Act on many files at once.** The Files page has a tick box per file and *Select all*; the buttons
+  act on the ticked files.
+- **Nothing gets scheduled twice.**
+  - A new *Scheduled* column shows what's queued for each file: *Check queued*, *Replace queued*,
+    *Replacing*, *Marked fine*.
+  - "Check again next run" now really waits for the next run, where those files go first, instead of
+    clearing their results straight away.
+  - Buttons only offer what would change something, and a note says what was queued and what
+    already was.
+  - Every background task (connection tests, tool checks, drive checks, update checks, checking a
+    file) runs once at a time with its button locked meanwhile. A scan can't start on top of the
+    nightly run, and checking a single file waits until no scan is running.
+- **Setup check as notices.** Its problems, warnings and tips now show as dashboard notices (most
+  serious first, three at a time) instead of a separate section.
+- **At a glance in the sidebar:** the current run or the next one, a dot for each connection, and drive
+  health.
+- **Replacements:** a *Completed* filter (verified and cleared), plus *In progress* and *Undone*;
+  clearer status names.
+- **Appearance:** follow Windows, or always light or dark (Settings > General). Switches immediately.
+- Fixed a rare crash: Python's garbage collector could free a Qt window on a scan thread. Cycles are
+  now collected on the window's thread only.
+
 ## 0.1.14
 
 - **The scroll wheel no longer changes fields you haven't clicked.** Fields that had focus without

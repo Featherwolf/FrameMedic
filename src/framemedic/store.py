@@ -41,7 +41,8 @@ _MIGRATIONS = {
     "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL")],
     "actions": [("stage", "TEXT")],
     "files": [("hash", "TEXT"), ("hash_at", "REAL"), ("hash_status", "TEXT"), ("hash_detail", "TEXT"),
-              ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT")],
+              ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT"),
+              ("queued", "TEXT"), ("queued_at", "REAL")],
 }
 
 
@@ -95,6 +96,49 @@ def reset_checks(con, where: str, params=()) -> int:
                           deep_status=NULL, deep_detail=NULL, deep_errors=NULL, hash_status=NULL,
                           hash_detail=NULL, verdict=NULL WHERE {where}""",
                       params)
+    con.commit()
+    return cur.rowcount
+
+
+def queue_recheck(con, pkeys: list[str]) -> tuple[int, int]:
+    """Ask for these files to be checked again at the start of the next run. Files already waiting (or being
+    checked again) are left alone, so asking twice never queues the work twice. Returns (queued, already)."""
+    already = 0
+    queued = 0
+    for k in pkeys:
+        r = con.execute("SELECT queued FROM files WHERE pkey=?", (k,)).fetchone()
+        if not r:
+            continue
+        if r["queued"] in ("recheck", "rechecking"):
+            already += 1
+            continue
+        con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=?", (now(), k))
+        queued += 1
+    con.commit()
+    return queued, already
+
+
+def cancel_queued(con, pkeys: list[str]) -> int:
+    """Withdraw a queued re-check that hasn't started yet."""
+    q = ",".join("?" * len(pkeys))
+    cur = con.execute(f"UPDATE files SET queued=NULL, queued_at=NULL WHERE queued='recheck' AND pkey IN ({q})",
+                      list(pkeys))
+    con.commit()
+    return cur.rowcount
+
+
+def start_queued_rechecks(con) -> int:
+    """At the start of a run: files queued for a re-check lose their old results and go first."""
+    n = reset_checks(con, "queued='recheck'")
+    con.execute("UPDATE files SET queued='rechecking' WHERE queued='recheck'")
+    con.commit()
+    return n
+
+
+def finish_rechecks(con) -> int:
+    """Re-checks whose checks are complete (deep check done, or the quick check already found it broken)."""
+    cur = con.execute("UPDATE files SET queued=NULL, queued_at=NULL WHERE queued='rechecking' AND probe_at IS NOT "
+                      "NULL AND (deep_status IS NOT NULL OR probe_status NOT IN ('ok','suspect'))")
     con.commit()
     return cur.rowcount
 

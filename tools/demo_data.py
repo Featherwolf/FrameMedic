@@ -121,6 +121,11 @@ def main():
                           (r"D:\Media\Movies\Snowline (2021)\snowline.r00", "leftover", 50_000_000)):
         con.execute("INSERT OR REPLACE INTO junk VALUES(?,?,?,?,?,?,?)",
                     (os.path.normcase(p), p, os.path.dirname(p), kind, size, now - 86400 * 3, now - 86400 * 3))
+    # a few requests waiting for the next run, so the Files page shows its Scheduled column in use
+    con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey IN "
+                "(SELECT pkey FROM files WHERE verdict='suspect' ORDER BY mtime DESC LIMIT 2)", (time.time(),))
+    con.execute("UPDATE files SET user_override='replace' WHERE pkey IN (SELECT pkey FROM files WHERE "
+                "verdict='corrupt' AND pkey NOT IN (SELECT pkey FROM actions) ORDER BY mtime DESC LIMIT 1)")
     con.commit()
     print("demo data in", os.path.abspath(home))
 

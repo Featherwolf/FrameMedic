@@ -69,6 +69,15 @@ class MainWindow(QMainWindow):
         self.nav.addItem("About")
         self.nav.currentRowChanged.connect(self.show_page)
         sl.addWidget(self.nav, 1)
+        from .sidebar import StatusBlock
+        self.side_status = StatusBlock()          # at a glance: the run, the connections, the drives
+        box = QVBoxLayout()
+        box.setContentsMargins(10, 0, 10, 6)
+        box.addWidget(self.side_status)
+        sl.addLayout(box)
+        self.findings: list[dict] = []
+        self._run_text = ""
+        self._glance_at = 0.0
         sup = QPushButton("\u2665  Support FrameMedic")
         sup.setObjectName("supportLink")
         sup.setCursor(Qt.PointingHandCursor)
@@ -82,16 +91,24 @@ class MainWindow(QMainWindow):
         self.run_btn = QPushButton("Run now")
         self.run_btn.setObjectName("primary")
         m = QMenu(self.run_btn)
-        m.addAction("Quick check everything now (fast first pass)",
-                    lambda: self.start_scan(respect_hours=False, quick_only=True))
-        m.addAction("Run now, ignoring active hours", lambda: self.start_scan(respect_hours=False))
-        m.addAction("Run now within active hours", lambda: self.start_scan(respect_hours=True))
-        m.addAction("Run report-only", lambda: self.start_scan(report_only=True, respect_hours=False))
-        m.addAction("Quick sample: 200 random files, report-only",
+        m.addSection("What to run now")
+        for label, only, tip in (
+                ("Full run", "full", "Quick checks, deep checks and checksums, then replacements"),
+                ("Quick checks only", "quick", "Does each file open, with video and a real length? Fast."),
+                ("Deep checks only", "deep", "Decode samples of files already quick-checked"),
+                ("Checksums only", "checksums", "Take and re-verify checksums (silent corruption)")):
+            a = m.addAction(label, lambda o=only: self.start_scan(respect_hours=False, only=o))
+            a.setToolTip(tip)
+        m.addSeparator()
+        m.addAction("Sample: 200 random files (report only)",
                     lambda: self.start_scan(True, sample=200, respect_hours=False))
+        m.addAction("Full run, report only (no replacements)",
+                    lambda: self.start_scan(report_only=True, respect_hours=False))
+        m.addAction("Full run, stopping at the end of active hours", lambda: self.start_scan(respect_hours=True))
+        m.setToolTipsVisible(True)
         self.run_btn.clicked.connect(self.run_clicked)
         self.run_menu = QPushButton("")
-        self.run_menu.setToolTip("More ways to run")
+        self.run_menu.setToolTip("Choose what to run: quick, deep, checksums, a sample...")
         self.run_menu.setMenu(m)
         self.run_menu.setFixedWidth(34)
         self.stop_btn = QPushButton("Stop")
@@ -134,11 +151,18 @@ class MainWindow(QMainWindow):
         d.start_first_scan = lambda: self.start_scan(respect_hours=False, quick_only=True)
         d.open_update = lambda: self.open_updater(self._update_info)
         d.refresh_again = self.refresh_current
-        d.fix_task = self.fix_task
+        d.fix_task = lambda: self.fix_task()
+        d.dismiss_tip = self.dismiss_tip
         d.on_refresh_request = lambda: self.stack.currentIndex() == 0 and self.refresh_current()
         for k in ("files", "replacements", "connections", "settings"):
             self.pages[k].changed.connect(self.settings_changed)
         self.pages["connections"].changed.connect(self.check_connections)
+        self.pages["settings"].theme_changed.connect(self.apply_theme)
+        try:      # following Windows: switch when Windows does
+            QApplication.instance().styleHints().colorSchemeChanged.connect(
+                lambda *_: theme.chosen_mode() == "system" and self.apply_theme())
+        except (AttributeError, RuntimeError):
+            pass
         self.pages["connections"].retry = self.check_connections
         self.pages["replacements"].retry = self.check_connections
         self.pages["replacements"].open_connections = lambda: self.go_to("connections")
@@ -203,6 +227,7 @@ class MainWindow(QMainWindow):
     def settings_changed(self):
         self._ctx = None
         self.refresh_current()
+        self.update_badges()
 
     def show_page(self, i):
         self.stack.setCurrentIndex(i)
@@ -269,11 +294,18 @@ class MainWindow(QMainWindow):
         elif box.clickedButton() is ignore:
             self.start_scan(respect_hours=False)
 
-    def start_scan(self, report_only=False, sample=None, respect_hours=False, quick_only=False):
+    def start_scan(self, report_only=False, sample=None, respect_hours=False, quick_only=False, only=None):
         if self.worker and self.worker.isRunning():
+            self.phase.setText("A scan is already running.")
+            return
+        if engine.run_active():
+            info(self, "Scan running", "The nightly run is going right now, so another scan can't start on top "
+                                       "of it. Stop it from the notification-area menu, or wait for it to finish.")
             return
         self.worker = ScanWorker(report_only=report_only, sample=sample, respect_hours=respect_hours,
-                                 quick_only=quick_only)
+                                 quick_only=quick_only, only=only)
+        self._run_text = {"quick": "Quick checks", "deep": "Deep checks", "checksums": "Checksums"}.get(
+            only or ("quick" if quick_only else ""), "Scanning")
         self.worker.progress.connect(self.on_progress)
         self.worker.finished_ok.connect(self.on_done)
         self.worker.failed.connect(self.on_fail)
@@ -303,6 +335,8 @@ class MainWindow(QMainWindow):
     def on_progress(self, phase, done, total, current):
         from .tray_run import describe
         self._update_tray("scanning, " + describe(phase, done, total, current))
+        self._run_text = describe(phase, done, total, current)
+        self.update_glance(force=False)
         names = {"inventory": "Listing files", "plex": "Asking Plex", "drives": "Drive health",
                  "replace": "Replacements", "paused": "Paused", "done": "Finished", "stopping": "Stopping"}
         self.phase.setText(names.get(phase, phase) + (f"  {done:,}/{total:,}" if total else ""))
@@ -462,7 +496,7 @@ class MainWindow(QMainWindow):
             self.install_btn.setEnabled(True)
             error(self, "Install FrameMedic", f"Couldn't get the installer: {e}")
 
-        run_job(self, work, on_done=done, on_fail=fail)
+        run_job(self, work, key="install", on_done=done, on_fail=fail)
 
     # ---- connection health and sidebar badges
     def check_connections(self):
@@ -532,8 +566,113 @@ class MainWindow(QMainWindow):
             elif other and not os.path.exists(other):
                 flag("settings", "The scheduled task starts a copy of FrameMedic that no longer exists")
         if out:
-            flag("dashboard", "See the notices and Setup check")
+            flag("dashboard", "See the notices on the dashboard")
         return out
+
+    def apply_theme(self):
+        """Re-style the whole window for the chosen light/dark mode and redraw what paints its own colours."""
+        theme.apply(QApplication.instance())
+        for key, page in self.pages.items():
+            if key == "dashboard":
+                continue
+            if hasattr(page, "reload"):
+                try:
+                    page.reload()
+                except Exception as e:
+                    engine.log.info("restyle %s: %s", key, e)
+        self.refresh_current()
+        self.update_glance()
+        for wdg in self.findChildren(QWidget):
+            wdg.update()
+
+    # ---- sidebar: at a glance, and Needs attention
+    def update_glance(self, force: bool = True):
+        import datetime as dt
+        import time as _t
+        from .. import active_hours, smart
+        from .sidebar import dot
+        if not force and _t.monotonic() - self._glance_at < 2:
+            return
+        self._glance_at = _t.monotonic()
+        st, t = theme.current["status"], theme.current
+        grey = st.get("pending", t["ink2"])
+        lines = []
+        mine = bool(self.worker and self.worker.isRunning())
+        if mine:
+            lines.append((f"{dot(t['accent'])} {self._run_text or 'Scanning'}", "A scan is running"))
+        elif engine.run_active():
+            lines.append((f"{dot(t['accent'])} Nightly run in progress", "Started by the scheduled task"))
+        else:
+            sch = settings_mod.load()["schedule"]
+            if sch.get("enabled"):
+                nxt = active_hours.next_start(dt.datetime.now(), sch["start_at"])
+                days = (nxt.date() - dt.date.today()).days
+                day = "today" if days == 0 else "tomorrow" if days == 1 else nxt.strftime("%a")
+                lines.append((f"{dot(grey)} Next run {day} {nxt:%H:%M}", "Automatic runs are on"))
+            else:
+                lines.append((f"{dot(grey)} Automatic runs off", "Turn them on in Settings > General"))
+        s = settings_mod.load()
+        parts, tips = [], []
+        items = [(c["id"], c["name"]) for c in s["connections"] if c.get("enabled", True)]
+        if s["plex"].get("enabled"):
+            items.append(("plex", "Plex"))
+        for cid, name in items:
+            h = self.health.get(cid) if not getattr(self, "_demo", False) else {"ok": True}
+            color = grey if h is None else (st["ok"] if h.get("ok") else st["corrupt"])
+            parts.append(f"{dot(color)} {name}")
+            tips.append(f"{name}: " + ("not checked yet" if h is None else "connected" if h.get("ok")
+                                        else h.get("problem", "can't connect")))
+        lines.append(("&nbsp; ".join(parts) or f"{dot(grey)} No connections", "\n".join(tips)))
+        try:
+            ds = smart.latest(self.con)
+        except Exception:
+            ds = []
+        if ds:
+            bad = [d for d in ds if d["status"] == "failing"]
+            warn = [d for d in ds if d["status"] == "warning"]
+            color = st["corrupt"] if bad else st["suspect"] if warn else st["ok"]
+            text = (f"{len(bad)} drive(s) failing" if bad else f"{len(warn)} drive warning(s)" if warn
+                    else f"{len(ds)} drives healthy")
+            lines.append((f"{dot(color)} {text}", "\n".join(f"{d['disk']}: {d['status']}" for d in ds)))
+        else:
+            lines.append((f"{dot(grey)} Drives not checked yet", "Checked at the start of each run"))
+        self.side_status.set_lines(lines)
+
+    def refresh_findings(self):
+        """The Setup check, worked out in the background (it reads the whole library summary)."""
+        from .worker import run_job
+        ctx = self.ctx()
+        s = settings_mod.load()
+
+        def work():
+            from .. import advisor, reports, store
+            con = store.connect()
+            try:
+                summary = reports.summary(con, ctx)
+            finally:
+                con.close()
+            if not advisor.task_cache_fresh():
+                advisor._task_status()
+            return advisor.findings(s, ctx, summary, check_task=True)
+        run_job(self, work, key="findings", on_done=self._set_findings,
+                on_fail=lambda e: engine.log.info("setup check: %s", e))
+
+    def _set_findings(self, found: list[dict]):
+        """The Setup check's results show as dashboard notices (problems, warnings, tips)."""
+        if [(f["level"], f["text"]) for f in found] == [(f["level"], f["text"]) for f in self.findings]:
+            return
+        self.findings = found
+        self.pages["dashboard"].findings = found
+        if self.stack.currentIndex() == 0:
+            self.refresh_current()
+
+    def dismiss_tip(self, tip_id: str):
+        s = settings_mod.load()
+        d = s["ui"].setdefault("dismissed_tips", [])
+        if tip_id not in d:
+            d.append(tip_id)
+        settings_mod.save(s)
+        self.refresh_findings()
 
     def update_badges(self):
         from .widgets import ERROR_ROLE
@@ -542,6 +681,11 @@ class MainWindow(QMainWindow):
                 self._update_tray()
             except Exception:
                 pass
+        try:
+            self.update_glance()
+        except Exception as e:
+            engine.log.info("sidebar status: %s", e)
+        self.refresh_findings()
         try:
             errs = self.page_errors()
         except Exception as e:  # badges must never take the window down
@@ -570,7 +714,8 @@ class MainWindow(QMainWindow):
             else:
                 engine.log.info("scheduled task now starts %s", scheduler.launch_command()[0])
             self.refresh_current()
-        run_job(self, lambda: scheduler.install_from_settings(sch), on_done=done,
+            self.update_badges()
+        run_job(self, lambda: scheduler.install_from_settings(sch), key="fix-task", on_done=done,
                 on_fail=lambda e: error(self, "Scheduled task", str(e)))
 
     def startup_task_repair(self):
@@ -582,7 +727,7 @@ class MainWindow(QMainWindow):
                 engine.log.info(msg)
                 advisor.refresh_task_status()
                 self.refresh_current()
-        run_job(self, lambda: scheduler.auto_repair(settings_mod.load()["schedule"]), on_done=done,
+        run_job(self, lambda: scheduler.auto_repair(settings_mod.load()["schedule"]), key="task-repair", on_done=done,
                 on_fail=lambda e: engine.log.info("scheduled task check: %s", e))
 
     # ---- updates
@@ -607,7 +752,7 @@ class MainWindow(QMainWindow):
                 self.set_update_available(cached)
             return
         from .worker import run_job
-        run_job(self, updater.latest, on_done=lambda info: self.set_update_available(updater.pending_update()),
+        run_job(self, updater.latest, key="update-check", on_done=lambda info: self.set_update_available(updater.pending_update()),
                 on_fail=lambda e: engine.log.info("update check: %s", e))
 
     def open_updater(self, info):
@@ -655,6 +800,11 @@ class MainWindow(QMainWindow):
         mine = bool(self.worker and self.worker.isRunning())
         background = not mine and engine.run_active()
         self.tray_run.setText("Stop the scan" if mine else "Run now")
+        if not mine:
+            self.run_btn.setEnabled(not background)
+            self.run_menu.setEnabled(not background)
+            self.run_btn.setToolTip("The nightly run is going; it can be stopped from the notification-area menu"
+                                    if background else "")
         self.tray_run.setEnabled(not background)
         self.tray_quick.setEnabled(not mine and not background)
         self.tray_stop_bg.setVisible(background)
@@ -759,6 +909,12 @@ def main() -> int:
     app.setWindowIcon(icon.app_icon())
     theme.apply(app)
     w = MainWindow()
+    # Python's garbage collector may run on any thread, e.g. a scan's worker thread; if it frees a Qt widget
+    # there, Qt crashes. So cycles are collected here, on the window's thread, every few seconds instead.
+    import gc
+    gc.disable()
+    w._gc_timer = QTimer(w, interval=5000, timeout=lambda: gc.collect())
+    w._gc_timer.start()
     w._instance = instance
     w._show_watch = QTimer(w, interval=400, timeout=lambda: instance.show_requested() and w.show_window())
     w._show_watch.start()
@@ -772,6 +928,8 @@ def shutdown_window(w) -> None:
     """Let background helpers (tool and connection checks) finish before Qt goes away; a thread still
     running at exit makes Qt abort, which Windows reports as a crash."""
     from PySide6.QtCore import QThread
+    for tm in w.findChildren(QTimer):          # no new background work from here on
+        tm.stop()
     for t in w.findChildren(QThread):
         if t.isRunning():
             t.wait(15000)

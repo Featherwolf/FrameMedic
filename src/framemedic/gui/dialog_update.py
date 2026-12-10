@@ -86,7 +86,7 @@ class UpdateDialog(QDialog):
         self.text.setText(f"You have FrameMedic {__version__}.")
         self.stack.setCurrentIndex(0)
         self._set_buttons(("Cancel", self.reject, False))
-        run_job(self, updater.latest, on_done=self.show_result, on_fail=self._error)
+        run_job(self, updater.latest, key="latest", on_done=self.show_result, on_fail=self._error)
 
     def show_result(self, info: dict):
         self.info = info
@@ -128,7 +128,7 @@ class UpdateDialog(QDialog):
         self._set_buttons(("Cancel", self.cancel.set, False))
         run_job(self, lambda: updater.download(self.info, lambda d, t: self._progress.emit(d, t), self.cancel,
                                                kind=self.kind),
-                on_done=self.downloaded, on_fail=self._error)
+                key="download", on_done=self.downloaded, on_fail=self._error)
 
     def _on_progress(self, done, total):
         if total:

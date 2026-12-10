@@ -46,7 +46,7 @@ class DashboardPage(QWidget):
         self.setup_rows = QVBoxLayout()
         self.setup_rows.setSpacing(6)
         self.setup_card.lay.addLayout(self.setup_rows)
-        lay.addWidget(self.setup_card)
+        self.setup_card.hide()          # the Setup check lives in the sidebar now
 
         grid = QGridLayout()
         grid.setSpacing(12)
@@ -131,6 +131,9 @@ class DashboardPage(QWidget):
         self.update_info = None
         self._show_all_banners = False
         self.refresh_again = None
+        self.findings: list[dict] = []       # the Setup check's results (worked out in the background)
+        self.fix_task = None
+        self.dismiss_tip = None
         self.fix_task = None
         self.on_refresh_request = None
 
@@ -165,86 +168,39 @@ class DashboardPage(QWidget):
             bits.append(f"checksums {t['hash_mb_s']:.0f} MB/s")
         self.tiles["speed"].set(main + (" per file" if t.get("deep") else ""), "  ·  ".join(bits))
 
-    def _fill_setup(self, s, ctx):
-        from .. import advisor, settings as settings_mod
-        from . import theme
-        from .worker import run_job
-        while self.setup_rows.count():
-            item = self.setup_rows.takeAt(0)
-            if item.widget():
-                item.widget().hide()
-                item.widget().deleteLater()
-        if ctx is None:
-            self.setup_card.hide()
-            return
-        fresh = advisor.task_cache_fresh()
-        found = advisor.findings(settings_mod.load(), ctx, s, check_task=fresh)
-        if not fresh and not getattr(self, "_task_job", False):
-            self._task_job = True
+    MAX_BANNERS = 3
+    NOTICE_ORDER = {"err": 0, "warn": 1, "update": 2, "info": 3, "tip": 4}
+    PAGE_BUTTONS = {"connections": "Open Connections", "settings": "Open Settings", "drives": "Open Drives",
+                    "logs": "Open Activity log", "settings:tools": "Open Tools", "fix:task": "Point it here"}
 
-            def again(_=None):
-                self._task_job = False
-                if self.on_refresh_request:
-                    self.on_refresh_request()
-            run_job(self, advisor._task_status, on_done=again, on_fail=lambda e: again())
-        colors = {"problem": theme.current["status"]["corrupt"], "warning": theme.current["status"]["suspect"],
-                  "tip": theme.current["accent"]}
-        names = {"problem": "Problem", "warning": "Warning", "tip": "Tip"}
-        pages = {"connections": "Connections", "settings": "Settings", "drives": "Drives", "logs": "Activity log",
-                 "settings:tools": "Tools"}
-        if not found:
-            ok = QLabel(f"<span style='color:{theme.current['status']['ok']}'>●</span> The setup looks good.")
-            ok.setTextFormat(Qt.RichText)
-            self.setup_rows.addWidget(ok)
-        for f in found[:12]:
-            row = QWidget()
-            h = QHBoxLayout(row)
+    def _finding_notices(self) -> list:
+        """Setup check results as notices: problems, warnings and tips, each with its button."""
+        out = []
+        for f in self.findings:
+            kind = {"problem": "err", "warning": "warn", "tip": "tip"}.get(f["level"], "info")
+            w = QWidget()
+            h = QHBoxLayout(w)
             h.setContentsMargins(0, 0, 0, 0)
-            tag = QLabel(names[f["level"]])
-            ink = "#0b0b0b" if f["level"] == "warning" else "#ffffff"
-            if f["level"] == "tip":
-                ink = theme.current["accent_ink"]
-            tag.setStyleSheet(f"background:{colors[f['level']]}; color:{ink}; border-radius:9px; padding:1px 8px; "
-                              "font-weight:600;")
-            tag.setFixedWidth(78)
-            tag.setAlignment(Qt.AlignCenter)
-            h.addWidget(tag, 0, Qt.AlignTop)
-            txt = QLabel(f["text"])
-            txt.setWordWrap(True)
-            h.addWidget(txt, 1)
+            h.setSpacing(6)
+            label = ("Tip: " if f["level"] == "tip" else "") + f["text"]
+            h.addWidget(banner(label, {"err": "err", "warn": "warn"}.get(kind, "info")), 1)
+            page = f.get("page")
+            if page in self.PAGE_BUTTONS:
+                b = QPushButton(self.PAGE_BUTTONS[page])
+                if page == "fix:task":
+                    b.clicked.connect(lambda: self.fix_task and self.fix_task())
+                else:
+                    b.clicked.connect(lambda _=False, p=page: self.navigate.emit(p))
+                h.addWidget(b, 0, Qt.AlignVCenter)
             if f["level"] == "tip" and f.get("id"):
                 x = QPushButton("\u2715")
                 x.setObjectName("dismiss")
                 x.setFixedSize(26, 26)
-                x.setToolTip("Dismiss this tip; it won't come back (Settings > General can bring tips back)")
-                x.clicked.connect(lambda _=False, tid=f["id"]: self._dismiss_tip(tid))
-            else:
-                x = None
-            if f.get("page") == "fix:task":
-                b = QPushButton("Point it here" if "different copy" in f["text"] else "Create it")
-                b.setToolTip("Set the nightly task to start this copy of FrameMedic with your current active hours")
-                b.clicked.connect(lambda: self.fix_task and self.fix_task())
-                h.addWidget(b, 0, Qt.AlignTop)
-            elif f.get("page") in pages:
-                b = QPushButton(f"Open {pages[f['page']]}")
-                b.clicked.connect(lambda _=False, p=f["page"]: self.navigate.emit(p))
-                h.addWidget(b, 0, Qt.AlignTop)
-            if x is not None:
-                h.addWidget(x, 0, Qt.AlignTop)
-            self.setup_rows.addWidget(row)
-        self.setup_card.show()
-
-    def _dismiss_tip(self, tip_id: str):
-        from .. import settings as settings_mod
-        s = settings_mod.load()
-        d = s["ui"].setdefault("dismissed_tips", [])
-        if tip_id not in d:
-            d.append(tip_id)
-        settings_mod.save(s)
-        self.refresh_again and self.refresh_again()
-
-    MAX_BANNERS = 3
-    NOTICE_ORDER = {"err": 0, "warn": 1, "update": 2, "info": 3}
+                x.setToolTip("Dismiss this tip; it won't come back")
+                x.clicked.connect(lambda _=False, tid=f["id"]: self.dismiss_tip and self.dismiss_tip(tid))
+                h.addWidget(x, 0, Qt.AlignVCenter)
+            out.append((kind, w))
+        return out
 
     def _show_notices(self, notices):
         """At most MAX_BANNERS, most serious first (problems, warnings, updates, then information). The
@@ -388,6 +344,7 @@ class DashboardPage(QWidget):
             go.clicked.connect(lambda: self.start_first_scan and self.start_first_scan())
             h.addWidget(go)
             notices.append(("info", w))
+        notices += self._finding_notices()
         if self.update_info:
             from .. import __version__
             w = QWidget()
@@ -405,7 +362,6 @@ class DashboardPage(QWidget):
         self.tiles["probed"].set(f"{100 * s['probed'] / max(tot, 1):.0f}%", f"{s['probed']:,} files")
         self.tiles["deep"].set(f"{100 * s['deep'] / max(tot, 1):.0f}%", f"{s['deep']:,} files")
         self._fill_speed(s)
-        self._fill_setup(s, ctx)
         self.tiles["hashed"].set(f"{100 * s['hashed'] / max(tot, 1):.0f}%",
                                  f"{s['hashed']:,} files" + (f", {s['bitrot']} changed" if s["bitrot"] else ""))
         nj = sum(s["junk"].values())

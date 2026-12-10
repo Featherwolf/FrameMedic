@@ -73,12 +73,19 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
 - **Dashboard.** Health at a glance, a per-library breakdown, problems found and fixed per night,
   checksum and deep-check coverage, and the average time to scan a file with an estimate of how many
   nights are left.
-- **Setup check.** The dashboard lists anything wrong or worth improving, each with a button to the
-  page that fixes it. For example:
+- **Setup check.** Dashboard notices point out anything wrong or worth improving, each with a button
+  to the page that fixes it (tips can be dismissed). For example:
   - a missing API key or an unreachable folder
   - a scheduled task that's missing or points at an old copy
   - a slow backlog, or GPU decoding switched off
   - low disk space or a drive warning
+- **At a glance.** The sidebar shows the current run or the next one, a coloured dot for each
+  connection, and drive health.
+- **Run what you need.** Run now offers a full run, quick checks only, deep checks only, checksums
+  only, or a sample of random files.
+- **Act on many files at once.** Tick files on the Files page; a *Scheduled* column shows what's
+  queued for them, and nothing can be queued twice.
+- **Light or dark.** Follows Windows, or pick one in Settings.
 - **Lives in the notification area.** Closing the window keeps FrameMedic running near the clock, so a
   scan carries on; right-click the icon to open it, run or stop a scan, or quit. The nightly run shows
   the icon too, with its progress and a Stop option.
@@ -195,7 +202,7 @@ turned on automatic runs.
 ## Command line
 
 ```
-FrameMedic.exe run [--quick] [--report-only] [--ignore-hours] [--minutes N] [--sample N] [--no-tray]
+FrameMedic.exe run [--only full|quick|deep|checksums] [--report-only] [--ignore-hours] [--minutes N] [--sample N] [--no-tray]
 FrameMedic.exe status
 FrameMedic.exe check "D:\TV\Show\Season 1\file.mkv"
 FrameMedic.exe export html|pdf|csv [--what flagged|all|replacements|runs|junk] [--out FILE]

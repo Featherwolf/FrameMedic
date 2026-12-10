@@ -82,4 +82,4 @@ class DrivesPage(QWidget):
             self.btn.setText("Check now")
             self.reload()
 
-        run_job(self, work, on_done=done, on_fail=lambda e: (done(), self.when.setText(f"Check failed: {e}")))
+        run_job(self, work, key="smart", on_done=done, on_fail=lambda e: (done(), self.when.setText(f"Check failed: {e}")))

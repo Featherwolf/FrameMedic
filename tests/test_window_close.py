@@ -83,8 +83,22 @@ class TestWindowClose(unittest.TestCase):
     def test_dismissed_tip_is_saved(self):
         from framemedic import settings
         w = self.gapp.MainWindow()
-        w.pages["dashboard"]._dismiss_tip("plex_off")
+        w.dismiss_tip("plex_off")
         self.assertIn("plex_off", settings.load()["ui"]["dismissed_tips"])
+        w.quit_app(force=True)
+        self._done(w)
+
+
+    def test_appearance_switches_straight_away(self):
+        from framemedic.gui import theme
+        w = self.gapp.MainWindow()
+        combo = w.pages["settings"].widgets[("ui", "theme")]
+        combo.setCurrentIndex(combo.findData("dark"))
+        self.assertEqual(theme.current["page"], theme.DARK["page"])
+        combo.setCurrentIndex(combo.findData("light"))
+        self.assertEqual(theme.current["page"], theme.LIGHT["page"])
+        from framemedic import settings
+        self.assertEqual(settings.load()["ui"]["theme"], "light")
         w.quit_app(force=True)
         self._done(w)
 

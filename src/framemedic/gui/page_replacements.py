@@ -11,12 +11,17 @@ from .. import engine
 from ..util import fmt_ts, human_size
 from .widgets import Card, alert_row, confirm, error, info, page_header
 
-STATUS_TEXT = {"pending": "Waiting for download", "replaced": "Downloaded, waiting for its check",
-               "verified": "Replaced and verified", "superseded": "Replacement was bad too",
-               "needs_attention": "Needs attention", "resolved": "Resolved", "restored": "Restored by you",
-               "purged": "Quarantine cleared", "failed": "Failed"}
-FILTERS = [("Open (in progress + attention)", ("pending", "replaced", "needs_attention")),
-           ("Needs attention", ("needs_attention",)), ("Verified", ("verified",)),
+STATUS_TEXT = {"pending": "Waiting for download", "in_progress": "Replacing",
+               "replaced": "Downloaded, waiting for its check",
+               "verified": "Done: new copy passed its check", "purged": "Done: quarantine cleared",
+               "resolved": "Done: resolved", "superseded": "New copy was bad too; replaced again",
+               "needs_attention": "Needs attention", "failed": "Failed", "restored": "Undone: restored by you",
+               "rolled_back": "Undone: interrupted and rolled back"}
+FILTERS = [("Open (in progress + attention)", ("pending", "in_progress", "replaced", "needs_attention", "failed")),
+           ("In progress", ("pending", "in_progress", "replaced")),
+           ("Needs attention", ("needs_attention", "failed")),
+           ("Completed", ("verified", "purged", "resolved")),
+           ("Undone or replaced again", ("restored", "rolled_back", "superseded")),
            ("Everything", None)]
 
 

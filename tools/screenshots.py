@@ -77,6 +77,12 @@ def main():
                 app.processEvents()
             dlg.grab().save(os.path.join(out, f"{name}{suffix}.png"))
             dlg.close()
+        m = w.run_menu.menu()                      # the Run menu
+        m.popup(w.run_menu.mapToGlobal(w.run_menu.rect().topRight()))
+        for _ in range(10):
+            app.processEvents()
+        m.grab().save(os.path.join(out, f"run-menu{suffix}.png"))
+        m.hide()
         sp = w.pages["settings"]
         w.go_to("settings")
         for i in range(sp.tabs.count()):

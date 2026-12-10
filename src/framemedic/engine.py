@@ -375,9 +375,9 @@ def mark_interrupted_runs(con) -> int:
 
 
 SEASON_DIR = re.compile(r"^(season|series|specials|s\d{1,2}\b|staffel|saison|temporada)", re.I)
-RISK_WEIGHTS = {"plex": 100, "probe_suspect": 60, "runtime": 50, "corrupt_neighbour": 40,
+RISK_WEIGHTS = {"requested": 1000, "plex": 100, "probe_suspect": 60, "runtime": 50, "corrupt_neighbour": 40,
                 "low_bitrate": 35, "probe_warnings": 30, "corrupt_in_show": 20}
-RISK_TEXT = {"plex": "Plex couldn't analyse it", "probe_suspect": "the quick check found something odd",
+RISK_TEXT = {"requested": "you asked for it to be checked again", "plex": "Plex couldn't analyse it", "probe_suspect": "the quick check found something odd",
              "runtime": "shorter than its expected runtime", "corrupt_neighbour": "another file in its folder is corrupt",
              "low_bitrate": "much lower bitrate than the rest of its folder",
              "probe_warnings": "ffprobe printed warnings", "corrupt_in_show": "the same show has corrupt files"}
@@ -386,7 +386,8 @@ RISK_TEXT = {"plex": "Plex couldn't analyse it", "probe_suspect": "the quick che
 def risk_scores(con, pkeys: list[str] | None = None) -> dict[str, tuple[int, list[str]]]:
     """{pkey: (score, reasons)} from what the quick checks already know. Higher = more likely broken,
     so it is deep-checked sooner. Files with no warning signs score 0."""
-    rows = con.execute("SELECT pkey, path, size, duration, verdict, probe_status, info, plex_flag, meta_status "
+    rows = con.execute("SELECT pkey, path, size, duration, verdict, probe_status, info, plex_flag, meta_status, "
+                       "queued "
                        "FROM files").fetchall()
     def show_of(d: str) -> str | None:
         return os.path.dirname(d) if SEASON_DIR.match(os.path.basename(d)) else None
@@ -413,6 +414,8 @@ def risk_scores(con, pkeys: list[str] | None = None) -> dict[str, tuple[int, lis
         if want is not None and k not in want:
             continue
         reasons = []
+        if r["queued"] == "rechecking":
+            reasons.append("requested")
         if r["plex_flag"]:
             reasons.append("plex")
         if r["probe_status"] == "suspect":
@@ -445,7 +448,8 @@ def risk_order(con, pkeys: list[str], mtimes: dict[str, float] | None = None) ->
 
 
 def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = None,
-               record: RunRecord | None = None, stats: dict | None = None, quick_only: bool = False) -> dict:
+               record: RunRecord | None = None, stats: dict | None = None, quick_only: bool = False,
+               kinds: set | None = None) -> dict:
     """Quick + deep checks in priority order until done or the budget expires.
 
     When the budget expires no new checks start; in-flight ones get `grace_minutes` to finish, then
@@ -475,7 +479,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         sql = f"SELECT pkey FROM files WHERE ((probe_status IN ('ok','suspect') AND deep_status IS NULL){recheck})"
         params: list = []
         if new_only:
-            sql += " AND (mtime>=? OR plex_flag IS NOT NULL)"
+            sql += " AND (mtime>=? OR plex_flag IS NOT NULL OR queued='rechecking')"
             params.append(newcut)
         keys = [r[0] for r in con.execute(sql + s_where + " ORDER BY (plex_flag IS NULL), mtime DESC",
                                           (*params, *s_params))]
@@ -499,8 +503,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                                           "AND hash_at < ?" + s_where + " ORDER BY hash_at", (verify_cut, *s_params))]
 
     phases = [
-        ("probe", lambda: q("SELECT pkey FROM files WHERE probe_status IS NULL AND mtime<? "
-                            "AND (mtime>=? OR plex_flag IS NOT NULL)", (agecut, newcut)), True),
+        ("probe", lambda: q("SELECT pkey FROM files WHERE probe_status IS NULL AND (queued='rechecking' OR "
+                            "(mtime<? AND (mtime>=? OR plex_flag IS NOT NULL)))", (agecut, newcut)), True),
         ("deep", lambda: deep_queue(True), True),
         ("hash", lambda: hash_queue(True), True),
         ("probe", lambda: q("SELECT pkey FROM files WHERE probe_status IS NULL AND mtime<? AND mtime<? "
@@ -510,7 +514,9 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         ("hash", lambda: hash_queue(False), False),
     ]
     if quick_only:
-        phases = [p for p in phases if p[0] == "probe"]
+        kinds = {"probe"}
+    if kinds:
+        phases = [p for p in phases if p[0] in kinds]
     workers = max(1, int(cfg["schedule"]["workers"]))
     grace = 60 * float(cfg["schedule"].get("grace_minutes", 3))
     pool = cf.ThreadPoolExecutor(max_workers=workers)
@@ -1038,8 +1044,12 @@ def remaining_work(con) -> dict:
                                      "AND deep_status IS NULL").fetchone()[0]}
 
 
+RUN_KINDS = {"full": None, "quick": {"probe"}, "deep": {"deep"}, "checksums": {"hash", "verify"}}
+
+
 def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
-        sample: int | None = None, respect_hours: bool = True, quick_only: bool = False) -> dict:
+        sample: int | None = None, respect_hours: bool = True, quick_only: bool = False,
+        only: str | None = None) -> dict:
     """One run. With respect_hours (the scheduled task), work stops at the end of FrameMedic active
     hours and continues at the next window; outside active hours it does nothing."""
     ctx.validate()
@@ -1097,7 +1107,15 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                 except ApiError as e:
                     outcomes.append({"outcome": "braked", "note": f"Sonarr/Radarr error: {e}"})
             rec.save(stats, force=True)
-            run_checks(con, ctx, budget, keys, rec, stats, quick_only=quick_only)
+            if quick_only:
+                only = "quick"
+            n = store.start_queued_rechecks(con)
+            if n:
+                log.info("%d file(s) you asked to check again go first", n)
+            run_checks(con, ctx, budget, keys, rec, stats, kinds=RUN_KINDS.get(only or "full"))
+            store.finish_rechecks(con)
+            if only and only != "full":
+                stats["only"] = only
             if quick_only:
                 stats["quick_only"] = True
             try:
