@@ -210,7 +210,10 @@ def hold_app_mutex() -> None:
     if os.name != "nt" or _mutex_handle:
         return
     try:
-        _mutex_handle = ctypes.windll.kernel32.CreateMutexW(None, False, APP_MUTEX)
+        # Local\ for this session, Global\ so an installer in another session (e.g. a run while nobody is
+        # logged in) sees it too
+        _mutex_handle = [ctypes.windll.kernel32.CreateMutexW(None, False, APP_MUTEX),
+                         ctypes.windll.kernel32.CreateMutexW(None, False, "Global\\" + APP_MUTEX)]
     except Exception:
         pass
 

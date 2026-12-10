@@ -7,6 +7,9 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
+#ifndef AppVersionNumeric
+  #define AppVersionNumeric "0.0.0.0"
+#endif
 
 [Setup]
 ; Never change AppId: Windows uses it to find an existing installation to upgrade or uninstall.
@@ -41,7 +44,7 @@ SolidCompression=yes
 ; holds the "FrameMedicApp" mutex while it runs and the code below waits for it to exit.
 CloseApplications=no
 RestartApplications=no
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#AppVersionNumeric}
 VersionInfoProductName=FrameMedic
 VersionInfoDescription=FrameMedic installer
 
@@ -68,7 +71,7 @@ var
   RemoveData: Boolean;
 
 const
-  AppMutexName = 'FrameMedicApp';
+  AppMutexName = 'FrameMedicApp,Global\FrameMedicApp';
 
 { Wait (up to Seconds) for FrameMedic to exit; True when it isn't running. }
 function WaitForAppExit(Seconds: Integer): Boolean;

@@ -24,7 +24,8 @@ function Build-Installer {
     if (-not (Test-Path dist\FrameMedic.exe)) { throw "dist\FrameMedic.exe is missing: build the exe first" }
     if (-not (Test-Path assets\app.ico)) { & .venv\Scripts\python.exe tools\make_icon.py }
     $v = (& .venv\Scripts\python.exe -c "import sys; sys.path.insert(0,'src'); import framemedic; print(framemedic.__version__)").Trim()
-    & $iscc /Q "/DAppVersion=$v" installer\FrameMedic.iss
+    $vn = ($v.Split('-')[0].Split('.') + @('0','0','0','0'))[0..3] -join '.'
+    & $iscc /Q "/DAppVersion=$v" "/DAppVersionNumeric=$vn" installer\FrameMedic.iss
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
     $h = Write-Checksum "dist\FrameMedic-Setup.exe"
     Write-Host "Built dist\FrameMedic-Setup.exe ($([math]::Round((Get-Item dist\FrameMedic-Setup.exe).Length / 1MB, 1)) MB)  SHA256 $h"
@@ -47,7 +48,9 @@ if (-not $SkipTests) {
 
 & $py tools\make_icon.py
 $ver = (& $py -c "import sys; sys.path.insert(0,'src'); import framemedic; print(framemedic.__version__)").Trim()
-$v4 = ($ver.Split('.') + @('0','0','0','0'))[0..3] -join ','
+# Windows version numbers are four numbers: a beta (0.2.0-beta.1) uses its release's numbers (0.2.0.0)
+$core = $ver.Split('-')[0]
+$v4 = ($core.Split('.') + @('0','0','0','0'))[0..3] -join ','
 $name = (& $py -c "import sys; sys.path.insert(0,'src'); import framemedic; print(framemedic.APP_NAME)").Trim()
 @"
 VSVersionInfo(

@@ -28,7 +28,11 @@ def _ps(script: str, timeout: float = 60) -> tuple[bool, str]:
 
 
 def _q(s: str) -> str:
-    return "'" + s.replace("'", "''") + "'"
+    """A PowerShell single-quoted string. PowerShell also treats the curly quotes ‘ ’ ‚ ‛ as single quotes,
+    so each of them is doubled too."""
+    for ch in ("'", "\u2018", "\u2019", "\u201a", "\u201b"):
+        s = s.replace(ch, ch * 2)
+    return "'" + s + "'"
 
 
 def time_limit_minutes(start_at: str, end_at: str | None, grace_minutes: float = 3) -> int:

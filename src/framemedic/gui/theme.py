@@ -100,12 +100,19 @@ def _arrow_images(t: dict) -> dict:
     return out
 
 
+_style_set = False
+
+
 def apply(app) -> dict:
     global current
     current = dict(DARK if is_dark() else LIGHT)
     t = current
     t["arrows"] = _arrow_images(t)
-    app.setStyle("Fusion")
+    # set the style only once per run: replacing it again while a QWizard is open crashes Qt
+    global _style_set
+    if not _style_set:
+        app.setStyle("Fusion")
+        _style_set = True
     pal = QPalette()
     pal.setColor(QPalette.Window, QColor(t["page"]))
     pal.setColor(QPalette.WindowText, QColor(t["ink"]))

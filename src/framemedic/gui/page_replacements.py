@@ -16,10 +16,12 @@ STATUS_TEXT = {"pending": "Waiting for download", "in_progress": "Replacing",
                "verified": "Done: new copy passed its check", "purged": "Done: quarantine cleared",
                "resolved": "Done: resolved", "superseded": "New copy was bad too; replaced again",
                "needs_attention": "Needs attention", "failed": "Failed", "restored": "Undone: restored by you",
-               "rolled_back": "Undone: interrupted and rolled back"}
+               "rolled_back": "Undone: interrupted and rolled back",
+               "held": "Held in quarantine (no Sonarr/Radarr)"}
 FILTERS = [("Open (in progress + attention)", ("pending", "in_progress", "replaced", "needs_attention", "failed")),
            ("In progress", ("pending", "in_progress", "replaced")),
            ("Needs attention", ("needs_attention", "failed")),
+           ("Held in quarantine", ("held",)),
            ("Completed", ("verified", "purged", "resolved")),
            ("Undone or replaced again", ("restored", "rolled_back", "superseded")),
            ("Everything", None)]
@@ -78,8 +80,12 @@ class ReplacementsPage(QWidget):
         b.clicked.connect(self.restore)
         o = QPushButton("Open quarantine folder")
         o.clicked.connect(self.open_q)
+        dl = QPushButton("Deletion log")
+        dl.setToolTip("Every file FrameMedic has permanently deleted, when, and why")
+        dl.clicked.connect(self.open_deletions)
         row.addWidget(b)
         row.addWidget(o)
+        row.addWidget(dl)
         row.addStretch(1)
         c.lay.addLayout(row)
         lay.addWidget(c, 2)
@@ -182,11 +188,20 @@ class ReplacementsPage(QWidget):
         self.reload()
         self.changed.emit()
 
+    def open_deletions(self):
+        from .. import paths
+        p = os.path.join(paths.log_dir(), "deletions.log")
+        if not os.path.exists(p):
+            info(self, "Deletion log", "FrameMedic hasn't permanently deleted anything.")
+            return
+        from .page_files import TextDialog
+        with open(p, encoding="utf-8") as f:
+            text = f.read()
+        TextDialog(self, "Deletion log", text or "Empty.").exec()
+
     def open_q(self):
         ctx = self.get_ctx()
-        name = ctx.cfg["replace"]["quarantine_dirname"]
-        for drive in sorted({os.path.splitdrive(r)[0] for r in ctx.cfg["general"]["roots"]}):
-            p = os.path.join(drive + os.sep, name)
+        for p in reversed(engine.quarantine_dirs(ctx.cfg)):     # the chosen folder first, if there is one
             if os.path.isdir(p):
                 os.startfile(p)
                 return

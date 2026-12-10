@@ -11,10 +11,18 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def section(version: str) -> str:
     version = version.lstrip("vV")
+    core = version.split("-")[0]
     with open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8") as f:
         text = f.read()
-    m = re.search(rf"^## {re.escape(version)}\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    m = None
+    for v in (version, core):          # a beta uses the notes of the release it leads up to
+        m = re.search(rf"^## {re.escape(v)}\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+        if m:
+            break
     body = m.group(1).strip() if m else "See CHANGELOG.md."
+    if version != core:
+        body = (f"**Beta of {core}, for testing.** It isn't offered as an update unless *Include beta versions* "
+                "is on in Settings > Updates.\n\n" + body)
     return (f"{body}\n\n**Install:** download `FrameMedic-Setup.exe` below (per-user install, no admin needed). "
             "Prefer a portable app? Download `FrameMedic.exe` instead. FrameMedic updates itself from About > "
             "Check for updates. Requires FFmpeg and smartmontools; see the README. Verify downloads with the "

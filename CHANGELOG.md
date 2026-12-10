@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.2.0
+
+A safety release, after an independent adversarial review of the code. Out of the box nothing has
+changed: FrameMedic only reads your files until you turn on Auto-replace.
+
+**Replacing files: stricter rules**
+- **A file can't be read? That's not damage.** A locked or busy file, a permission error or a share
+  that dropped is now "couldn't read, will try again", never "corrupt". The same goes for a check of
+  the end of a file that timed out.
+- **Fresh evidence before anything moves.** Before a file is replaced it must be unchanged since it
+  was checked, and a new check must find the damage again. If it doesn't, the file is queued for a
+  full check instead.
+- **A short runtime is reported, never replaced.** Being shorter than Sonarr/Radarr's runtime makes
+  a file *suspect*, not *corrupt*.
+- **Re-check requests come first.** Files you asked to check again are checked before any
+  replacement, and are never replaced while they wait.
+- **Matching is stricter.** If more than one Sonarr/Radarr record matches a file, or the record's size
+  differs from the file's, FrameMedic leaves it alone and asks you to look.
+- **Order of steps.** The file is moved to quarantine first; only then may Sonarr/Radarr blocklist
+  the release or delete their record. If their answer to a delete is lost, FrameMedic asks what
+  happened; if it can't tell, the file stays in quarantine and is flagged. Putting a file back never
+  overwrites a newer copy.
+- **Deleting old copies.** A quarantined original is deleted only once its replacement arrived,
+  passed a check made *after* it arrived, and the quarantine period has passed since then. Never while
+  the safety brake is on. Every deletion is written to a new **deletion log** (Replacements >
+  Deletion log).
+- **Limits hold.** Every attempt counts towards the per-run limit, and restoring a file can't happen
+  while a run is deleting files.
+
+**New**
+- **First-time setup.** A short wizard on first start: libraries, what happens to broken files,
+  quarantine, when to check, decoding device and tools. Run it again from Settings > General.
+- **Run without Sonarr/Radarr.** Each connection has a *Connect to Sonarr/Radarr* switch, and plain
+  folders can be added under Connections. Those folders are checked and reported. Connections says
+  that FrameMedic can't replace files there, and lets you choose: report only, or hold broken files
+  in quarantine (never deleted).
+- **Choose the quarantine folder.** A folder at the top of each library's drive (as before), or one
+  folder you choose.
+- **Choose the decoding device.** CPU only, the Windows default GPU, or a specific GPU when the PC has
+  more than one.
+- **What's new.** These notes show after every update, and from About.
+- **Install another version.** About > *Install another version* goes back to an earlier release
+  (or forward to a specific one), with the usual checksum check.
+- **Beta versions.** New versions come out as betas first; tick *Include beta versions* in Settings >
+  Updates to get them.
+
+**Fixes**
+- A library folder that's offline no longer stops the whole run: it's skipped, and its files are kept.
+- Checksums were no longer re-verified after a file was checked again; they are now.
+- A stop request sent just as a run started could be lost.
+- Paths with curly apostrophes (’) could break setting up the scheduled task.
+- A scan in another Windows session is now seen by the installer and uninstaller.
+- Uninstalling only deletes FrameMedic's own files from its data folder, and reports anything it
+  couldn't remove.
+- A warning when runs while logged off can't reach a network share that needs your sign-in.
+- Quitting waits for checks in progress and never leaves a background task running.
+- Switching Appearance while a wizard was open could crash.
+
+**Security**
+- An API key is never sent to another address if Sonarr, Radarr or Plex redirects, and keys are
+  removed from error messages.
+- Updates only download from GitHub's own addresses, are re-checked right before they're installed,
+  and must be signed by the same publisher once releases are signed.
+- The release workflow uses pinned versions of its actions and signs only tagged builds.
+
 ## 0.1.17
 
 - **Sidebar status, one per row and grouped.** *Run* (the current or next run), *Connections* (Sonarr,

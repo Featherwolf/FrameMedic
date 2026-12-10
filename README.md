@@ -50,10 +50,18 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
 
 ## Safe by design
 
-- **Report-only until you say otherwise.** Nothing changes until you switch on Auto-replace.
-- **Quarantine, not delete.** A bad file is moved to a quarantine folder on the same drive before
-  Sonarr/Radarr are told to drop it. Restore it with one click. Quarantine is cleared only after a
-  good replacement has arrived and passed its own checks.
+- **Report-only until you say otherwise.** Out of the box FrameMedic only reads your files. Nothing is
+  moved, deleted or replaced until you switch on Auto-replace.
+- **Fresh evidence before anything moves.** Before a file is replaced it must be unchanged since it
+  was checked, and a new check must find the damage again. A file that can't be read (locked, busy, a
+  share that dropped) is retried later, never counted as corrupt. A runtime shorter than expected is
+  reported, never a reason to replace.
+- **Quarantine, not delete.** A bad file is moved to quarantine before Sonarr/Radarr are asked to drop
+  it, and Sonarr/Radarr only delete a record whose file is already safe in quarantine. Restore it with
+  one click. A quarantined original is deleted only after its replacement arrived, passed a check made
+  after it arrived, and the quarantine period (14 days by default) has passed since then; never while
+  the safety brake is on. Every permanent deletion is written to a **deletion log** (Replacements >
+  Deletion log) with what was deleted, when and why.
 - **Limits and brakes.**
   - A cap on replacements per night.
   - Nothing that's already downloading is touched.
@@ -61,15 +69,23 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
     issue), and replacements pause while a disk reports it's failing.
 - **No half-measures.** If a run stops (end of active hours, Stop, crash or reboot):
   - a file is only recorded as checked if its check finished
-  - a replacement is always completed or rolled back
+  - a replacement is always completed or rolled back; if Sonarr/Radarr's answer was lost, FrameMedic
+    asks them what happened, and keeps the file in quarantine if it can't tell
   - the next run carries on where the last one left off
+  - a library folder that's offline is skipped for that run; its files aren't forgotten
 - **Repeat offenders.** If a replacement turns out bad too, that release is blocklisted in
   Sonarr/Radarr and the item is flagged for you.
 - **Your keys stay yours.** API keys and tokens live in Windows Credential Manager, never in a file
-  or a log. FrameMedic sends no telemetry (see [privacy](CODE_SIGNING_POLICY.md#privacy)).
+  or a log, and are never sent to another address if a server redirects. FrameMedic sends no
+  telemetry (see [privacy](CODE_SIGNING_POLICY.md#privacy)).
 
 ## Features
 
+- **First-time setup.** A short wizard on first start: libraries, what happens to broken files,
+  where quarantine goes, when to check, which GPU decodes, and the tools. Run it again from Settings.
+- **With or without Sonarr/Radarr.** Connect Sonarr and Radarr to have broken files replaced, or switch
+  a connection to *scan only*, or add plain folders. Files that can't be replaced are reported, or
+  held in quarantine if you prefer; held files are never deleted.
 - **Dashboard.** Health at a glance, a per-library breakdown, problems found and fixed per night,
   checksum and deep-check coverage, and the average time to scan a file with an estimate of how many
   nights are left.
@@ -99,10 +115,12 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
   - Any number of Sonarr and Radarr instances, with path mapping for Docker or other machines.
   - Optional Plex: unplayable files go first, and checks pause while Plex transcodes.
   - Can import connections from a Kometa `config.yml`.
-- **Gentle on your PC.** GPU decoding for HD/4K, below-normal CPU priority, low-priority disk
-  reads, and a configurable number of files at once.
+- **Gentle on your PC.** GPU decoding for HD/4K on the GPU you choose (handy when a PC has an
+  onboard and a dedicated card), below-normal CPU priority, low-priority disk reads, and a
+  configurable number of files at once.
 - **Updates built in.** FrameMedic checks for new versions and installs them from the app. Each
-  download is verified against its published checksum.
+  download is verified against its published checksum. *What's new* shows after every update, and
+  **About > Install another version** goes back to an earlier one.
 - **Headless mode.** The same exe runs from Windows Task Scheduler or the command line.
 
 ## Screenshots
@@ -113,6 +131,7 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
 | ![Replacements and quarantine](docs/screenshots/replacements.png) | ![Settings: FrameMedic active hours](docs/screenshots/settings.png) |
 | ![Connections](docs/screenshots/connections.png) | ![Drive health](docs/screenshots/drives.png) |
 | ![Update wizard](docs/screenshots/update-wizard.png) | ![Junk and leftovers](docs/screenshots/junk-review.png) |
+| ![First-time setup](docs/screenshots/setup-wizard.png) | ![What's new, dark](docs/screenshots/whats-new.png) |
 
 *Screenshots use invented demo data (`tools/demo_data.py`).*
 
@@ -139,22 +158,22 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
      can be installed properly later from About.
    - Windows SmartScreen may warn the first time while releases are unsigned: choose *More info >
      Run anyway*, or compare the download with its published `.sha256`.
-2. **Connections:** add Sonarr and/or Radarr (URL + API key from *Settings > General* in each), press
-   **Test and fetch library folders**, and tick the folders to scan. If Sonarr/Radarr see a folder
-   under a different path than this PC (Docker, another machine), fill in *Same folder on this PC*.
-3. Press **Start the first scan** on the dashboard. It quick-checks every file first (does it open,
-   does it have video and a real length), which finds the obviously broken ones within a few hours.
-   Deep checks and checksums then continue night by night, most likely damaged files first.
+2. The **setup wizard** opens. Add Sonarr and/or Radarr (URL + API key from *Settings > General* in
+   each), import them from a Kometa `config.yml`, or add plain folders. If Sonarr/Radarr see a folder
+   under a different path than this PC (Docker, another machine), set *Same folder on this PC* in
+   Connections. Then choose where quarantine goes, when to check and which GPU decodes.
+3. Finish with **Start a quick check of every file now**. It checks whether every file opens and has
+   video and a real length, which finds the obviously broken ones within a few hours. Deep checks and
+   checksums then continue night by night, most likely damaged files first.
 4. Look over **Dashboard** and **Files**. When you're happy with what it flags, switch **Settings >
-   Mode** to *Auto-replace*. Then set **FrameMedic active hours** and tick **Run automatically every
-   day**.
+   Mode** to *Auto-replace*.
 
 ## How a file is judged
 
 | Result | When |
 |---|---|
-| **Corrupt** | ffprobe can't open it; no video stream; no or too-short duration; zero-filled data; shorter than a quarter of its expected runtime; a sample decodes nothing (even after retrying with the decoder primed); the data stops well before its stated length; or the decode errors across all samples reach the corrupt threshold (default 20) |
-| **Suspect** | errors reach the suspect threshold (default 5); a sample decodes too few frames compared with the file's own norm; a decode timed out; no audio track; Plex couldn't analyse it; shorter than half its expected runtime; black or frozen picture, or silent audio, in most samples; or its checksum changed although the file wasn't modified |
+| **Corrupt** | ffprobe can't make sense of a file it can read; no video stream; no or too-short duration; zero-filled data; a sample decodes nothing (even after retrying with the decoder primed); the data stops well before its stated length; or the decode errors across all samples reach the corrupt threshold (default 20) |
+| **Suspect** | errors reach the suspect threshold (default 5); a sample decodes too few frames compared with the file's own norm; a decode timed out; no audio track; Plex couldn't analyse it; shorter than Sonarr/Radarr's runtime suggests (reported only); black or frozen picture, or silent audio, in most samples; or its checksum changed although the file wasn't modified |
 | **OK** | none of the above |
 
 Every threshold can be changed in Settings. The deep check samples about a minute of each file;
@@ -196,8 +215,10 @@ turned on automatic runs.
 - Settings, database, logs and reports: `%LOCALAPPDATA%\FrameMedic` (set `FRAMEMEDIC_HOME` to use
   another folder).
 - API keys and the Plex token: Windows Credential Manager, in entries named `FrameMedic:...`.
-- Quarantine: `<drive>:\FrameMedic-quarantine\<date>\...`, on the same drive as each library. Every
-  file has a `.json` note with its original path. Restore from the **Replacements** page.
+- Quarantine: `<drive>:\FrameMedic-quarantine\<date>\...` on the same drive as each library, or one
+  folder you choose (Settings > Replacement > Quarantine). Every file has a `.json` note with its
+  original path. Restore from the **Replacements** page.
+- Deletion log: `%LOCALAPPDATA%\FrameMedic\logs\deletions.log`, also under Replacements > Deletion log.
 
 ## Command line
 
@@ -228,7 +249,15 @@ for updates**. The wizard:
 3. verifies it against the published SHA-256
 4. swaps it in place and restarts
 
-Settings, results and the scheduled task are kept.
+Settings, results and the scheduled task are kept. After an update, *What's new* lists the changes
+since the version you had.
+
+**Going back.** About > **Install another version** lists every published version with its notes and
+installs the one you pick the same verified way. Your settings and results are kept, and the version
+you left isn't offered again as an update (a newer one is).
+
+**Beta versions.** New versions are first published as betas (pre-releases) for testing. They're
+offered only if you tick **Include beta versions** in Settings > Updates.
 
 ## Releases and code signing
 

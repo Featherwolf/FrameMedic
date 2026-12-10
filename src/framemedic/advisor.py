@@ -64,6 +64,11 @@ def estimate_nights(summary: dict, s: dict) -> float | None:
     return left / per_window if per_window else None
 
 
+def s_roots(s: dict) -> list[str]:
+    from . import settings as settings_mod
+    return list(settings_mod.library_roots(s))
+
+
 def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]:
     out: list[dict] = []
 
@@ -84,10 +89,12 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     if demo:
         check_task = False
     # --- connections and libraries
-    if not conns:
-        add("problem", "No Sonarr or Radarr connection yet, so there's nothing to scan.", "connections")
+    from . import settings as settings_mod
+    if not settings_mod.library_roots(s):
+        add("problem", "No library folders yet, so there's nothing to scan. Add Sonarr, Radarr or a folder.",
+            "connections")
     for c in ([] if demo else conns):
-        if not credstore.connection_key(c["id"]):
+        if settings_mod.connected(c) and not credstore.connection_key(c["id"]):
             add("problem", f"{c['name']} has no API key saved; FrameMedic can't match or replace its files.",
                 "connections")
         libs = [lib for lib in c.get("libraries", []) if lib.get("enabled", True)]
@@ -127,6 +134,12 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
                 gone = "" if os.path.exists(other) else " (that file no longer exists, so automatic runs fail)"
                 add("problem" if gone else "warning",
                     f"The scheduled task starts a different copy of FrameMedic: {other}{gone}.", "fix:task")
+    if sch.get("enabled") and sch.get("run_when_logged_off"):
+        shares = [r for r in s_roots(s) if r.startswith("\\\\")]
+        if shares:
+            add("warning", "Runs while nobody is logged in usually can't reach network shares that need your "
+                           f"sign-in ({shares[0]}). Those folders are skipped then; turn off 'Also run when "
+                           "nobody is logged in' or make the share available to the task.", "settings")
     tools = _task_cache.get("tools") if check_task else None
     if tools:
         for name, r in tools.items():

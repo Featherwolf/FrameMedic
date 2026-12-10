@@ -159,6 +159,7 @@ class MainWindow(QMainWindow):
             self.pages[k].changed.connect(self.settings_changed)
         self.pages["connections"].changed.connect(self.check_connections)
         self.pages["settings"].theme_changed.connect(self.apply_theme)
+        self.pages["settings"].setup_requested.connect(self.run_setup)
         try:      # following Windows: switch when Windows does
             QApplication.instance().styleHints().colorSchemeChanged.connect(
                 lambda *_: theme.chosen_mode() == "system" and self.apply_theme())
@@ -255,15 +256,46 @@ class MainWindow(QMainWindow):
             self.refresh_current()
 
     def first_run_hint(self):
+        """After an install or update, the release notes come first. Then a fresh install opens the setup
+        wizard; existing users are marked as set up and never see it."""
+        from . import wizard
         s = settings_mod.load()
-        if not s["connections"]:
-            self.nav.setCurrentRow([p[0] for p in PAGES].index("connections"))
-            info(self, f"Welcome to {APP_NAME}",
-                 "Start by adding your Sonarr and/or Radarr connection (or import them from a Kometa config) "
-                 "and choose which library folders to scan. The dashboard then offers the first scan: a quick "
-                 "check of every file, which finds the obvious problems within hours.\n\n"
-                 "The app starts in Report-only mode: it finds problems but changes nothing until you switch on "
-                 "Auto-replace in Settings.")
+        if self._demo:
+            return
+        last = s["ui"].get("last_seen_version") or ""
+        if last != __version__:
+            from .dialog_versions import WhatsNewDialog
+            WhatsNewDialog(self, last_seen=last or None).exec()
+            s = settings_mod.load()
+            s["ui"]["last_seen_version"] = __version__
+            settings_mod.save(s)
+        if wizard.needed(s):
+            self.run_setup()
+        elif not s["ui"].get("setup_done"):
+            s["ui"]["setup_done"] = True
+            settings_mod.save(s)
+
+    def run_setup(self):
+        from . import wizard
+        before = settings_mod.load()
+        w = wizard.SetupWizard(self)
+        ok = w.exec()
+        s = w.collect() if ok else settings_mod.load()
+        s["ui"]["setup_done"] = True          # cancelled too: it can be run again from Settings
+        settings_mod.save(s)
+        self.settings_changed()
+        self.check_connections()
+        if not ok:
+            return
+        if s["schedule"]["enabled"] and (not before["schedule"].get("enabled") or any(
+                s["schedule"].get(k) != before["schedule"].get(k) for k in ("start_at", "end_at"))):
+            self.fix_task()
+        elif not s["schedule"]["enabled"] and before["schedule"].get("enabled"):
+            from .. import scheduler
+            scheduler.remove()
+        self.go_to("dashboard")
+        if w.start_scan_requested() and not (self.worker and self.worker.isRunning()):
+            self.start_scan(respect_hours=False, quick_only=True)
 
     # ---- scanning
     def run_clicked(self):
@@ -424,6 +456,13 @@ class MainWindow(QMainWindow):
         b.setObjectName("primary")
         b.clicked.connect(lambda: self.open_updater(None))
         row.addWidget(b)
+        wn = QPushButton("What's new")
+        wn.clicked.connect(self.show_whats_new)
+        row.addWidget(wn)
+        ov = QPushButton("Install another version...")
+        ov.setToolTip("Go back to an earlier version, or pick a specific one")
+        ov.clicked.connect(self.open_versions)
+        row.addWidget(ov)
         k = QPushButton("\u2665  Support FrameMedic on Ko-fi")
         k.setToolTip(SUPPORT_URL)
         k.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(SUPPORT_URL)))
@@ -531,9 +570,8 @@ class MainWindow(QMainWindow):
 
         def flag(page, why):
             out.setdefault(page, []).append(why)
-        conns = [c for c in s["connections"] if c.get("enabled", True)]
-        if not conns:
-            flag("connections", "No Sonarr or Radarr connection yet")
+        if not settings_mod.library_roots(s):
+            flag("connections", "No library folders yet")
         for r in health.failing(s, self.health):
             flag("connections", f"Can't reach {r['name']}")
             if r["kind"] != "plex":
@@ -619,17 +657,26 @@ class MainWindow(QMainWindow):
         conns = sorted((c for c in s["connections"] if c.get("enabled", True)),
                        key=lambda c: ({"sonarr": 0, "radarr": 1}.get(c["kind"], 2), c["name"].lower()))
         rows.append(("header", "Connections"))
-        if not conns and not s["plex"].get("enabled"):
-            rows.append(("item", "None yet", grey, "Add Sonarr or Radarr under Connections", 0))
+        standalone = [f for f in s.get("folders", []) if f.get("enabled", True) and f.get("path")]
+        if not conns and not standalone and not s["plex"].get("enabled"):
+            rows.append(("item", "None yet", grey, "Add Sonarr, Radarr or a folder under Connections", 0))
+        groups = []
         for c in conns:
-            h = {"ok": True} if demo else self.health.get(c["id"])
-            color = grey if h is None else (st["ok"] if h.get("ok") else st["corrupt"])
-            tip = "not checked yet" if h is None else "connected" if h.get("ok") else h.get("problem", "can't connect")
-            rows.append(("item", c["name"], color, f"{c['name']}: {tip}", 0))
-            for lib in c.get("libraries", []):
-                if not lib.get("enabled", True):
-                    continue
-                path = os.path.normpath(lib.get("local") or lib["path"])
+            if settings_mod.connected(c):
+                h = {"ok": True} if demo else self.health.get(c["id"])
+                color = grey if h is None else (st["ok"] if h.get("ok") else st["corrupt"])
+                tip = "not checked yet" if h is None else "connected" if h.get("ok") else h.get("problem", "can't connect")
+            else:
+                color, tip = grey, "not connected: scanned and reported only"
+            groups.append((c["name"], color, f"{c['name']}: {tip}",
+                           [l.get("local") or l["path"] for l in c.get("libraries", []) if l.get("enabled", True)]))
+        if standalone:
+            groups.append(("Folders", grey, "Folders without Sonarr or Radarr: scanned and reported only",
+                           [f["path"] for f in standalone]))
+        for name, color, tip, libs in groups:
+            rows.append(("item", name, color, tip, 0))
+            for lib in libs:
+                path = os.path.normpath(lib)
                 ok = True if demo else self.lib_status.get(path)
                 color = grey if ok is None else (st["ok"] if ok else st["corrupt"])
                 rows.append(("item", path, color, f"{path}: " + ("not checked yet" if ok is None else
@@ -781,10 +828,19 @@ class MainWindow(QMainWindow):
         run_job(self, updater.latest, key="update-check", on_done=lambda info: self.set_update_available(updater.pending_update()),
                 on_fail=lambda e: engine.log.info("update check: %s", e))
 
-    def open_updater(self, info):
+    def show_whats_new(self):
+        from .dialog_versions import WhatsNewDialog
+        WhatsNewDialog(self, everything=True).exec()
+
+    def open_versions(self):
+        from .dialog_versions import VersionsDialog
+        VersionsDialog(self, open_installer=lambda info: self.open_updater(info, chosen=True)).exec()
+
+    def open_updater(self, info, chosen: bool = False):
         from .dialog_update import UpdateDialog
         from .. import updater
-        d = UpdateDialog(self, info, scan_running=lambda: bool(self.worker and self.worker.isRunning()))
+        d = UpdateDialog(self, info, scan_running=lambda: bool(self.worker and self.worker.isRunning()),
+                         chosen=chosen)
         d.restart_requested.connect(self.restart_into)
         d.quit_requested.connect(lambda: self.quit_app(force=True))
         d.exec()
@@ -864,7 +920,9 @@ class MainWindow(QMainWindow):
                 return
         if self.worker and self.worker.isRunning():
             self.worker.cancel()
-            self.worker.wait(60000)
+            if not self.worker.wait(60000):         # checks in progress didn't finish: abandon them
+                self.worker.stop_now()
+                self.worker.wait(30000)
         self._quitting = True
         if getattr(self, "tray", None):
             self.tray.hide()
@@ -946,18 +1004,26 @@ def main() -> int:
     w._show_watch.start()
     w.show()
     rc = app.exec()
-    shutdown_window(w)
+    if not shutdown_window(w):
+        # a helper is stuck (e.g. a read from a drive that stopped answering): leave without letting Qt
+        # destroy a running thread; the database rolls back anything half-written on the next start
+        import logging
+        engine.log.warning("exiting with a background task still running")
+        logging.shutdown()
+        os._exit(rc)
     return rc
 
 
-def shutdown_window(w) -> None:
+def shutdown_window(w) -> bool:
     """Let background helpers (tool and connection checks) finish before Qt goes away; a thread still
-    running at exit makes Qt abort, which Windows reports as a crash."""
+    running at exit makes Qt abort, which Windows reports as a crash. False when one is still running."""
     from PySide6.QtCore import QThread
     for tm in w.findChildren(QTimer):          # no new background work from here on
         tm.stop()
+    stuck = False
     for t in w.findChildren(QThread):
-        if t.isRunning():
-            t.wait(15000)
+        if t.isRunning() and not t.wait(15000):
+            stuck = True
     if getattr(w, "tray", None):
         w.tray.hide()
+    return not stuck

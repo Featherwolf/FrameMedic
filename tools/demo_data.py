@@ -29,6 +29,8 @@ def main():
     rad = settings.new_connection("radarr", "Radarr", "http://localhost:7878")
     rad["libraries"] = [{"path": r"D:\Media\Movies", "local": "", "enabled": True}]
     s["connections"] = [son, rad]
+    s["folders"] = [{"path": r"F:\Home videos", "enabled": True}]     # a folder without Sonarr/Radarr
+    s["ui"]["setup_done"] = True
     s["mode"] = "replace"
     s["plex"]["enabled"] = True
     settings.save(s)

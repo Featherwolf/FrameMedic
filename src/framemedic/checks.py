@@ -31,6 +31,26 @@ HW_FAILURES = ("failed setup for format", "hwaccel initialisation returned error
                "failed to get hw frames", "hardware accelerator failed")
 
 
+ACCESS_ERRORS = ("permission denied", "no such file", "input/output error", "i/o error", "access is denied",
+                 "being used by another process", "network name", "network path", "device is not ready",
+                 "resource busy", "resource temporarily unavailable", "no medium", "semaphore timeout")
+
+
+def readable(path: str) -> str | None:
+    """None when this PC can open and read the file; otherwise why not (an access problem, not damage)."""
+    try:
+        with open(path, "rb") as fh:
+            fh.read(4096)
+        return None
+    except OSError as e:
+        return e.strerror or str(e)
+
+
+def access_problem(err: str) -> bool:
+    low = (err or "").lower()
+    return any(p in low for p in ACCESS_ERRORS)
+
+
 def probe(cfg: dict, path: str) -> dict:
     th = cfg["thresholds"]
     cmd = [cfg["general"]["ffprobe"], "-hide_banner", "-v", "error",
@@ -49,6 +69,11 @@ def probe(cfg: dict, path: str) -> dict:
     if rc != 0 or not data.get("format"):
         first = errs[-1] if errs else f"ffprobe exit code {rc}"
         first = first.replace(path + ": ", "").replace(path, "<file>")
+        why = readable(path)
+        if why or access_problem(first):
+            # the file couldn't be read at all (locked, permissions, drive or share gone): try again later,
+            # never treat that as damage
+            return {"status": "error", "detail": f"couldn't read the file ({why or first[-160:]}); will try again"}
         return {"status": "corrupt", "detail": f"unreadable: {first[-200:]}"}
     streams = data.get("streams", [])
     video = [s for s in streams if s.get("codec_type") == "video"
@@ -178,11 +203,14 @@ def ffconcat_escape(path: str) -> str:
     return "".join("\\" + ch if ch in " '\"\\#\t" else ch for ch in path.replace("\\", "/"))
 
 
-def _last_packets(cfg, path: str, duration: float) -> dict[int, float]:
-    """{stream index: last packet time} over the final 5 minutes."""
+def _last_packets(cfg, path: str, duration: float) -> dict[int, float] | None:
+    """{stream index: last packet time} over the final 5 minutes; None when the read itself failed or
+    timed out (that says nothing about the file, so it must not count as truncation)."""
     cmd = [cfg["general"]["ffprobe"], "-v", "error", "-read_intervals", f"{max(0.0, duration - 300):.0f}%+600",
            "-show_entries", "packet=stream_index,pts_time", "-of", "csv=p=0", path]
     rc, out, err, to = run_tool(cmd, 180)
+    if to or (rc != 0 and not out.strip()) or access_problem(err):
+        return None
     last: dict[int, float] = {}
     for line in out.splitlines():
         parts = line.strip().split(",")
@@ -250,8 +278,16 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
     hw_used = bool(c.get("hwaccel") and hw)
     detect = (not primed and length >= 4 and
               any(cc.get(k) for k in ("detect_black", "detect_frozen", "detect_silence")))
+    hwargs = []
+    if hw_used:
+        hwargs = ["-hwaccel", c["hwaccel"]]
+        if c["hwaccel"] == "d3d11va" and c.get("hwaccel_device"):
+            from . import gpu
+            idx = gpu.index_of(c["hwaccel_device"])
+            if idx is not None:
+                hwargs += ["-hwaccel_device", str(idx)]
     pre = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-loglevel", "level+info",
-           "-threads", str(c["decode_threads"]), *(["-hwaccel", c["hwaccel"]] if hw_used else [])]
+           "-threads", str(c["decode_threads"]), *hwargs]
     lst = None
     if primed:
         lst = os.path.join(paths.tmp_dir(), f"{os.getpid()}-{threading.get_ident()}.ffconcat")
@@ -282,11 +318,14 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
                 os.remove(lst)
             except OSError:
                 pass
-    if hw_used and (to or any(p in err.lower() for p in HW_FAILURES)):
-        return decode_segment(cfg, path, start, length, vidx, primed, primer_frames, hw=False)
     frames = 0
     for m in re.finditer(r"^frame=(\d+)", out, re.M):
         frames = int(m.group(1))
+    if hw_used and (to or any(p in err.lower() for p in HW_FAILURES) or (rc != 0 and frames == 0)):
+        return decode_segment(cfg, path, start, length, vidx, primed, primer_frames, hw=False)
+    if rc != 0 and frames == 0 and (access_problem(err) or readable(path)):
+        return {"start": start, "frames": 0, "errors": 0, "sample": [], "rc": rc, "timeout": to, "detect": None,
+                "access": readable(path) or "the file couldn't be read"}
     frames = max(0, frames - primer_frames)
     counted = count_errors(err, cfg)
     return {"start": start, "frames": frames, "errors": len(counted), "sample": counted[:3],
@@ -341,6 +380,9 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
         return decode_segment(*a, hw=hw, **kw)
 
     results = [(dec(cfg, path, s, ln, vidx), ln, is_tail) for s, ln, is_tail in segs]
+    blocked = next((r["access"] for r, _, _ in results if r.get("access")), None)
+    if blocked:
+        return {"status": "error", "detail": f"couldn't read the file ({blocked}); will try again", "errors": 0}
     rates = sorted(r["frames"] / ln for r, ln, t in results if not t and ln > 0 and r["frames"] > 0)
     own_rate = max(10.0, rates[len(rates) // 2]) if rates else None
 
@@ -367,6 +409,9 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
         expected = expected_frames(r["start"], length)
         if is_tail and r["frames"] < expected * th["min_frame_ratio"]:
             last = _last_packets(cfg, path, container_duration)
+            if last is None:
+                problems.append("couldn't read the end of the file this time (checked again later)")
+                continue
             any_last = max(last.values(), default=None)
             if any_last is None or any_last < container_duration - 60:
                 ends = f"{any_last / 60:.1f}min" if any_last else "well before the end"

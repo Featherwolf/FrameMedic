@@ -17,10 +17,12 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 
 from . import UPDATE_REPO, __version__, paths
 
 API = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+API_LIST = f"https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=50"
 PAGE = f"https://github.com/{UPDATE_REPO}/releases/latest"
 DOWNLOAD_PREFIX = f"https://github.com/{UPDATE_REPO}/releases/download/"
 EXE_NAME = "FrameMedic.exe"
@@ -33,19 +35,39 @@ class UpdateError(RuntimeError):
 
 
 def parse_version(v: str) -> tuple:
-    nums = re.findall(r"\d+", (v or "").lstrip("vV").split("-")[0])
-    return tuple(int(n) for n in nums[:4]) or (0,)
+    """(major, minor, patch, pre) where pre sorts a beta before its final release: 0.2.0-beta.1 < 0.2.0."""
+    v = (v or "").lstrip("vV")
+    core, _, pre = v.partition("-")
+    nums = [int(n) for n in re.findall(r"\d+", core)[:3]]
+    nums += [0] * (3 - len(nums))
+    pre_n = re.findall(r"\d+", pre)
+    return (*nums, (int(pre_n[0]) if pre_n else 0) if pre else 10 ** 6)
 
 
 def is_newer(candidate: str, current: str = __version__) -> bool:
     return parse_version(candidate) > parse_version(current)
 
 
+ALLOWED_HOSTS = ("github.com", "api.github.com", "objects.githubusercontent.com",
+                 "release-assets.githubusercontent.com", "github-releases.githubusercontent.com")
+
+
+class _GitHubOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        u = urllib.parse.urlsplit(newurl)
+        if u.scheme != "https" or (u.hostname or "").lower() not in ALLOWED_HOSTS:
+            raise UpdateError(f"the download was redirected somewhere unexpected ({u.hostname}); nothing was changed")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_GitHubOnly)
+
+
 def _get(url: str, timeout: float = 20):
     req = urllib.request.Request(url, headers={"User-Agent": f"FrameMedic/{__version__}",
                                                "Accept": "application/vnd.github+json"})
     try:
-        return urllib.request.urlopen(req, timeout=timeout)
+        return _opener.open(req, timeout=timeout)
     except urllib.error.HTTPError as e:
         raise UpdateError(f"GitHub answered HTTP {e.code}") from None
     except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
@@ -62,6 +84,7 @@ def parse_release(data: dict) -> dict:
         if a and not str(a.get("browser_download_url", "")).startswith(DOWNLOAD_PREFIX):
             raise UpdateError("unexpected download address in the release")
     info = {"version": data.get("tag_name", "").lstrip("vV"), "tag": data.get("tag_name", ""),
+            "prerelease": bool(data.get("prerelease")),
             "notes": data.get("body") or "", "published": data.get("published_at", ""),
             "exe_url": exe["browser_download_url"], "sha_url": sha["browser_download_url"],
             "size": exe.get("size") or 0, "page": data.get("html_url") or PAGE,
@@ -72,16 +95,48 @@ def parse_release(data: dict) -> dict:
     return info
 
 
-def latest(fetch=None) -> dict:
-    """The latest published release (raises UpdateError)."""
+def latest(fetch=None, include_betas: bool | None = None) -> dict:
+    """The latest published release (raises UpdateError). With beta versions on (Settings > Updates),
+    the newest release including pre-releases."""
+    if include_betas is None and fetch is None:
+        try:
+            from . import settings as settings_mod
+            include_betas = bool(settings_mod.load()["updates"].get("include_betas"))
+        except Exception:
+            include_betas = False
+    if include_betas and fetch is None:
+        rels = releases()
+        if not rels:
+            raise UpdateError("no releases found")
+        info = max(rels, key=lambda r: parse_version(r["version"]))
+    else:
+        if fetch is None:
+            with _get(API) as r:
+                data = json.loads(r.read())
+        else:
+            data = fetch()
+        info = parse_release(data)
+    _save_state(last_check=time.time(), latest=info)
+    return info
+
+
+def releases(fetch=None) -> list[dict]:
+    """Every published release that can be installed, newest first (betas marked "prerelease")."""
     if fetch is None:
-        with _get(API) as r:
+        with _get(API_LIST) as r:
             data = json.loads(r.read())
     else:
         data = fetch()
-    info = parse_release(data)
-    _save_state(last_check=time.time(), latest=info)
-    return info
+    out = []
+    for rel in data if isinstance(data, list) else []:
+        if rel.get("draft"):
+            continue
+        try:
+            out.append(parse_release(rel))
+        except UpdateError:
+            continue                       # very old releases without the exe and its checksum
+    out.sort(key=lambda r: parse_version(r["version"]), reverse=True)
+    return out
 
 
 def pending_update() -> dict | None:
@@ -114,7 +169,8 @@ def download(info: dict, progress=None, cancel: threading.Event | None = None, o
              kind: str = "exe") -> str:
     """Download and verify the new exe (kind="exe") or installer (kind="setup")."""
     opener = opener or _get
-    d = paths.sub("updates")
+    import tempfile
+    d = tempfile.mkdtemp(prefix="update-", dir=paths.sub("updates"))
     if kind == "setup":
         url, sha_url, size = info["setup_url"], info["setup_sha_url"], info.get("setup_size")
         dest = os.path.join(d, f"FrameMedic-Setup-{info['version']}.exe")
@@ -146,7 +202,40 @@ def download(info: dict, progress=None, cancel: threading.Event | None = None, o
         os.remove(part)
         raise UpdateError("the download doesn't match its published checksum; nothing was changed")
     os.replace(part, dest)
+    _verified[dest] = want
     return dest
+
+
+_verified: dict[str, str] = {}      # staged file -> the checksum it was verified against
+
+
+def ensure_verified(path: str) -> None:
+    """Right before running or installing a download: still the exact file that was verified, and (once
+    releases are code-signed) signed by the same publisher as this copy of FrameMedic."""
+    want = _verified.get(path)
+    if not want or sha256_file(path) != want:
+        raise UpdateError("the downloaded file changed after it was checked; nothing was changed")
+    mine = authenticode_signer(current_exe()) if current_exe() else None
+    if mine:
+        theirs = authenticode_signer(path)
+        if theirs != mine:
+            raise UpdateError(f"the download isn't signed by the same publisher ({theirs or 'unsigned'}); "
+                              "nothing was changed")
+
+
+def authenticode_signer(path: str | None) -> str | None:
+    """The certificate subject of a valid Authenticode signature on `path`, or None if unsigned/invalid."""
+    if not path or os.name != "nt":
+        return None
+    ps = ("$s = Get-AuthenticodeSignature -LiteralPath $env:FM_SIGNED_FILE; "
+          "if ($s.Status -eq 'Valid') { $s.SignerCertificate.Subject }")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
+                           text=True, timeout=60, env={**os.environ, "FM_SIGNED_FILE": path},
+                           creationflags=0x08000000)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() or None
 
 
 def install_dir() -> str | None:
@@ -172,6 +261,7 @@ def run_setup(setup_path: str, silent: bool = True, restart_app: bool = True) ->
     """Start the installer as its own process. Silent mode shows only a progress window; it closes the
     running FrameMedic, upgrades it in place (keeping settings and the scheduled task) and, with
     restart_app, starts the new version."""
+    ensure_verified(setup_path)
     args = [setup_path]
     if silent:
         args += ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
@@ -201,6 +291,7 @@ def folder_writable(folder: str) -> bool:
 
 def apply(new_exe: str, current: str) -> str:
     """Swap the running exe for the new one. Returns the path of the renamed old copy."""
+    ensure_verified(new_exe)
     folder = os.path.dirname(current)
     old = os.path.join(folder, os.path.splitext(os.path.basename(current))[0] + ".old.exe")
     if os.path.exists(old):

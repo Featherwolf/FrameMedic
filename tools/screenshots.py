@@ -48,6 +48,24 @@ def main():
             app.processEvents()
             dlg.grab().save(os.path.join(out, f"{name}{suffix}.png"))
             dlg.close()
+        # the setup wizard (on its Quarantine page) and What's new
+        from framemedic.gui import wizard
+        from framemedic.gui.dialog_versions import WhatsNewDialog
+        wz = wizard.SetupWizard(w)
+        wz.show()
+        while wz.currentId() not in (wizard.P_QUAR, -1) and wz.currentId() != wizard.P_FINISH:
+            wz.next()
+            app.processEvents()
+        for _ in range(10):
+            app.processEvents()
+        wz.grab().save(os.path.join(out, f"setup-wizard{suffix}.png"))
+        wz.close()
+        wn = WhatsNewDialog(w, last_seen=None)
+        wn.show()
+        for _ in range(10):
+            app.processEvents()
+        wn.grab().save(os.path.join(out, f"whats-new{suffix}.png"))
+        wn.close()
         if "--all" not in sys.argv:
             return
         # everything else, for reviewing the look of the whole app

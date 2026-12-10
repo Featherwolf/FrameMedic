@@ -3,13 +3,14 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFileDialog,
+                               QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton,
+                               QRadioButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import credstore, settings as settings_mod
 from ..clients import ApiError, Arr, Plex, read_kometa_section
-from .widgets import Card, FormCard, alert_row, confirm, error, info, page_header, page_scroll
+from .tables import setup_table
+from .widgets import Card, FormCard, alert_row, banner, confirm, error, info, page_header, page_scroll
 from .worker import run_job
 
 
@@ -37,7 +38,13 @@ class ConnectionDialog(QDialog):
                                     f"From {kind} > Settings > General > API Key")
         self.enabled = QCheckBox()
         self.enabled.setChecked(conn.get("enabled", True))
+        self.connected = QCheckBox()
+        self.connected.setChecked(conn.get("connected", True))
+        self.connected.toggled.connect(self._connected_changed)
         form.add("Name", self.name, expand=True)
+        form.add_check(f"Connect to {kind}", self.connected,
+                       f"Off: its folders are still scanned, but FrameMedic never contacts {kind}, so it can't "
+                       "replace files there.")
         form.add("URL", self.url, expand=True)
         form.add("API key", self.key, expand=True)
         form.add_check("Enabled", self.enabled, "Switched-off connections aren't scanned or used for replacements.")
@@ -58,11 +65,20 @@ class ConnectionDialog(QDialog):
         gl = g.lay
         self.libs = QTableWidget(0, 3)
         self.libs.setHorizontalHeaderLabels(["Scan", f"Folder in {kind}", "Same folder on this PC (if different)"])
-        from .tables import setup_table
         setup_table(self.libs, "connection_libraries", defaults={0: 60, 1: 300}, select_rows=False, editable=True)
         gl.addWidget(self.libs)
+        lrow = QHBoxLayout()
+        ab = QPushButton("Add folder...")
+        ab.clicked.connect(self._add_lib)
+        rb = QPushButton("Remove folder")
+        rb.clicked.connect(self._remove_lib)
+        lrow.addWidget(ab)
+        lrow.addWidget(rb)
+        lrow.addStretch(1)
+        gl.addLayout(lrow)
         lay.addWidget(g, 1)
         self._fill_libs()
+        self._connected_changed(self.connected.isChecked())
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Save).setObjectName("primary")
         bb.accepted.connect(self.save)
@@ -82,6 +98,35 @@ class ConnectionDialog(QDialog):
             p.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             self.libs.setItem(i, 1, p)
             self.libs.setItem(i, 2, QTableWidgetItem(lib.get("local", "")))
+
+    def _connected_changed(self, on: bool):
+        for w in (self.url, self.key):
+            w.setEnabled(on)
+        self.test_btn.setVisible(on)
+        if not on:
+            self.status.setText("Not connected: files in its folders are checked and reported, never replaced.")
+        elif self.status.text().startswith("Not connected"):
+            self.status.setText("")
+
+    def _add_lib(self):
+        p = QFileDialog.getExistingDirectory(self, "Library folder to scan")
+        if not p:
+            return
+        p = os.path.normpath(p)
+        libs = self._collect_libs()
+        if any(os.path.normcase(l["local"] or l["path"]) == os.path.normcase(p) for l in libs):
+            return
+        self.conn["libraries"] = libs + [{"path": p, "local": "", "enabled": True}]
+        self._fill_libs()
+
+    def _remove_lib(self):
+        r = self.libs.currentRow()
+        if r < 0:
+            return
+        libs = self._collect_libs()
+        del libs[r]
+        self.conn["libraries"] = libs
+        self._fill_libs()
 
     def _collect_libs(self):
         out = []
@@ -134,12 +179,12 @@ class ConnectionDialog(QDialog):
         run_job(self, work, key="test", busy=self.test_btn, on_done=done, on_fail=fail)
 
     def save(self):
-        if not self.url.text().strip():
-            error(self, "Connection", "Enter the URL.")
+        if self.connected.isChecked() and not self.url.text().strip():
+            error(self, "Connection", "Enter the URL, or switch off 'Connect to' to only scan its folders.")
             return
         self.conn.update(name=self.name.text().strip() or self.conn["kind"].capitalize(),
                          url=self.url.text().strip(), enabled=self.enabled.isChecked(),
-                         libraries=self._collect_libs())
+                         connected=self.connected.isChecked(), libraries=self._collect_libs())
         if self.key.text().strip():
             credstore.set_connection_key(self.conn["id"], self.key.text().strip())
         for lib in self.conn["libraries"]:
@@ -164,16 +209,32 @@ class ConnectionsPage(QWidget):
         lay.setSpacing(12)
         lay.addWidget(page_header(
             "Connections",
-            "The Sonarr and Radarr to scan and replace files with. Keys stay in Windows Credential Manager."))
+            "The Sonarr, Radarr and folders to scan. Keys stay in Windows Credential Manager."))
         self.alerts = QVBoxLayout()
         self.alerts.setSpacing(6)
         lay.addLayout(self.alerts)
+        # folders FrameMedic can't replace files in: say so, and let the user pick report-only or hold
+        self.noarr = Card()
+        self.noarr_text = banner("", "warn")
+        self.noarr.add(self.noarr_text)
+        q = QLabel("When FrameMedic finds a broken file in these folders (in Auto-replace mode):")
+        q.setWordWrap(True)
+        self.noarr.add(q)
+        self.noarr_report = QRadioButton("Report it only (nothing is moved)")
+        self.noarr_hold = QRadioButton("Hold it in quarantine: moved out of the library and kept until you restore "
+                                       "it or replace it yourself. Never deleted.")
+        for b in (self.noarr_report, self.noarr_hold):
+            self.noarr.add(b)
+        self.noarr_group = QButtonGroup(self)
+        self.noarr_group.addButton(self.noarr_report)
+        self.noarr_group.addButton(self.noarr_hold)
+        self.noarr_report.toggled.connect(self._save_noarr)
+        lay.addWidget(self.noarr)
         self.retry = None              # set by the main window: re-checks every connection
         self.health: dict = {}
         c = Card("Sonarr and Radarr")
         self.t = QTableWidget(0, 6)
         self.t.setHorizontalHeaderLabels(["Status", "Name", "Type", "URL", "Library folders", "Key"])
-        from .tables import setup_table
         self.t_cw = setup_table(self.t, "connections")
         self.t.setMinimumHeight(180)
         self.t.doubleClicked.connect(lambda _: self.edit())
@@ -187,6 +248,23 @@ class ConnectionsPage(QWidget):
         row.addStretch(1)
         c.lay.addLayout(row)
         lay.addWidget(c)
+
+        fc = Card("Folders without Sonarr or Radarr",
+                  "Scanned and reported. Files here can't be replaced automatically.")
+        self.folders = QTableWidget(0, 2)
+        self.folders.setHorizontalHeaderLabels(["Scan", "Folder"])
+        self.f_cw = setup_table(self.folders, "standalone_folders", defaults={0: 60}, select_rows=True)
+        self.folders.setMinimumHeight(110)
+        self.folders.itemChanged.connect(self._folder_toggled)
+        fc.add(self.folders)
+        frow = QHBoxLayout()
+        for text, fn in (("Add folder...", self.add_folder), ("Remove", self.remove_folder)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            frow.addWidget(b)
+        frow.addStretch(1)
+        fc.lay.addLayout(frow)
+        lay.addWidget(fc)
 
         g = FormCard("Plex (optional)", "Checks files Plex couldn't analyse first, and pauses while Plex transcodes.",
                      label_width=110)
@@ -226,8 +304,15 @@ class ConnectionsPage(QWidget):
             self.t.insertRow(i)
             libs = [(l.get("local") or l["path"]) for l in conn.get("libraries", []) if l.get("enabled", True)]
             h = self.health.get(conn["id"])
+            demo = os.environ.get("FRAMEMEDIC_DEMO") == "1"        # screenshots: invented connections
+            if demo:
+                h = {"ok": True, "name": conn["kind"].capitalize(), "version": "4.0"}
+            linked = conn.get("connected", True)
             if not conn.get("enabled", True):
                 status, tip, color = "off", "This connection is switched off.", None
+            elif not linked:
+                status, tip, color = "scan only", ("Not connected: its folders are scanned and reported, but "
+                                                   "files can't be replaced."), None
             elif h is None:
                 status, tip, color = "checking...", "Not checked yet.", None
             elif h.get("ok"):
@@ -236,8 +321,8 @@ class ConnectionsPage(QWidget):
             else:
                 status, tip, color = "! can't connect", f"{h['problem']}. {h['advice']}", theme.current["status"]["corrupt"]
             vals = [status, conn["name"] + ("" if conn.get("enabled", True) else " (off)"), conn["kind"].capitalize(),
-                    conn["url"], ", ".join(libs) or "none selected",
-                    "saved" if credstore.connection_key(conn["id"]) else "missing"]
+                    conn["url"] if linked else "-", ", ".join(libs) or "none selected",
+                    ("saved" if demo or credstore.connection_key(conn["id"]) else "missing") if linked else "not used"]
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 it.setData(Qt.UserRole, conn["id"])
@@ -250,6 +335,7 @@ class ConnectionsPage(QWidget):
                     it.setFont(f)
                 self.t.setItem(i, j, it)
         self._show_alerts(s)
+        self._show_folders(s)
         self.plex_on.setChecked(s["plex"].get("enabled", False))
         self.plex_url.setText(s["plex"].get("url", ""))
         tok = credstore.plex_token()
@@ -281,6 +367,78 @@ class ConnectionsPage(QWidget):
                 self.plex_status.setStyleSheet(f"color:{theme.current['status']['corrupt']}; font-weight:600;")
         elif not s["plex"].get("enabled"):
             self.plex_status.setStyleSheet("")
+
+    def _show_folders(self, s):
+        self.folders.blockSignals(True)
+        self.folders.setRowCount(0)
+        for f in s.get("folders", []):
+            i = self.folders.rowCount()
+            self.folders.insertRow(i)
+            cb = QTableWidgetItem()
+            cb.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            cb.setCheckState(Qt.Checked if f.get("enabled", True) else Qt.Unchecked)
+            self.folders.setItem(i, 0, cb)
+            p = QTableWidgetItem(f["path"])
+            p.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.folders.setItem(i, 1, p)
+        self.folders.blockSignals(False)
+        self.f_cw.fit_soon()
+        unlinked = settings_mod.unlinked_roots(s)
+        self.noarr.setVisible(bool(unlinked))
+        if unlinked:
+            shown = ", ".join(unlinked[:4]) + (f" and {len(unlinked) - 4} more" if len(unlinked) > 4 else "")
+            self.noarr_text.setText(f"FrameMedic can't replace files in {len(unlinked)} folder"
+                                    f"{'s' if len(unlinked) != 1 else ''} because "
+                                    f"{'they aren' if len(unlinked) != 1 else 'it isn'}'t connected to Sonarr or "
+                                    f"Radarr: {shown}.")
+        self.noarr_group.blockSignals(True)
+        hold = s["replace"].get("without_arr") == "quarantine"
+        self.noarr_hold.setChecked(hold)
+        self.noarr_report.setChecked(not hold)
+        self.noarr_group.blockSignals(False)
+
+    def _save_noarr(self, *_):
+        s = settings_mod.load()
+        want = "quarantine" if self.noarr_hold.isChecked() else "report"
+        if s["replace"].get("without_arr") != want:
+            s["replace"]["without_arr"] = want
+            settings_mod.save(s)
+            self.changed.emit()
+
+    def add_folder(self):
+        p = QFileDialog.getExistingDirectory(self, "Library folder to scan (without Sonarr or Radarr)")
+        if not p:
+            return
+        p = os.path.normpath(p)
+        s = settings_mod.load()
+        if os.path.normcase(p) in {os.path.normcase(r) for r in settings_mod.library_roots(s)}:
+            info(self, "Folder", "That folder is already scanned.")
+            return
+        s.setdefault("folders", []).append({"path": p, "enabled": True})
+        settings_mod.save(s)
+        self.reload()
+        self.changed.emit()
+
+    def remove_folder(self):
+        r = self.folders.currentRow()
+        if r < 0 or not confirm(self, "Remove folder", "Stop scanning this folder? Results already collected are "
+                                                       "kept.", "Remove"):
+            return
+        s = settings_mod.load()
+        del s["folders"][r]
+        settings_mod.save(s)
+        self.reload()
+        self.changed.emit()
+
+    def _folder_toggled(self, item):
+        if item.column() != 0:
+            return
+        s = settings_mod.load()
+        if item.row() < len(s.get("folders", [])):
+            s["folders"][item.row()]["enabled"] = item.checkState() == Qt.Checked
+            settings_mod.save(s)
+            self._show_folders(s)
+            self.changed.emit()
 
     def _sel_id(self):
         r = self.t.currentRow()
@@ -323,38 +481,11 @@ class ConnectionsPage(QWidget):
         self.changed.emit()
 
     def import_kometa(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Kometa config.yml", "", "YAML (*.yml *.yaml);;All files (*)")
-        if not p:
+        added = import_kometa_dialog(self)
+        if added is None:
             return
-        with open(p, encoding="utf-8") as f:
-            text = f.read()
-        s = settings_mod.load()
-        added = []
-        for kind in ("sonarr", "radarr"):
-            sec = read_kometa_section(text, kind)
-            if sec.get("url") and sec.get("token"):
-                if any(c["kind"] == kind and c["url"].rstrip("/") == sec["url"].rstrip("/") for c in s["connections"]):
-                    continue
-                conn = settings_mod.new_connection(kind, url=sec["url"])
-                credstore.set_connection_key(conn["id"], sec["token"])
-                try:
-                    conn["libraries"] = [{"path": r["path"], "local": "", "enabled": True}
-                                         for r in Arr(kind, sec["url"], sec["token"]).root_folders()]
-                except ApiError:
-                    pass
-                s["connections"].append(conn)
-                added.append(kind.capitalize())
-        pl = read_kometa_section(text, "plex")
-        if pl.get("token") and not credstore.plex_token():
-            credstore.set_plex_token(pl["token"])
-            s["plex"]["enabled"] = True
-            added.append("Plex token")
-        settings_mod.save(s)
         self.reload()
         self.changed.emit()
-        info(self, "Import", ("Imported: " + ", ".join(added) + ". Check the library folders and the Plex URL "
-                              "(Kometa often uses a Docker-only address).") if added else
-             "Nothing new found in that file.")
 
     def save_plex(self):
         s = settings_mod.load()
@@ -374,3 +505,47 @@ class ConnectionsPage(QWidget):
         run_job(self, lambda: Plex(url, tok).identity(), key="plex-test", busy=self.plex_test_btn,
                 on_done=lambda r: self.plex_status.setText(f"Connected: Plex {r.get('version', '')}"),
                 on_fail=lambda e: self.plex_status.setText(f"Couldn't connect: {e}"))
+
+
+def import_kometa_file(path: str) -> list[str]:
+    """Add the Sonarr, Radarr and Plex details from a Kometa config.yml. Returns what was added."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    s = settings_mod.load()
+    added = []
+    for kind in ("sonarr", "radarr"):
+        sec = read_kometa_section(text, kind)
+        if sec.get("url") and sec.get("token"):
+            if any(c["kind"] == kind and c["url"].rstrip("/") == sec["url"].rstrip("/") for c in s["connections"]):
+                continue
+            conn = settings_mod.new_connection(kind, url=sec["url"])
+            credstore.set_connection_key(conn["id"], sec["token"])
+            try:
+                conn["libraries"] = [{"path": r["path"], "local": "", "enabled": True}
+                                     for r in Arr(kind, sec["url"], sec["token"]).root_folders()]
+            except ApiError:
+                pass
+            s["connections"].append(conn)
+            added.append(kind.capitalize())
+    pl = read_kometa_section(text, "plex")
+    if pl.get("token") and not credstore.plex_token():
+        credstore.set_plex_token(pl["token"])
+        s["plex"]["enabled"] = True
+        added.append("Plex token")
+    settings_mod.save(s)
+    return added
+
+
+def import_kometa_dialog(parent) -> list[str] | None:
+    p, _ = QFileDialog.getOpenFileName(parent, "Kometa config.yml", "", "YAML (*.yml *.yaml);;All files (*)")
+    if not p:
+        return None
+    try:
+        added = import_kometa_file(p)
+    except OSError as e:
+        error(parent, "Import", f"Couldn't read that file: {e}")
+        return None
+    info(parent, "Import", ("Imported: " + ", ".join(added) + ". Check the library folders and the Plex URL "
+                            "(Kometa often uses a Docker-only address).") if added else
+         "Nothing new found in that file.")
+    return added

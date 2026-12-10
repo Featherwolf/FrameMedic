@@ -79,8 +79,11 @@ class TestAbort(unittest.TestCase):
 
 
 class FakeArr:
-    def __init__(self, fail_delete=False):
-        self.calls, self.fail_delete = [], fail_delete
+    """fail_delete: the server refuses (HTTP 409). lost_answer: it deletes but the answer never arrives.
+    listed: what current_file() reports afterwards (a local path, None, or "error" when it can't answer)."""
+
+    def __init__(self, fail_delete=False, lost_answer=False, listed=None):
+        self.calls, self.fail_delete, self.lost_answer, self.listed = [], fail_delete, lost_answer, listed
         self.name, self.kind = "Fake", "sonarr"
 
     def ensure_monitored(self, ids):
@@ -91,8 +94,15 @@ class FakeArr:
 
     def delete_file(self, file_id):
         if self.fail_delete:
-            raise ApiError("refused")
+            raise ApiError("refused", 409)
         self.calls.append(("delete", file_id))
+        if self.lost_answer:
+            raise ApiError("timed out")
+
+    def current_file(self, parent_id, item_ids):
+        if self.listed == "error":
+            raise ApiError("unreachable")
+        return self.listed
 
 
 class _HomeCase(unittest.TestCase):
@@ -120,6 +130,8 @@ class _HomeCase(unittest.TestCase):
         s["tools"] = {"ffmpeg": sys.executable, "ffprobe": sys.executable, "smartctl": ""}
         s["smart"]["enabled"] = False
         s["schedule"].update(workers=2, grace_minutes=0.03, start_at="01:00", end_at="07:00")
+        self.qroot = tempfile.mkdtemp(prefix="fm-quarantine-")
+        s["replace"].update(quarantine_location="folder", quarantine_folder=self.qroot)
         settings.save(s)
         self.s = s
         self._probe, self._deep = checks.probe, checks.deep_check
@@ -247,15 +259,80 @@ class TestCrashRecovery(_HomeCase):
         row = con.execute("SELECT status, stage FROM actions WHERE id=?", (aid,)).fetchone()
         self.assertEqual((row[0], row[1]), ("pending", "searched"))
 
-    def test_refused_delete_puts_file_back(self):
-        con = store.connect()
-        f = {"pkey": self.files[2].lower(), "path": self.files[2]}
+    def _replace(self, con, arr, i=2):
+        f = {"pkey": self.files[i].lower(), "path": self.files[i]}
         m = {"parent_id": 1, "item_ids": [5], "file_id": 3, "label": "Show S01E03"}
         ctx = engine.Context(settings.load())
-        res = engine.replace_one(con, ctx, FakeArr(fail_delete=True), f, m, "c1", "bad", "c1:5", 0, "2026-01-01")
+        return engine.replace_one(con, ctx, arr, f, m, "c1", "bad", "c1:5", 0, "2026-01-01")
+
+    def _assert_nothing_outside(self, root):
+        for d, _sub, files in os.walk(root):
+            for name in files:
+                self.assertTrue(os.path.join(d, name).startswith(self.qroot) or os.path.join(d, name).startswith(self.lib))
+
+    def test_refused_delete_puts_file_back(self):
+        con = store.connect()
+        res = self._replace(con, FakeArr(fail_delete=True))
         self.assertEqual(res["outcome"], "error")
         self.assertTrue(os.path.exists(self.files[2]))
         self.assertEqual(con.execute("SELECT status FROM actions").fetchone()[0], "rolled_back")
+        self.assertFalse(os.path.exists(os.path.join(os.path.splitdrive(self.lib)[0] + os.sep, "FrameMedic-quarantine",
+                                                     "2026-01-01", self.lib.lstrip("\\/")[3:])))
+
+    def test_lost_answer_but_deleted_finishes_the_replacement(self):
+        con = store.connect()
+        arr = FakeArr(lost_answer=True, listed=None)               # it did delete: nothing listed now
+        res = self._replace(con, arr)
+        self.assertEqual(res["outcome"], "replaced")
+        self.assertIn(("search", [5]), arr.calls)
+        self.assertFalse(os.path.exists(self.files[2]))
+        q = con.execute("SELECT quarantine_path FROM actions").fetchone()[0]
+        self.assertTrue(q.startswith(self.qroot) and os.path.exists(q))
+
+    def test_lost_answer_still_listed_puts_file_back(self):
+        con = store.connect()
+        res = self._replace(con, FakeArr(lost_answer=True, listed=self.files[2]))
+        self.assertEqual(res["outcome"], "error")
+        self.assertTrue(os.path.exists(self.files[2]))
+
+    def test_lost_answer_unknown_keeps_file_in_quarantine(self):
+        con = store.connect()
+        res = self._replace(con, FakeArr(lost_answer=True, listed="error"))
+        self.assertEqual(res["outcome"], "error")
+        row = con.execute("SELECT status, quarantine_path FROM actions").fetchone()
+        self.assertEqual(row[0], "needs_attention")
+        self.assertTrue(os.path.exists(row[1]))                  # kept, visible and restorable
+
+    def test_recovery_after_crash_mid_delete_asks_first(self):
+        con = store.connect()
+        orig = self.files[3]
+        q = os.path.join(self.qroot, "x", "Show - S01E04.mkv")
+        os.makedirs(os.path.dirname(q), exist_ok=True)
+        os.rename(orig, q)
+        aid = self._action(con, "deleting", orig, q)
+        ctx = engine.Context(settings.load())
+        ctx.arrs = {"c1": FakeArr(listed="error")}
+        engine.recover_interrupted_replacements(con, ctx)
+        self.assertEqual(con.execute("SELECT status FROM actions WHERE id=?", (aid,)).fetchone()[0], "needs_attention")
+        self.assertTrue(os.path.exists(q))
+        ctx.arrs = {"c1": FakeArr(listed=orig)}                   # still listed: never deleted -> put back
+        con.execute("UPDATE actions SET status='in_progress' WHERE id=?", (aid,))
+        engine.recover_interrupted_replacements(con, ctx)
+        self.assertTrue(os.path.exists(orig))
+
+    def test_put_back_never_overwrites_a_new_file(self):
+        con = store.connect()
+        orig = self.files[4]
+        q = os.path.join(self.qroot, "y", "Show - S01E05.mkv")
+        os.makedirs(os.path.dirname(q), exist_ok=True)
+        os.rename(orig, q)
+        with open(orig, "wb") as fh:                              # a new copy arrived meanwhile
+            fh.write(b"new")
+        aid = self._action(con, "quarantined", orig, q)
+        engine.recover_interrupted_replacements(con, engine.Context(settings.load()))
+        self.assertEqual(con.execute("SELECT status FROM actions WHERE id=?", (aid,)).fetchone()[0], "needs_attention")
+        self.assertTrue(os.path.exists(q))
+        self.assertEqual(open(orig, "rb").read(), b"new")
 
 
 if __name__ == "__main__":

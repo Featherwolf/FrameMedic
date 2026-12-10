@@ -110,7 +110,8 @@ class TestRuntimeAndJunk(unittest.TestCase):
                 "hash_status": None, "meta_status": None}
         self.assertEqual(store.compute_verdict(base), "ok")
         self.assertEqual(store.compute_verdict({**base, "hash_status": "suspect"}), "suspect")
-        self.assertEqual(store.compute_verdict({**base, "meta_status": "corrupt"}), "corrupt")
+        # runtime is advisory: even a far-too-short file is only reported, never replaced
+        self.assertEqual(store.compute_verdict({**base, "meta_status": "corrupt"}), "suspect")
 
 
 class TestBitrotEndToEnd(_HomeCase):

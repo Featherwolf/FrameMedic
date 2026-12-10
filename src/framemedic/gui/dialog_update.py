@@ -19,9 +19,11 @@ class UpdateDialog(QDialog):
     quit_requested = Signal()              # the installer takes over: just close the app
     _progress = Signal(int, int)
 
-    def __init__(self, parent=None, info: dict | None = None, scan_running=lambda: False):
+    def __init__(self, parent=None, info: dict | None = None, scan_running=lambda: False, chosen: bool = False):
+        """chosen: install this exact version even if it isn't newer (going back to an earlier one)."""
         super().__init__(parent)
-        self.setWindowTitle("Update FrameMedic")
+        self.chosen = chosen
+        self.setWindowTitle("Install another version" if chosen else "Update FrameMedic")
         self.resize(620, 440)
         self.info = info
         self.scan_running = scan_running
@@ -90,13 +92,14 @@ class UpdateDialog(QDialog):
 
     def show_result(self, info: dict):
         self.info = info
-        if not updater.is_newer(info["version"]):
+        if not self.chosen and not updater.is_newer(info["version"]):
             self.title.setText("FrameMedic is up to date")
             self.text.setText(f"You have the latest version ({__version__}).")
             self.stack.setCurrentIndex(0)
             self._set_buttons(("Close", self.accept, True))
             return
-        self.title.setText(f"FrameMedic {info['version']} is available")
+        self.title.setText(f"Install FrameMedic {info['version']}" if self.chosen else
+                           f"FrameMedic {info['version']} is available")
         self.kind = "setup" if (updater.install_dir() and info.get("setup_url")) else "exe"
         sz = info.get("setup_size") if self.kind == "setup" else info.get("size")
         size = f"{sz / 1024 ** 2:.0f} MB" if sz else ""
@@ -110,6 +113,9 @@ class UpdateDialog(QDialog):
                                                  "git pull (or download the exe from the release page).</i>")
             self._set_buttons(("Open release page", lambda: webbrowser.open(info["page"]), False),
                               ("Close", self.reject, True))
+            return
+        if self.chosen:
+            self._set_buttons(("Cancel", self.reject, False), ("Download and install", self.start_download, True))
             return
         self._set_buttons(("Skip this version", self.skip, False), ("Later", self.reject, False),
                           ("Download and install", self.start_download, True))
@@ -171,6 +177,9 @@ class UpdateDialog(QDialog):
         if self.scan_running():
             self.text.setText("A scan is running. Stop it first (its progress is saved), then install.")
             return
+        if self.chosen and not updater.is_newer(self.info["version"]):
+            # going back: don't offer the version being left straight back as an update
+            updater.skip_version(__version__)
         if self.kind == "setup":
             try:
                 updater.run_setup(self.new_exe, silent=True, restart_app=True)

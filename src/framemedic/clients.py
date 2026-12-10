@@ -11,7 +11,33 @@ from .util import key_of
 
 
 class ApiError(RuntimeError):
-    pass
+    """status: the HTTP status the server answered with (it definitely received the request), or None
+    when no answer came back (it may or may not have acted)."""
+
+    def __init__(self, msg: str, status: int | None = None):
+        super().__init__(msg)
+        self.status = status
+
+
+class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to the same scheme, host and port: an API key must never be sent elsewhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        a, b = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if (a.scheme, a.hostname, a.port) != (b.scheme, b.hostname, b.port):
+            raise ApiError(f"the server redirected to another address ({b.scheme}://{b.hostname}); "
+                           "check the URL in Connections", code)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_SameOriginRedirects)
+
+
+def _redact(text: str, headers: dict) -> str:
+    for v in headers.values():
+        if isinstance(v, str) and len(v) >= 8:
+            text = text.replace(v, "***")
+    return text
 
 
 def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 60):
@@ -21,16 +47,18 @@ def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 
         data = json.dumps(body).encode()
         h["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=h, method=method)
+    where = f"{method} {urllib.parse.urlsplit(url).path}"
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _opener.open(req, timeout=timeout) as r:
             raw = r.read()
+    except ApiError:
+        raise
     except urllib.error.HTTPError as e:
-        detail = e.read()[:300].decode("utf-8", "replace")
-        # never include headers (API keys) in errors
-        raise ApiError(f"{method} {urllib.parse.urlsplit(url).path} -> HTTP {e.code}: {detail}") from None
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-        reason = getattr(e, "reason", e)
-        raise ApiError(f"{method} {urllib.parse.urlsplit(url).path} -> {reason}") from None
+        detail = _redact(e.read()[:300].decode("utf-8", "replace"), headers)
+        raise ApiError(f"{where} -> HTTP {e.code}: {detail}", e.code) from None
+    except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+        reason = _redact(str(getattr(e, "reason", e)), headers)
+        raise ApiError(f"{where} -> {reason}") from None
     if not raw:
         return None
     return json.loads(raw)
@@ -113,21 +141,29 @@ class Arr:
             sid = best["id"]
             if sid not in self._epfiles:
                 self._epfiles[sid] = self.call("GET", "/episodefile", seriesId=sid)
-            ef = next((f for f in self._epfiles[sid] if key_of(self.to_local(f.get("path", ""))) == k), None)
+            found = [f for f in self._epfiles[sid] if key_of(self.to_local(f.get("path", ""))) == k]
+            if len(found) > 1:
+                return {"ambiguous": True, "label": best["title"]}
+            ef = found[0] if found else None
             if not ef:
                 return None
             eps = [e for e in self.call("GET", "/episode", seriesId=sid) if e.get("episodeFileId") == ef["id"]]
             label = best["title"] + " " + ", ".join(
                 f"S{e['seasonNumber']:02d}E{e['episodeNumber']:02d}" for e in eps)
             return {"parent_id": sid, "file_id": ef["id"], "item_ids": [e["id"] for e in eps],
-                    "monitored": all(e.get("monitored") for e in eps), "label": label}
+                    "monitored": all(e.get("monitored") for e in eps), "label": label, "size": ef.get("size"),
+                    "remote_path": ef.get("path")}
+        found = []
         for m in self.movies():
             mf = m.get("movieFile") or {}
             p = mf.get("path") or (os.path.join(m["path"], mf["relativePath"]) if mf.get("relativePath") else "")
             if p and key_of(self.to_local(p)) == k:
-                return {"parent_id": m["id"], "file_id": mf["id"], "item_ids": [m["id"]],
-                        "monitored": bool(m.get("monitored")), "label": f"{m['title']} ({m.get('year')})"}
-        return None
+                found.append({"parent_id": m["id"], "file_id": mf["id"], "item_ids": [m["id"]],
+                              "monitored": bool(m.get("monitored")), "label": f"{m['title']} ({m.get('year')})",
+                              "size": mf.get("size"), "remote_path": p})
+        if len(found) > 1:
+            return {"ambiguous": True, "label": found[0]["label"]}
+        return found[0] if found else None
 
     # ---- actions
     def delete_file(self, file_id: int):

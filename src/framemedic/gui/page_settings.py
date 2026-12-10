@@ -20,8 +20,8 @@ SPEC = {
         ("checks", "segment_seconds", "int", "Seconds per sample", "How long each decoded sample is.", (2, 60)),
         ("checks", "new_file_days", "int", "A file counts as new for (days)", "New files are checked first.", (0, 365)),
         ("checks", "min_file_age_minutes", "int", "Skip files changed in the last (minutes)", "They may still be importing.", (0, 1440)),
-        ("checks", "hwaccel", "combo", "GPU decoding", "Much less CPU. Falls back to the CPU automatically.",
-         [("d3d11va", "On (Direct3D 11)"), ("dxva2", "On (DXVA2, older GPUs)"), ("", "Off (CPU only)")]),
+        ("checks", "hwaccel", "device", "Decode video on", "A GPU uses much less CPU. Falls back to the CPU "
+         "automatically if it can't decode a file.", None),
         ("checks", "hwaccel_min_height", "int", "Use the GPU from this video height", "Smaller video is faster on the CPU.", (0, 4320)),
         ("checks", "decode_threads", "int", "CPU threads per check", "Only used when a file is decoded on the CPU.", (1, 16)),
     ],
@@ -40,7 +40,10 @@ SPEC = {
         ("replace", "min_age_hours", "int", "Don't replace files changed in the last (hours)", "Gives a fresh download time to settle before it can be replaced.", (0, 720)),
         ("replace", "max_strikes", "int", "Give up after this many bad copies", "The bad release is blocklisted after the first repeat.", (1, 10)),
         ("replace", "replacement_timeout_hours", "int", "Flag if no replacement arrives within (hours)", "The replacement is then listed under Needs attention.", (1, 2000)),
-        ("replace", "quarantine_days", "int", "Keep quarantined files for (days)", "After a good replacement passed its own check.", (0, 3650)),
+        ("replace", "quarantine_days", "int", "Keep quarantined files for (days)", "Counted from when the new copy passed its own check.", (0, 3650)),
+        ("replace", "without_arr", "combo", "Broken files in folders without Sonarr/Radarr",
+         "They can't be replaced. Held files are never deleted.",
+         [("report", "Report only"), ("quarantine", "Hold in quarantine")]),
     ],
     "Silent corruption (checksums)": [
         ("fingerprint", "enabled", "bool", "Keep a checksum of every file that passed its checks",
@@ -75,6 +78,8 @@ SPEC = {
     "Updates": [
         ("updates", "check_on_start", "bool", "Check for new versions at start-up",
          "Once a day at most. Nothing installs without asking.", None),
+        ("updates", "include_betas", "bool", "Include beta versions",
+         "Get test versions before their final release. They may have rough edges.", None),
     ],
     "Re-checking": [
         ("recheck", "suspect_days", "int", "Re-check suspect files every (days)", "0 = never.", (0, 3650)),
@@ -112,6 +117,7 @@ class Section(FormCard):
 class SettingsPage(QWidget):
     changed = Signal()
     theme_changed = Signal()
+    setup_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -201,6 +207,30 @@ class SettingsPage(QWidget):
         self.restore_tips = QPushButton("Show dismissed tips again")
         self.restore_tips.clicked.connect(self._restore_tips)
         self.sections["Window & tips"].add("", self.restore_tips)
+        wiz = QPushButton("Run the first-time setup again")
+        wiz.clicked.connect(self.setup_requested.emit)
+        self.sections["Window & tips"].add("", wiz)
+
+        # --- where quarantined files go
+        g = Section("Quarantine")
+        self.q_drive = QRadioButton("A folder at the top of each library's drive")
+        self.q_folder = QRadioButton("One folder I choose")
+        self.q_group = QButtonGroup(self)
+        self.q_group.addButton(self.q_drive)
+        self.q_group.addButton(self.q_folder)
+        g.add_choices("Where quarantined files go", [
+            (self.q_drive, "Named FrameMedic-quarantine. Moving a file there is instant."),
+            (self.q_folder, "Files from other drives are copied, checked, and only then removed from the library.")])
+        self.q_path = QLineEdit()
+        self.q_browse = QPushButton("Browse...")
+        self.q_browse.clicked.connect(self._pick_quarantine)
+        qrow = QHBoxLayout()
+        qrow.setSpacing(8)
+        qrow.addWidget(self.q_path, 1)
+        qrow.addWidget(self.q_browse)
+        g.add("Folder", qrow, expand=True)
+        self.q_folder.toggled.connect(self._q_mode)
+        pages["Replacement"].insertWidget(1, g)
 
         # --- Tools
         g = Section("Tools")
@@ -277,6 +307,12 @@ class SettingsPage(QWidget):
             for val, text in extra:
                 w.addItem(text, val)
             w.setFixedWidth(260)
+        elif kind == "device":
+            from .. import gpu
+            w = QComboBox()
+            for val, text in gpu.choices():
+                w.addItem(text, val)
+            w.setMinimumWidth(260)
         elif kind == "time":
             w = QTimeEdit()
             w.setDisplayFormat("HH:mm")
@@ -337,6 +373,10 @@ class SettingsPage(QWidget):
         self._update_desc()
         for (sec, key), w in self.widgets.items():
             v = s[sec].get(key)
+            if (sec, key) == ("checks", "hwaccel"):          # method and adapter in one choice
+                v = f"{v or ''}|{s['checks'].get('hwaccel_device') or ''}" if v else "|"
+                if w.findData(v) < 0:                         # a GPU that isn't in this PC (any more)
+                    w.addItem(f"GPU: {s['checks'].get('hwaccel_device')} (not found)", v)
             if isinstance(w, QSpinBox):
                 w.setValue(int(v or 0))
             elif isinstance(w, QDoubleSpinBox):
@@ -353,6 +393,9 @@ class SettingsPage(QWidget):
         for name, (e, _st) in self.tool_edits.items():
             e.setText(s["tools"].get(name, ""))
         self._show_tools(s["tools"])
+        (self.q_folder if s["replace"].get("quarantine_location") == "folder" else self.q_drive).setChecked(True)
+        self.q_path.setText(s["replace"].get("quarantine_folder") or "")
+        self._q_mode()
         self.refresh_task_status()
         self.reload_tip_button()
 
@@ -426,6 +469,16 @@ class SettingsPage(QWidget):
             settings_mod.save(s)
             self.theme_changed.emit()
 
+    def _q_mode(self, *_):
+        on = self.q_folder.isChecked()
+        self.q_path.setEnabled(on)
+        self.q_browse.setEnabled(on)
+
+    def _pick_quarantine(self):
+        d = QFileDialog.getExistingDirectory(self, "Quarantine folder")
+        if d:
+            self.q_path.setText(os.path.normpath(d))
+
     def _restore_tips(self):
         s = settings_mod.load()
         n = len(s["ui"].get("dismissed_tips") or [])
@@ -463,6 +516,9 @@ class SettingsPage(QWidget):
                 s[sec][key] = round(w.value(), 2)
             elif isinstance(w, QCheckBox):
                 s[sec][key] = w.isChecked()
+            elif (sec, key) == ("checks", "hwaccel"):
+                method, _, dev = (w.currentData() or "|").partition("|")
+                s["checks"]["hwaccel"], s["checks"]["hwaccel_device"] = method, dev
             elif isinstance(w, QComboBox):
                 s[sec][key] = w.currentData()
             elif isinstance(w, QTimeEdit):
@@ -471,6 +527,8 @@ class SettingsPage(QWidget):
                 s[sec][key] = [ln.strip() for ln in w.toPlainText().splitlines() if ln.strip()]
         for name, (e, _st) in self.tool_edits.items():
             s["tools"][name] = e.text().strip()
+        s["replace"]["quarantine_location"] = "folder" if self.q_folder.isChecked() else "drive"
+        s["replace"]["quarantine_folder"] = os.path.normpath(self.q_path.text().strip()) if self.q_path.text().strip() else ""
         s["schedule"].update(enabled=self.sched_on.isChecked(), start_at=self.start_at.time().toString("HH:mm"),
                              end_at=self.end_at.time().toString("HH:mm") if self.end_on.isChecked() else "",
                              grace_minutes=self.grace.value(), run_when_logged_off=self.logged_off.isChecked())
@@ -482,6 +540,12 @@ class SettingsPage(QWidget):
         if s["thresholds"]["deep_errors_suspect"] > s["thresholds"]["deep_errors_corrupt"]:
             error(self, "Settings", "The suspect threshold must not be above the corrupt threshold.")
             return
+        if s["replace"]["quarantine_location"] == "folder":
+            why = settings_mod.quarantine_folder_problem(s, s["replace"]["quarantine_folder"])
+            if why:
+                self.tabs.setCurrentIndex(2)
+                error(self, "Quarantine folder", why)
+                return
         if s["mode"] == "replace" and old["mode"] != "replace":
             if not confirm(self, "Turn on auto-replace",
                            f"From the next run, up to {s['replace']['max_per_run']} corrupt files per run will be moved "

@@ -99,8 +99,9 @@ def check_plex(plex: dict) -> dict:
 def check_all(s: dict) -> dict:
     """Check every enabled connection (and Plex, when it's used); saves and returns {id: result}."""
     out = {}
+    from . import settings as settings_mod
     for c in s.get("connections", []):
-        if c.get("enabled", True):
+        if settings_mod.connected(c):
             out[c["id"]] = check_connection(c)
     if s.get("plex", {}).get("enabled"):
         out["plex"] = check_plex(s["plex"])
@@ -111,7 +112,8 @@ def check_all(s: dict) -> dict:
 def failing(s: dict, results: dict | None = None, arr_only: bool = False) -> list[dict]:
     """Results that failed, for connections that are still configured and enabled."""
     results = load() if results is None else results
-    live = {c["id"] for c in s.get("connections", []) if c.get("enabled", True)}
+    from . import settings as settings_mod
+    live = {c["id"] for c in s.get("connections", []) if settings_mod.connected(c)}
     if s.get("plex", {}).get("enabled") and not arr_only:
         live.add("plex")
     return [r for k, r in results.items() if k in live and not r.get("ok")]

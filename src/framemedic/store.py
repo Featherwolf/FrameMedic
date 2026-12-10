@@ -39,7 +39,7 @@ VERDICTS = ("ok", "pending", "suspect", "corrupt", "ignored")
 # columns added after 0.1.0 (added to existing databases on open)
 _MIGRATIONS = {
     "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL")],
-    "actions": [("stage", "TEXT")],
+    "actions": [("stage", "TEXT"), ("arrived_at", "REAL"), ("verified_at", "REAL")],
     "files": [("hash", "TEXT"), ("hash_at", "REAL"), ("hash_status", "TEXT"), ("hash_detail", "TEXT"),
               ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT"),
               ("queued", "TEXT"), ("queued_at", "REAL")],
@@ -72,9 +72,11 @@ def compute_verdict(r) -> str | None:
     ms = r["meta_status"] if "meta_status" in keys else None
     if ps is None:
         return None
-    if "corrupt" in (ps, ds, hs, ms):
+    if "corrupt" in (ps, ds, hs):
         return "corrupt"
-    if "suspect" in (ps, ds, hs, ms) or ps == "error" or ds == "error" or r["plex_flag"]:
+    # the runtime comparison (ms) is advisory: a file shorter than expected is reported, never replaced
+    if "suspect" in (ps, ds, hs) or ms in ("suspect", "corrupt") or ps == "error" or ds == "error" \
+            or r["plex_flag"]:
         return "suspect"
     if ds == "ok":
         return "ok"
@@ -92,8 +94,12 @@ def refresh_verdict(con, pkey: str) -> str | None:
 
 
 def reset_checks(con, where: str, params=()) -> int:
+    # a checksum taken earlier stays as the baseline and is compared again soon (hash_at=0), so asking for
+    # a re-check never switches off silent-corruption detection for the file
     cur = con.execute(f"""UPDATE files SET probe_at=NULL, probe_status=NULL, probe_detail=NULL, deep_at=NULL,
-                          deep_status=NULL, deep_detail=NULL, deep_errors=NULL, hash_status=NULL,
+                          deep_status=NULL, deep_detail=NULL, deep_errors=NULL,
+                          hash_status=CASE WHEN hash IS NOT NULL THEN 'ok' ELSE NULL END,
+                          hash_at=CASE WHEN hash IS NOT NULL THEN 0 ELSE hash_at END,
                           hash_detail=NULL, verdict=NULL WHERE {where}""",
                       params)
     con.commit()

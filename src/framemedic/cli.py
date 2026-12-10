@@ -229,8 +229,29 @@ def cmd_uninstall_cleanup(a):
     except Exception:
         pass
     credstore.delete_secret("plex")
+    # only FrameMedic's own files: the data folder could have been pointed somewhere shared
     home = paths.home()
-    shutil.rmtree(home, ignore_errors=True)
+    failed = []
+    for name in ("settings.json", "settings.json.tmp", "state", "logs", "reports", "tmp"):
+        p = os.path.join(home, name)
+        if not os.path.exists(p):
+            continue
+        try:
+            if os.path.isdir(p):
+                shutil.rmtree(p)
+            else:
+                os.remove(p)
+        except OSError as e:
+            failed.append(f"{p}: {e}")
+    try:
+        os.rmdir(home)               # only if nothing else is left in it
+    except OSError:
+        pass
+    if failed:
+        print("could not remove:\n" + "\n".join(failed))
+        sys.exit(1)
+    print("removed FrameMedic's settings, results and saved keys; quarantined files stay where they are, "
+          "each with a note of where it came from")
     print(f"removed saved keys and {home}")
 
 

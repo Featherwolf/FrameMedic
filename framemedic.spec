@@ -14,7 +14,7 @@ EXCLUDES = ["PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.Qt
 a = Analysis(
     ["src/launcher.py"],
     pathex=["src"],
-    datas=[("THIRD_PARTY_NOTICES.md", "."), ("LICENSE", ".")],
+    datas=[("THIRD_PARTY_NOTICES.md", "."), ("LICENSE", "."), ("CHANGELOG.md", ".")],
     hiddenimports=[],
     excludes=EXCLUDES,
     noarchive=False,

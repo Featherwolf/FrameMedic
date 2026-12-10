@@ -17,9 +17,9 @@ jobs:
     env:
       HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
         with:
           python-version: "3.13"
 
@@ -29,15 +29,15 @@ jobs:
 
       - name: Upload unsigned app
         id: upload-app
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
         with:
           name: FrameMedic-app-unsigned
           path: dist/FrameMedic.exe
           if-no-files-found: error
 
       - name: Sign the app with SignPath
-        if: env.HAS_SIGNPATH == 'true'
-        uses: signpath/github-action-submit-signing-request@v1
+        if: env.HAS_SIGNPATH == 'true' && startsWith(github.ref, 'refs/tags/v')
+        uses: signpath/github-action-submit-signing-request@ced31329c0317e779dad2eec2a7c3bb46ea1343e  # v1
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -48,7 +48,7 @@ jobs:
           output-artifact-directory: signed-app
 
       - name: Use the signed app
-        if: env.HAS_SIGNPATH == 'true'
+        if: env.HAS_SIGNPATH == 'true' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: Copy-Item signed-app/FrameMedic.exe dist/FrameMedic.exe -Force
 
@@ -65,15 +65,15 @@ jobs:
 
       - name: Upload unsigned installer
         id: upload-setup
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
         with:
           name: FrameMedic-setup-unsigned
           path: dist/FrameMedic-Setup.exe
           if-no-files-found: error
 
       - name: Sign the installer with SignPath
-        if: env.HAS_SIGNPATH == 'true'
-        uses: signpath/github-action-submit-signing-request@v1
+        if: env.HAS_SIGNPATH == 'true' && startsWith(github.ref, 'refs/tags/v')
+        uses: signpath/github-action-submit-signing-request@ced31329c0317e779dad2eec2a7c3bb46ea1343e  # v1
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -84,7 +84,7 @@ jobs:
           output-artifact-directory: signed-setup
 
       - name: Use the signed installer
-        if: env.HAS_SIGNPATH == 'true'
+        if: env.HAS_SIGNPATH == 'true' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: Copy-Item signed-setup/FrameMedic-Setup.exe dist/FrameMedic-Setup.exe -Force
 
@@ -97,7 +97,7 @@ jobs:
           }
 
       - name: Upload final files (for testing manual runs)
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
         with:
           name: FrameMedic-release-files
           path: |
@@ -119,5 +119,6 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:TAG @files --clobber
           } else {
-            gh release create $env:TAG @files --title "FrameMedic $($env:TAG.TrimStart('v'))" --notes-file release-notes.md
+            $pre = @(); if ($env:TAG -match '-') { $pre = @('--prerelease') }
+            gh release create $env:TAG @files @pre --title "FrameMedic $($env:TAG.TrimStart('v'))" --notes-file release-notes.md
           }

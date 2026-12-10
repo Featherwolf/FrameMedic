@@ -1,0 +1,136 @@
+"""The 0.2.0 windows: setup wizard, What's new, installing another version, Connections without
+Sonarr/Radarr, the deletion log. Each is built and driven offscreen with test data."""
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+try:
+    from PySide6.QtWidgets import QApplication
+except ImportError:
+    QApplication = None
+
+_KEEP = []
+
+
+@unittest.skipIf(QApplication is None, "PySide6 not installed")
+class TestNewWindows(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    @classmethod
+    def tearDownClass(cls):
+        # background helpers (tool checks, the release list) must finish before Qt goes away
+        from PySide6.QtCore import QThread
+        for w in _KEEP:
+            if hasattr(w, "findChildren"):
+                for t in w.findChildren(QThread):
+                    t.wait(30000)
+        cls.app.processEvents()
+
+    def setUp(self):
+        self._old = os.environ.get("FRAMEMEDIC_HOME")
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-dlg-")
+
+    def tearDown(self):
+        if self._old is not None:
+            os.environ["FRAMEMEDIC_HOME"] = self._old
+
+    def test_wizard_walks_through_and_keeps_report_only(self):
+        from framemedic import settings
+        from framemedic.gui import wizard
+        s = settings.load()
+        self.assertTrue(wizard.needed(s))
+        lib = tempfile.mkdtemp(prefix="fm-lib-")
+        s["folders"] = [{"path": lib, "enabled": True}]
+        settings.save(s)
+        w = wizard.SetupWizard()
+        _KEEP.append(w)
+        w.show()
+        seen = [w.currentId()]
+        while w.currentId() != wizard.P_FINISH and len(seen) < 12:
+            w.next()
+            self.app.processEvents()
+            seen.append(w.currentId())
+        self.assertIn(wizard.P_NOARR, seen)             # the folder has no Sonarr/Radarr
+        self.assertFalse(w.page(wizard.P_MODE).replace.isEnabled())
+        out = w.collect()
+        self.assertEqual(out["mode"], "report")
+        self.assertEqual(out["replace"]["without_arr"], "report")
+        self.assertTrue(out["ui"]["setup_done"])
+        self.assertFalse(wizard.needed(out))
+        w.close()
+
+    def test_whats_new_and_versions(self):
+        from framemedic import __version__
+        from framemedic.gui.dialog_versions import VersionsDialog, WhatsNewDialog
+        d = WhatsNewDialog(None, last_seen=None)
+        _KEEP.append(d)
+        picked = []
+        with mock.patch("framemedic.updater.releases", return_value=[]):
+            v = VersionsDialog(None, open_installer=picked.append)
+        _KEEP.append(v)
+        rels = [{"version": "9.0.0", "notes": "new", "published": "2030-01-01", "setup_url": "x", "prerelease": False},
+                {"version": __version__, "notes": "this one", "setup_url": "x"},
+                {"version": "0.0.1", "notes": "old", "setup_url": "x", "prerelease": False}]
+        v._loaded(rels)
+        self.assertEqual(v.list.count(), 3)
+        v.list.setCurrentRow(1)
+        self.assertFalse(v.install_btn.isEnabled())        # already installed
+        v.list.setCurrentRow(2)
+        self.assertTrue(v.install_btn.isEnabled())
+        with mock.patch("framemedic.gui.dialog_versions.confirm", return_value=True):
+            v.install()
+        self.assertEqual(picked[0]["version"], "0.0.1")
+
+    def test_connections_page_without_arr(self):
+        from framemedic import settings
+        from framemedic.gui.page_connections import ConnectionDialog, ConnectionsPage
+        s = settings.load()
+        c = settings.new_connection("radarr")
+        c["connected"] = False
+        c["libraries"] = [{"path": tempfile.mkdtemp(), "local": "", "enabled": True}]
+        s["connections"] = [c]
+        settings.save(s)
+        p = ConnectionsPage()
+        _KEEP.append(p)
+        p.reload()
+        self.assertFalse(p.noarr.isHidden())
+        p.noarr_hold.setChecked(True)
+        self.assertEqual(settings.load()["replace"]["without_arr"], "quarantine")
+        d = ConnectionDialog(c)
+        _KEEP.append(d)
+        self.assertFalse(d.url.isEnabled())
+        d.connected.setChecked(True)
+        self.assertTrue(d.url.isEnabled())
+
+    def test_deletion_log_opens(self):
+        from framemedic import engine, paths, settings, store
+        from framemedic.gui import page_replacements
+        engine.log_deletion(r"Q:\x.mkv", "test")
+        con = store.connect()
+        _KEEP.append(con)
+        page = page_replacements.ReplacementsPage(lambda: con, lambda: engine.Context(settings.load()))
+        _KEEP.append(page)
+        shown = []
+
+        class FakeText:
+            def __init__(self, parent, title, text):
+                shown.append(text)
+
+            def exec(self):
+                return 0
+        with mock.patch("framemedic.gui.page_files.TextDialog", FakeText):
+            page.open_deletions()
+        self.assertIn("DELETED", shown[0])
+        self.assertTrue(os.path.exists(os.path.join(paths.log_dir(), "deletions.log")))
+
+
+if __name__ == "__main__":
+    unittest.main()
