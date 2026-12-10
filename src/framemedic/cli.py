@@ -207,6 +207,12 @@ def main(argv: list[str]) -> int:
     attach_console()
     a = build_parser().parse_args(argv)
     engine.setup_logging(console=a.cmd in ("run",))
+    if a.cmd != "update":
+        try:
+            from . import updater
+            updater.cleanup_after_update()      # leftovers from an earlier update
+        except Exception:
+            pass
     handlers = {"run": cmd_run, "check": cmd_check, "status": cmd_status, "export": cmd_export,
                 "quarantine": cmd_quarantine, "restore": cmd_restore, "recheck": cmd_recheck,
                 "unbrake": cmd_unbrake, "import-db": cmd_import_db, "schedule": cmd_schedule,
