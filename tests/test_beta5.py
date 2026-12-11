@@ -43,6 +43,7 @@ class TestFingerprints(_Rules):
                          "verified_mtime=?, verified_qid=?", (new, time.time() - 30 * 86400, st.st_size, st.st_mtime,
                                                               quick_id(new)))
         self.con.commit()
+        self.arr.listed = new                          # Sonarr/Radarr confirm it's the item's file
         return self.con.execute("SELECT * FROM actions").fetchone(), new
 
     def test_a_same_size_same_time_different_replacement_doesnt_count(self):
@@ -147,6 +148,9 @@ class TestUpdateCleanup(unittest.TestCase):
         for p in ("FrameMedic-0.2.0.exe", "holiday.jpg", os.path.join("update-abc", "notes.txt"),
                   os.path.join("update-mine", "FrameMedic-Setup-0.2.0.exe")):
             open(os.path.join(u, p), "w").close()
+        old = time.time() - 7200                         # left alone for two hours
+        for dd in ("update-abc", "update-mine"):
+            os.utime(os.path.join(u, dd), (old, old))
         with mock.patch.dict(os.environ, {"FRAMEMEDIC_HOME": home}), mock.patch.object(updater, "current_exe",
                                                                                        return_value=None):
             updater.cleanup_after_update()

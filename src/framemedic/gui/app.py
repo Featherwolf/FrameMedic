@@ -422,10 +422,13 @@ class MainWindow(QMainWindow):
         error(self, "Run", msg)
 
     def release_brake(self):
+        shown = engine.brake_text()
         if confirm(self, "Release the safety brake", "Release the brake and let replacements resume on the next "
                                                       "run? Only do this once you've checked the drives and the "
                                                       "flagged files.", "Release"):
-            engine.release_brake()
+            if not engine.release_brake(reviewed=shown) and engine.brake_message():
+                info(self, "Safety brake", "The brake changed while you were deciding (a newer one was set), so it "
+                                           "stays on. Look at the new reason and release it again if you're sure.")
             self.refresh_current()
 
     def review_junk(self):

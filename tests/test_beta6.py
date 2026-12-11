@@ -51,6 +51,7 @@ class TestPausedItemsComplete(_Rules):
         self.con.execute("UPDATE actions SET status='needs_attention', stage='searched', new_path=?, arrived_at=?",
                          (new, time.time()))
         self.con.commit()
+        self.arr.listed = new                          # Sonarr/Radarr confirm it's the item's file
         engine.follow_up_actions(self.con, self.ctx, purge=False)
         self.assertEqual(self.con.execute("SELECT status FROM actions").fetchone()[0], "verified")
 
@@ -70,6 +71,7 @@ class TestNoFingerprintNoAutomaticDeletion(_Rules):
                          "verified_mtime=?, verified_qid=?, quarantine_qid=NULL",
                          (new, time.time() - 60 * 86400, st.st_size, st.st_mtime, quick_id(new)))
         self.con.commit()
+        self.arr.listed = new
         engine.follow_up_actions(self.con, self.ctx)
         self.assertTrue(os.path.exists(a["quarantine_path"]))        # no fingerprint: not deleted automatically
         res = engine.request_deletion(self.con, self.ctx, [a["id"]])

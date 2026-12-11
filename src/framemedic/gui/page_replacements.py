@@ -234,6 +234,8 @@ class ReplacementsPage(QWidget):
         con = self.get_con()
         fresh = {a["id"]: a for a in con.execute(
             f"SELECT * FROM actions WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()}
+        from ..util import quick_id
+        seen = {i: quick_id(a["quarantine_path"]) for i, a in fresh.items()}   # the files as they are now
         rows = [self.q_rows[i] for i in ids if i in self.q_rows and i in fresh]
         risky = {i: engine.deletion_risk(con, fresh[i]) for i in ids if i in fresh}
         risky = {i: why for i, why in risky.items() if why}         # checked now, not from the list
@@ -258,7 +260,7 @@ class ReplacementsPage(QWidget):
                 risky_ok = list(risky)
             else:
                 ids = [i for i in ids if i not in risky]
-        res = engine.request_deletion(con, self.get_ctx(), ids, risky_ok)
+        res = engine.request_deletion(con, self.get_ctx(), ids, risky_ok, seen=seen)
         failed_ids = {i for i, _m in res["failed"]}
         self.ticked -= set(ids) - failed_ids       # what failed stays ticked
         msg = f"Deleted {res['deleted']} file(s)."
