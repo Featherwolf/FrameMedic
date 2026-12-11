@@ -119,7 +119,7 @@ that on. [How a file is judged →](docs/GUIDE.md#how-a-file-is-judged)
 ## Get started
 
 1. **Download** [`FrameMedic-Setup.exe`](https://github.com/Featherwolf/FrameMedic/releases/latest)
-   and run it. No admin needed. There's a portable `FrameMedic.exe` too.
+   and run it. No admin needed. There's a portable `FrameMedic-Portable.exe` too.
 2. **Install FFmpeg and smartmontools** (free) if you haven't:
    ```powershell
    winget install Gyan.FFmpeg
@@ -165,7 +165,8 @@ holds broken files in quarantine if you choose), but can't fetch replacements wi
 
 FrameMedic never replaces the same file twice on its own: it keeps both copies and asks you. If the new
 download really is broken, select it on the Replacements page and press *Report broken download*: it
-copies the release name and opens your indexer's or tracker's site, where you can find it and report it.
+copies the release name and, for a site you've listed in Settings, opens it so you can find the release and
+report it.
 </details>
 
 <details>
