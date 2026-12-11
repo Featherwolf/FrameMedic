@@ -73,7 +73,9 @@ class TestRepairV5(unittest.TestCase):
         self.assertIsNone(con.execute("SELECT deep_status FROM files WHERE pkey='new.mkv'").fetchone()[0])
         self.assertEqual(con.execute("SELECT verdict FROM files WHERE pkey='real.mkv'").fetchone()[0], "corrupt")
         st = dict(con.execute("SELECT pkey, status FROM actions").fetchall())
-        self.assertEqual(st, {"old.mkv": "replaced", "imp.mkv": "needs_attention"})   # imports stay as they were
+        # replacements are left alone: a paused item stays paused (for the whole item) until its new copy
+        # passes the new check
+        self.assertEqual(st, {"old.mkv": "needs_attention", "imp.mkv": "needs_attention"})
         con.close()
 
 
@@ -115,6 +117,75 @@ class TestOtherFormats(unittest.TestCase):
     def test_a_video_format_ffmpeg_cant_decode_is_suspect_not_corrupt(self):
         info = {"video": ["None 640x480"], "video_index": 1, "fps": 25, "video_duration": 1300}
         self.assertEqual(checks.deep_check(self.cfg, "x.mkv", 1300, info, True)["status"], "suspect")
+
+
+
+def _box(typ: bytes, payload: bytes = b"") -> bytes:
+    return (8 + len(payload)).to_bytes(4, "big") + typ + payload
+
+
+class TestDrmInsideTheFile(unittest.TestCase):
+    def _mp4(self, moov_payload: bytes) -> str:
+        p = os.path.join(tempfile.mkdtemp(), "x.mp4")
+        with open(p, "wb") as fh:
+            fh.write(_box(b"ftyp", b"isom" + b"\0" * 4) + _box(b"mdat", b"\x11" * 5000) + _box(b"moov", moov_payload))
+        return p
+
+    def test_encrypted_sample_entry_is_found_even_with_the_moov_at_the_end(self):
+        stsd = _box(b"stsd", b"\0" * 8 + _box(b"encv", b"\0" * 78 + _box(b"sinf", _box(b"frma", b"avc1"))))
+        self.assertTrue(checks.mp4_drm(self._mp4(_box(b"trak", stsd))))
+
+    def test_a_title_that_happens_to_contain_the_letters_isnt_drm(self):
+        udta = _box(b"udta", _box(b"\xa9nam", b"\0\0\0\x10" + b"Sinful encvoy title"))
+        self.assertFalse(checks.mp4_drm(self._mp4(udta)))
+
+    def test_ffprobe_44_shows_the_original_tag_but_the_file_says_encrypted(self):
+        from unittest import mock
+        stsd = _box(b"stsd", b"\0" * 8 + _box(b"encv", b"\0" * 78 + _box(b"sinf", _box(b"frma", b"avc1"))))
+        path = self._mp4(_box(b"trak", stsd))
+        out = json.dumps({"format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "1300"},
+                          "streams": [{"index": 0, "codec_type": "video", "codec_name": "h264",
+                                       "codec_tag_string": "avc1", "width": 640, "height": 480},
+                                      {"index": 1, "codec_type": "audio", "codec_name": "aac", "channels": 2}]})
+        cfg = settings.engine_config(settings.load(os.path.join(tempfile.mkdtemp(), "n.json")),
+                                     {"ffmpeg": "ffmpeg", "ffprobe": "ffprobe"})
+        with mock.patch.object(checks, "run_tool", return_value=(0, out, "", False)):
+            r = checks.probe(cfg, path)
+        self.assertEqual(r["status"], "suspect")
+        self.assertTrue(r["info"]["drm"])
+        self.assertEqual(checks.deep_check(cfg, path, 1300, r["info"], True)["status"], "suspect")
+
+    def test_drm_with_only_cover_art_is_not_called_corrupt(self):
+        cfg = settings.load(os.path.join(tempfile.mkdtemp(), "n.json"))
+        info = {"video": [], "video_index": None, "drm": True}
+        self.assertEqual(checks.deep_check(cfg, "x.m4v", 1300, info, True)["status"], "suspect")
+
+
+class TestSavedIgnoreListEdges(unittest.TestCase):
+    def _load(self, th: dict) -> dict:
+        p = os.path.join(tempfile.mkdtemp(), "settings.json")
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump({"thresholds": th}, fh)
+        return settings.load(p)
+
+    def test_no_case_duplicates(self):
+        old = list(settings.DEFAULT_IGNORE_PATTERNS[:9]) + ["pps CHANGED between slices"]
+        pats = self._load({"ignore_patterns": old})["thresholds"]["ignore_patterns"]
+        self.assertEqual(sum(1 for x in pats if x.lower() == "pps changed between slices"), 1)
+
+    def test_an_unreadable_marker_doesnt_break_loading(self):
+        for bad in (5, [["x"]], "text", None, []):
+            s = self._load({"ignore_patterns": ["a"], "ignore_builtins_seen": bad})
+            self.assertIn("PPS changed between slices", s["thresholds"]["ignore_patterns"])
+
+    def test_a_removal_after_the_first_save_from_defaults_stays_removed(self):
+        p = os.path.join(tempfile.mkdtemp(), "settings.json")
+        s = settings.load(p)
+        settings.save(s, p)                                 # first save, straight from the defaults
+        s = settings.load(p)
+        s["thresholds"]["ignore_patterns"].remove("PPS changed between slices")
+        settings.save(s, p)
+        self.assertNotIn("PPS changed between slices", settings.load(p)["thresholds"]["ignore_patterns"])
 
 
 if __name__ == "__main__":

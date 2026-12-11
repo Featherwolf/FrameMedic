@@ -121,16 +121,11 @@ def _repair_v3(con) -> None:
 
 
 def _repair_v5(con) -> None:
-    """Once, after upgrading to 0.2.1: Dolby Vision profile 7 remuxes made ffmpeg 7/8 print "PPS changed
-    between slices", which was counted as damage, so good files were judged corrupt. That message is now
-    ignored, so every deep result judged on the number of error messages is checked again, and replacements
-    whose new copy was judged that way go back to waiting for that copy's check. Nothing is moved or
-    deleted by this."""
-    _recheck_count_based(con)
-    con.execute("PRAGMA user_version=5")
-
-
-def _recheck_count_based(con) -> None:
+    """Once, after upgrading to 0.2.1: ffmpeg 7/8 messages from good files (Dolby Vision profile 7, HEVC
+    after a jump, audio after a jump) were counted as damage. Every deep result judged on the number of error
+    messages is thrown away to be done again. Replacements are left as they are: a paused one completes on
+    its own once its new copy passes the new check (the pause covers the whole item until then). Nothing is
+    moved or deleted by this."""
     keys = [r[0] for r in con.execute("SELECT pkey FROM files WHERE deep_status IN ('corrupt','suspect') "
                                       "AND deep_detail GLOB '[0-9]* decode errors*'")]
     for k in keys:
@@ -138,12 +133,7 @@ def _recheck_count_based(con) -> None:
                     "WHERE pkey=?", (k,))
         r = con.execute("SELECT * FROM files WHERE pkey=?", (k,)).fetchone()
         con.execute("UPDATE files SET verdict=? WHERE pkey=?", (compute_verdict(r), k))
-    keys = set(keys)
-    for a in con.execute("SELECT id, new_path FROM actions WHERE status IN ('superseded','needs_attention') "
-                         "AND new_path IS NOT NULL AND stage='searched' AND imported IS NULL").fetchall():
-        if key_of(a["new_path"]) in keys:
-            con.execute("UPDATE actions SET status='replaced', note=COALESCE(note,'')||? WHERE id=?",
-                        ("; its new copy is being checked again (an earlier check was wrong)", a["id"]))
+    con.execute("PRAGMA user_version=5")
 
 
 def _repair_v1(con) -> None:
