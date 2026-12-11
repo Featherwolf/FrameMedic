@@ -18,7 +18,15 @@ DEFAULT_IGNORE_PATTERNS = [
     "Non-monotonous DTS",
     "Invalid timestamps stream",
     "First slice in a frame missing",
+    # Dolby Vision profile 7 (two-layer UHD Blu-ray remuxes): ffmpeg 7/8 report this for the
+    # enhancement layer; it isn't damage (0.2.1)
+    "PPS changed between slices",
+    # HEVC with open GOPs (TV recordings, some WEB-DLs): after a jump into the file the pictures that refer
+    # back past the jump can't be built; it comes with "Could not find ref with POC" above (0.2.1)
+    "Error constructing the frame RPS",
 ]
+# the built-in patterns before 0.2.1: saved lists made then get any newer built-in pattern added once
+_BUILTIN_IGNORE_BEFORE_021 = DEFAULT_IGNORE_PATTERNS[:9]
 
 DEFAULTS: dict = {
     "version": 1,
@@ -137,6 +145,14 @@ def load(path: str | None = None) -> dict:
     if "stop_at" in sched and "end_at" not in sched:      # settings from 0.1.0
         sched["end_at"] = sched.pop("stop_at")
     sched.pop("max_runtime_minutes", None)
+    th = data.get("thresholds")
+    if isinstance(th, dict) and isinstance(th.get("ignore_patterns"), list):
+        # a saved ignore list gets each new built-in pattern once (one you removed yourself stays removed)
+        seen = set(th.get("ignore_builtins_seen") or _BUILTIN_IGNORE_BEFORE_021)
+        for p in DEFAULT_IGNORE_PATTERNS:
+            if p not in seen and p not in th["ignore_patterns"]:
+                th["ignore_patterns"].append(p)
+        th["ignore_builtins_seen"] = list(DEFAULT_IGNORE_PATTERNS)
     return _merge(DEFAULTS, data)
 
 
