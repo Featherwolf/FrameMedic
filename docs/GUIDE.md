@@ -238,7 +238,8 @@ for example on a GitHub issue. Nothing is sent anywhere, and no other program is
 - **Complete**: the logs as written, including your file names and server addresses, plus the deletion log.
   Only for someone you trust.
 
-API keys and tokens are removed from both. From the command line: `FrameMedic.exe export-logs` (add
+API keys and tokens are removed from both; if FrameMedic can't read your saved keys (to remove them), nothing
+is exported. Log lines from before this version was first started are left out. From the command line: `FrameMedic.exe export-logs` (add
 `--complete` for the complete kind, `--out FOLDER` for another folder).
 
 ## Where things are kept

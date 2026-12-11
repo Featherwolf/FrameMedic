@@ -62,7 +62,8 @@
   file and folder names, server addresses, connection, site and media titles, your Windows user and computer
   names, email and IP addresses with placeholders such as `<folder 3>`, for attaching to a GitHub
   issue; it also leaves out ports, exact run times, drive models and the deletion log. *Complete* keeps them,
-  for someone you trust. API keys, tokens and other sign-in values are removed from both, the export runs no
+  for someone you trust. API keys, tokens and other sign-in values are removed from both (if the saved keys
+  can't be read, nothing is exported), log lines from before this version are left out, the export runs no
   other program, and nothing is sent anywhere. Also `FrameMedic.exe export-logs`.
 - **Messages about Sonarr, Radarr, Plex, Jellyfin or Emby errors** now say only what was asked and the status
   (for example `GET /api/v3/series -> HTTP 401 Unauthorized`), never the text a server or proxy sent back; an
@@ -71,6 +72,12 @@
 - **ffmpeg, ffprobe and smartctl are never taken from the folder FrameMedic is started in,** only from the
   location you set (a full path; a relative one is never used), PATH folders and the usual install folders,
   and are only ever started from a full path.
+- **Moves only what you chose.** Restoring from quarantine moves the file back only if it's the one FrameMedic
+  put there; *Move to quarantine* for junk moves only the plain file that was listed; a replacement moves only
+  the file its fresh check confirmed. *Ready to delete* asks Sonarr/Radarr again, at the moment of deleting,
+  that the replacement is still the item's file.
+- **A failing drive is never hidden:** when Windows and smartctl disagree about a disk, the worse report
+  counts, and one of them failing to answer never hides what the other found.
 - **Opening FrameMedic while a scan runs.** The window no longer fails with "database is locked" when a
   scan is running: opening the database only needs to wait when it's being upgraded (and then it says so
   and offers to try again), and a scan saves its progress after every check instead of every 20.
