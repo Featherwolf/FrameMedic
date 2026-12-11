@@ -8,8 +8,9 @@ Each disk ends up as: healthy | warning | failing | unknown, with a short human 
 
 This is 0.3.0-beta.14's drive check, with only these additions (each can only add a failure, never clear one):
 PowerShell is Windows' own (from the system folder), Windows reporting a hardware error counts as failing,
-when Windows and smartctl both read a disk, Windows reporting it failing is kept, and while smartctl can't run
-(not found, or a .cmd/.bat that's no longer accepted), a failure SMART found at its last check is kept."""
+when Windows and smartctl both read a disk, Windows reporting it failing is kept, and a failure SMART found
+at its last check is kept until SMART reads that disk again (smartctl not found, a .cmd/.bat that's no longer
+accepted, or one that can't read the disk this time)."""
 from __future__ import annotations
 
 import json
@@ -182,7 +183,7 @@ def check_and_record(con, smartctl: str = "") -> tuple[list[dict], bool]:
     that fails saves nothing, so the last saved readings stay). Returns (the readings, whether they were saved);
     readings that couldn't be saved are still returned, so this run's pause for failing drives sees them."""
     disks = scan(smartctl)
-    if not smartctl:
+    if disks:                                    # (nothing read: nothing is saved, as in beta.14)
         disks = _keep_smart_failures(con, disks)
     try:
         record(con, disks)
@@ -192,13 +193,16 @@ def check_and_record(con, smartctl: str = "") -> tuple[list[dict], bool]:
     return disks, True
 
 
-_KEPT = "SMART reported this disk failing at its last check and smartctl can't run now (choose smartctl.exe " \
-        "in Settings > Tools to check it again): "
+_ALSO = "Windows also reports this disk failing; "
+_KEPT_START = "SMART reported this disk failing at its last check"
+_KEPT = _KEPT_START + " and hasn't read it since (check that smartctl.exe is chosen in Settings > App > " \
+                      "Tools and can read this disk, for example run with administrator rights): "
+_UNSEEN = "This disk wasn't found in this check. "
 
 
 def _keep_smart_failures(con, disks: list[dict]) -> list[dict]:
-    """Without smartctl, Windows' view can't reassess what SMART found (Windows often still says healthy), so a
-    failure the last saved check got from SMART stays failing until SMART reads that disk again."""
+    """Windows' view can't reassess what SMART found (Windows often still says healthy), so a failure the last
+    saved check got from SMART stays failing until SMART reads that disk again (a reading from smartctl)."""
     try:
         saved = [d for d in latest(con) if d.get("status") == "failing"
                  and re.search(r"smartctl\]\s*$", d.get("detail") or "")]
@@ -208,17 +212,26 @@ def _keep_smart_failures(con, disks: list[dict]) -> list[dict]:
     for d in saved:
         serial = (d.get("serial") or "").strip().upper()
         detail = re.sub(r"\s*\[[^\[\]]*\]\s*$", "", d.get("detail") or "")
-        detail = detail if detail.startswith(_KEPT) else _KEPT + detail
+        for p in (_UNSEEN, _ALSO):
+            if detail.startswith(p):
+                detail = detail[len(p):]
+        if detail.startswith(_KEPT_START) and "): " in detail:
+            detail = detail.split("): ", 1)[1]   # (worded once)
+        detail = _KEPT + detail
         same = [i for i, n in enumerate(out) if (serial and (n.get("serial") or "").strip().upper() == serial)
                 or (not serial and n.get("disk") == d.get("disk"))]
-        if any(out[i].get("status") == "failing" for i in same):
-            continue                             # failing in this check too
+        if any(out[i].get("source") == "smartctl" for i in same):
+            continue                             # SMART read this disk again: its reading counts, as in beta.14
+        # what was saved, never this check's Windows details (a garbled counter there can't stop the save, as
+        # SMART's reading would have replaced them in beta.14), and still marked as SMART's finding
+        kept = {"disk": d.get("disk"), "model": d.get("model") or "", "serial": d.get("serial") or "",
+                "status": "failing", "temperature": None, "power_on_hours": None, "size": None,
+                "source": "smartctl", "detail": detail}
         if same:
-            out[same[0]] = {**out[same[0]], "status": "failing", "detail": detail, "source": "smartctl"}
+            also = _ALSO if out[same[0]].get("status") == "failing" else ""
+            out[same[0]] = {**kept, "detail": also + detail}
         else:
-            out.append({"disk": d.get("disk"), "model": d.get("model") or "", "serial": d.get("serial") or "",
-                        "status": "failing", "temperature": None, "power_on_hours": None, "size": None,
-                        "source": "smartctl", "detail": detail})
+            out.append({**kept, "detail": _UNSEEN + detail})
     return out
 
 

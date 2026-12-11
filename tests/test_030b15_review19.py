@@ -30,26 +30,25 @@ def drive_table():
 
 class TestBeta14DriveCheck(unittest.TestCase):
     def test_only_failure_adding_changes_from_beta14(self):
-        """Every line beta.15 adds to beta.14's drive check is one of the additions named above."""
+        """smart.py is beta.14's with only the reviewed additions: the lines taken out are exactly these four, and
+        the lines added (every one, indented or not) are exactly the reviewed set. Any other change fails here
+        until it has been reviewed and this fingerprint updated with it."""
+        import difflib
+        import hashlib
         old = subprocess.run(["git", "show", "v0.3.0-beta.14:src/framemedic/smart.py"], cwd=ROOT,
                              capture_output=True, text=True, encoding="utf-8")
         if old.returncode != 0:
             self.skipTest("no beta.14 tag here")
-        old_lines = set(old.stdout.splitlines())
         new = open(os.path.join(ROOT, "src", "framemedic", "smart.py"), encoding="utf-8").read().splitlines()
-        removed = [ln for ln in old.stdout.splitlines() if ln.strip() and ln not in set(new)]
-        self.assertEqual(sorted(removed), sorted([
+        diff = list(difflib.ndiff(old.stdout.splitlines(), new))
+        self.assertEqual([ln[2:] for ln in diff if ln.startswith("- ")], [
+            'Each disk ends up as: healthy | warning | failing | unknown, with a short human detail line."""',
             "from .proc import run_tool",
             '    rc, out, err, to = run_tool(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],',
-            '            out.append({**hit, "disk": w["disk"]})',
-            'Each disk ends up as: healthy | warning | failing | unknown, with a short human detail line."""']))
-        self.assertTrue(all(ln in old_lines or ln.strip() == "" or ln.startswith((" ", "#", "import re", "from .proc",
-                                                                                   "def check_and_record", "This is",
-                                                                                   "PowerShell is", "and when Windows",
-                                                                                   "when Windows", "(not found",
-                                                                                   "_KEPT = ", "def _keep_smart_failures",
-                                                                                   "Each disk"))
-                            for ln in new))
+            '            out.append({**hit, "disk": w["disk"]})'])
+        added = "\n".join(ln[2:] for ln in diff if ln.startswith("+ "))
+        self.assertEqual(hashlib.sha256(added.encode()).hexdigest(),
+                         "96f052f020a2146840c47af799cf7dd2e35b93ba20abb9f50590f06a2496a837")
 
     def test_powershell_comes_from_windows_own_folder(self):
         with mock.patch.object(smart, "run_tool", return_value=(0, "[]", "", False)) as rt:
