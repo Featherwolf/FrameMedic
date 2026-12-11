@@ -262,10 +262,15 @@ def setUpModule():
         side_effect=lambda p: _u.__version__ if __import__("os").path.basename(p).lower() in ("framemedic.exe", "framemedic-portable.exe")
         else "99.9.9")
     _FAKE_EXE_VERSION.start()
+    global _FAKE_EXE_KIND                        # stand-ins: an installer by its name, anything else the app
+    _FAKE_EXE_KIND = _mock.patch.object(
+        _u, "_exe_kind", side_effect=lambda p: "setup" if "setup" in __import__("os").path.basename(p).lower() else "app")
+    _FAKE_EXE_KIND.start()
 
 
 def tearDownModule():
     _FAKE_EXE_VERSION.stop()
+    _FAKE_EXE_KIND.stop()
 
 
 if __name__ == "__main__":

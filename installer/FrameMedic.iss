@@ -51,6 +51,7 @@ VersionInfoProductName=FrameMedic
 ; the full version (with -beta.N), which FrameMedic checks before it runs this installer
 VersionInfoProductTextVersion={#AppVersion}
 VersionInfoDescription=FrameMedic installer
+VersionInfoOriginalFileName=FrameMedic-Setup.exe
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
@@ -137,6 +138,44 @@ end;
 function RestartAfterUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:RESTARTAPP|0}') = '1';
+end;
+
+{ Never put an older FrameMedic over a newer one by accident. Checked right before any file is written,
+  while this setup holds its mutex (no other FrameMedic setup can run meanwhile), against the exe actually
+  in the folder being installed to. Going back to an older version is only done from FrameMedic itself
+  (About > Install another version), which first switches to Report only and passes /ALLOWOLDER=1. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Dest: String;
+  Installed, Ours: Int64;
+  ResultCode: Integer;
+  Refuse: Boolean;
+begin
+  Result := '';
+  Dest := ExpandConstant('{app}\FrameMedic.exe');
+  if (not FileExists(Dest)) or (ExpandConstant('{param:ALLOWOLDER|0}') = '1') then
+    Exit;
+  if not StrToVersion('{#AppVersionNumeric}', Ours) then
+  begin
+    Result := 'This installer''s version can''t be read; nothing was changed.';
+    Exit;
+  end;
+  if GetPackedVersion(Dest, Installed) then
+    Refuse := ComparePackedVersion(Installed, Ours) > 0
+  else
+    { a FrameMedic whose version can't be read: replaced only if you say so }
+    Refuse := WizardSilent or (MsgBox('The version of the FrameMedic installed in ' + ExpandConstant('{app}') +
+      ' can''t be read. Replace it with FrameMedic {#AppVersion}?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES);
+  if Refuse then
+  begin
+    Result := 'A newer FrameMedic is already installed in ' + ExpandConstant('{app}') + ', so FrameMedic ' +
+      '{#AppVersion} wasn''t installed and nothing was changed. To go back to an older version, use About > ' +
+      'Install another version in FrameMedic, which makes it safe first.';
+    Log(Result);
+    { an in-app update that found a newer FrameMedic already there: start that one again }
+    if RestartAfterUpdate then
+      ExecAsOriginalUser(Dest, '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

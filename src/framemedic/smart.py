@@ -85,10 +85,13 @@ def _smartctl_disks(smartctl: str) -> list[dict] | None:
             j = json.loads(out)
         except Exception:                        # noqa: BLE001 - this disk only: the others keep their results
             continue
-        msgs = " ".join(m.get("string", "") for m in j.get("smartctl", {}).get("messages", []))
-        if "permission" in msgs.lower() or "access denied" in msgs.lower() or "administrator" in msgs.lower():
-            continue      # not elevated for this disk: Windows' data covers it
-        results.append(classify_smartctl(name, j))
+        try:
+            msgs = " ".join(m.get("string", "") for m in j.get("smartctl", {}).get("messages", []))
+            if "permission" in msgs.lower() or "access denied" in msgs.lower() or "administrator" in msgs.lower():
+                continue      # not elevated for this disk: Windows' data covers it
+            results.append(classify_smartctl(name, j))
+        except Exception:                        # noqa: BLE001 - a malformed report: this disk only
+            continue
     return results or None
 
 
@@ -156,10 +159,18 @@ def scan(smartctl: str = "") -> list[dict]:
         sc = (_smartctl_disks(smartctl) if smartctl else None) or []
     except Exception:                    # noqa: BLE001
         sc = []
-    good = {d["serial"].strip().upper(): d for d in sc if d["status"] != "unknown" and d.get("serial")}
+    from collections import Counter
+
+    def serial(d):
+        return str(d.get("serial") or "").strip().upper()
+    readable = [d for d in sc if d.get("status") != "unknown"]
+    sc_n = Counter(serial(d) for d in readable if serial(d))
+    win_n = Counter(serial(w) for w in win if serial(w))
+    # merged only where one disk on each side has that serial; anything else is kept as reported
+    good = {serial(d): d for d in readable if serial(d) and sc_n[serial(d)] == 1}
     out, used = [], set()
     for w in win:
-        hit = good.get((w.get("serial") or "").strip().upper())
+        hit = good.get(serial(w)) if serial(w) and win_n[serial(w)] == 1 else None
         if hit:
             merged = {**hit, "disk": w["disk"]}
             # the worse of the two reports counts: a failure either one sees is never hidden by the other
@@ -170,8 +181,9 @@ def scan(smartctl: str = "") -> list[dict]:
             used.add(id(hit))
         else:
             out.append(w)
-    # smartctl-only devices (not seen by Windows' storage API) that it could read
-    out += [d for d in good.values() if id(d) not in used]
+    # smartctl's own reports not merged above (not seen by Windows, no serial, or a serial seen twice): each kept,
+    # so a failure it found always reaches the brake
+    out += [d for d in readable if id(d) not in used]
     return out or sc
 
 

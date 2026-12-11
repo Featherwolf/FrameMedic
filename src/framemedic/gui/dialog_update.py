@@ -208,6 +208,19 @@ class UpdateDialog(QDialog):
         if self.scan_running():
             self.text.setText("A scan is running. Stop it first (its progress is saved), then install.")
             return
+        from .. import engine
+        try:
+            lock = engine.RunLock()     # no scan, here or the scheduled one, from before anything is changed
+            lock.__enter__()            # (going back's preparation included) until the new version is in place
+        except engine.SetupError:
+            self._error("A scan is running. Stop it first (its progress is saved), then install.")
+            return
+        try:
+            self._install_locked()
+        finally:
+            lock.__exit__(None, None, None)
+
+    def _install_locked(self):
         if self.chosen and not updater.is_newer(self.info["version"]):
             # going back: older versions don't know scan-only connections, plain folders or the newer rules
             # for deleting quarantined files, so they start in Report only (they respect it), and the
@@ -242,13 +255,6 @@ class UpdateDialog(QDialog):
             self.quit_requested.emit()
             self.accept()
             return
-        from .. import engine
-        try:
-            lock = engine.RunLock()              # no scan, here or the scheduled one, while the exe is swapped
-            lock.__enter__()
-        except engine.SetupError:
-            self._error("A scan is running. Stop it first (its progress is saved), then install.")
-            return
         try:
             updater.apply(self.new_exe, updater.current_exe(), expected_sha=updater.started_sha(),
                           new_version=self.info.get("version"), allow_older=bool(self.chosen))
@@ -258,7 +264,5 @@ class UpdateDialog(QDialog):
             if isinstance(e, updater.PublishError) and self.new_exe and os.path.exists(self.new_exe):
                 self._set_buttons(("Save to Downloads", self.save_to_downloads, True), ("Close", self.reject, False))
             return
-        finally:
-            lock.__exit__(None, None, None)
         self.restart_requested.emit(updater.current_exe())
         self.accept()
