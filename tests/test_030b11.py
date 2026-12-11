@@ -110,12 +110,12 @@ class TestTheExeYouStartIsNeverHalfCopied(_Home):
         with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater.os, "rename", other_drive), \
                 mock.patch.object(updater.shutil, "copyfileobj", side_effect=OSError("power cut")):
             with self.assertRaises(OSError):
-                updater.apply(new, cur)
+                updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
         with open(cur, "rb") as f:
             self.assertEqual(f.read(), b"old version")                    # untouched
         self.assertEqual(os.listdir(folder), ["FrameMedic-Portable.exe"])  # no partial file, no backup
         with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater.os, "rename", other_drive):
-            updater.apply(new, cur)                                        # and when the copy completes
+            updater.apply(new, cur, expected_sha=updater._sha256_of(cur))                                        # and when the copy completes
         with open(cur, "rb") as f:
             self.assertEqual(f.read(), b"new version")
 

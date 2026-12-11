@@ -137,7 +137,7 @@ class TestPortableFilesAreOnlyEverTheUpdatersOwn(_Home):
     def test_cleanup_leaves_a_file_that_took_the_backups_place(self):
         folder, cur, new = self._files()
         with mock.patch.object(updater, "ensure_verified"):
-            backup = updater.apply(new, cur)
+            backup = updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
         os.remove(backup)
         with open(backup, "wb") as f:                                     # you put something else there
             f.write(b"yours")
@@ -175,25 +175,15 @@ class TestPortableFilesAreOnlyEverTheUpdatersOwn(_Home):
         self.assertFalse(os.path.exists(dest))                            # its own partial copy: removed
         self.assertTrue(os.path.exists(new))
 
-    def test_a_failed_swap_never_puts_the_original_over_a_file_that_appeared(self):
+    def test_a_failed_swap_changes_nothing(self):
         folder, cur, new = self._files()
-        real = os.rename
-
-        def appeared(src, dest):
-            if dest == cur and os.path.basename(src).startswith("FrameMedic-Portable.update-"):
-                with open(dest, "wb") as f:                   # something new appears, then the power fails
-                    f.write(b"something new")
-                raise OSError("power cut")
-            return real(src, dest)
         with mock.patch.object(updater, "ensure_verified"), \
-                mock.patch.object(updater, "_hardlink", return_value=False), mock.patch.object(updater.os, "rename", appeared):
-            with self.assertRaises(OSError):
-                updater.apply(new, cur)
+                mock.patch.object(updater, "_atomic_replace", side_effect=OSError(5, "denied")):
+            with self.assertRaises(updater.UpdateError):
+                updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
         with open(cur, "rb") as f:
-            self.assertEqual(f.read(), b"something new")                  # not overwritten
-        backup = updater.load_state()["backups"][-1]["path"]
-        with open(backup, "rb") as f:
-            self.assertEqual(f.read(), b"old version")                    # and the original is kept
+            self.assertEqual(f.read(), b"old version")
+        self.assertEqual(sorted(os.listdir(folder)), ["FrameMedic-Portable.exe", "download.exe"])
 
     def test_save_to_downloads_never_replaces_a_file(self):
         from framemedic.gui import dialog_update

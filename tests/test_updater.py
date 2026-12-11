@@ -149,17 +149,17 @@ class TestApply(unittest.TestCase):
         with open(self.new, "wb") as f:
             f.write(b"evil")
         with self.assertRaises(updater.UpdateError):
-            updater.apply(self.new, self.cur)
+            updater.apply(self.new, self.cur, expected_sha=updater._sha256_of(self.cur))
         with open(self.cur, "rb") as f:
             self.assertEqual(f.read(), b"old")
 
     def test_refuses_a_file_that_was_never_verified(self):
         del updater._verified[self.new]
         with self.assertRaises(updater.UpdateError):
-            updater.apply(self.new, self.cur)
+            updater.apply(self.new, self.cur, expected_sha=updater._sha256_of(self.cur))
 
     def test_swap(self):
-        old = updater.apply(self.new, self.cur)
+        old = updater.apply(self.new, self.cur, expected_sha=updater._sha256_of(self.cur))
         with open(self.cur, "rb") as f:
             self.assertEqual(f.read(), b"new")
         with open(old, "rb") as f:
@@ -168,7 +168,7 @@ class TestApply(unittest.TestCase):
     def test_rollback_when_new_file_missing(self):
         os.remove(self.new)
         with self.assertRaises(OSError):
-            updater.apply(self.new, self.cur)
+            updater.apply(self.new, self.cur, expected_sha=updater._sha256_of(self.cur))
         with open(self.cur, "rb") as f:
             self.assertEqual(f.read(), b"old")
 
