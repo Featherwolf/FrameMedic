@@ -1,12 +1,10 @@
 """0.3.0-beta.2: the review's findings. Keys are only ever sent to the address they were saved for and never
 leak through a server's reply; the release link and name are safe to open and copy; malformed or endless
 Jellyfin/Emby replies can't stall a run; new files really go first."""
-import http.server
 import json
 import os
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from unittest import mock
@@ -120,28 +118,36 @@ class TestKeysStayWithTheirAddress(_Home):
         self.assertEqual(credstore._target("plex"), "FrameMedic:plex")
 
 
-class _Redirect(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(302)
-        self.send_header("Location", f"http://{KEY.lower()}.example/System/Info")
-        self.end_headers()
-
-    def log_message(self, *a):
-        pass
-
-
 class TestRepliesNeverLeakTheKey(unittest.TestCase):
     def test_redirect_error_names_no_address(self):
-        srv = http.server.HTTPServer(("127.0.0.1", 0), _Redirect)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        try:
-            c = clients.MediaBrowser("emby", f"http://127.0.0.1:{srv.server_port}", KEY)
-            with self.assertRaises(clients.ApiError) as cm:
-                c.identity(timeout=10)
-        finally:
-            srv.shutdown()
+        import urllib.request
+        req = urllib.request.Request("http://192.0.2.70:8096/System/Info", headers={"X-Emby-Token": KEY})
+        with self.assertRaises(clients.ApiError) as cm:            # no network: the handler alone
+            clients._SameOriginRedirects().redirect_request(req, None, 302, "Found", {},
+                                                            f"http://{KEY.lower()}.example/System/Info")
         self.assertNotIn(KEY.lower(), str(cm.exception).lower())
         self.assertIn("redirected", str(cm.exception))
+        with mock.patch.object(clients._opener, "open", side_effect=clients.ApiError(f"x {KEY.upper()} y")):
+            with self.assertRaises(clients.ApiError) as cm:
+                clients.http_json("GET", "http://192.0.2.70:8096/x", {"X-Emby-Token": KEY})
+        self.assertNotIn(KEY.lower(), str(cm.exception).lower())
+
+    def test_fields_are_checked_before_shortening(self):
+        long_key = "1234567890abcdefABCDEF1234567890"
+        self.assertEqual(clients.safe_field(long_key[:30], long_key), "")          # a prefix of the key
+        self.assertEqual(clients.safe_field("10.11.0", long_key, clients.VERSION_RE, 40), "10.11.0")
+        self.assertEqual(clients.safe_field("Sonarr", long_key), "Sonarr")
+        self.assertEqual(clients.safe_field("<a href=x>Sonarr</a>", long_key), "")
+        self.assertEqual(clients.safe_field(True, long_key), "")
+
+    def test_arr_health_never_echoes_a_key(self):
+        conn = {"id": "c9", "kind": "sonarr", "name": "Sonarr", "url": "http://192.0.2.71:8989"}
+        for st in ({"appName": KEY, "version": "4.0.1"}, {"appName": "Sonarr", "version": KEY},
+                   {"appName": f"Radarr {KEY}", "version": "1"}):
+            with mock.patch.object(health.credstore, "connection_key_for", return_value=(KEY, "ok")), \
+                    mock.patch.object(health.Arr, "status", return_value=st):
+                r = health.check_connection(conn)
+            self.assertNotIn(KEY.lower(), json.dumps(r).lower(), st)
 
     def test_identity_fields_are_validated(self):
         c = clients.MediaBrowser("jellyfin", "http://127.0.0.1:1", KEY)

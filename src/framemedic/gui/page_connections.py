@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDial
                                QRadioButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import credstore, settings as settings_mod
-from ..clients import ApiError, Arr, MediaBrowser, Plex, read_kometa_section
+from ..clients import NAME_RE, VERSION_RE, ApiError, Arr, MediaBrowser, Plex, read_kometa_section, safe_field
 from ..util import key_of
 
 MOVED_UI = ("The address changed, so enter the API key again: FrameMedic only ever sends a key to the address it "
@@ -58,6 +58,7 @@ class ConnectionDialog(QDialog):
         self.test_btn.setObjectName("primary")
         self.test_btn.clicked.connect(self.test)
         self.status = QLabel("")
+        self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
         self.status.setObjectName("muted")
         row.addWidget(self.test_btn)
@@ -169,8 +170,9 @@ class ConnectionDialog(QDialog):
         def done(res):
             st, roots, mm = res
             self.test_btn.setEnabled(True)
-            app = st.get("appName") or self.conn["kind"].capitalize()
-            notes = [f"Connected: {app} {st.get('version', '')}."]
+            st = st if isinstance(st, dict) else {}
+            app = safe_field(st.get("appName"), key, NAME_RE) or self.conn["kind"].capitalize()
+            notes = [f"Connected: {app} {safe_field(st.get('version'), key, VERSION_RE, 40)}."]
             if not mm.get("recycleBin"):
                 notes.append("Its recycle bin is off; that's fine, files are quarantined here before any delete.")
             if self.conn["kind"] == "radarr" and mm.get("autoUnmonitorPreviouslyDownloadedMovies"):
@@ -268,6 +270,7 @@ class MediaServerCard(FormCard):
         self.status = QLabel("")
         self.status.setObjectName("muted")
         self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.PlainText)
         for w in (self.test_btn, self.read_btn, sb):
             row.addWidget(w)
         row.addWidget(self.status, 1)
@@ -500,6 +503,7 @@ class ConnectionsPage(QWidget):
         sb.setObjectName("primary")
         sb.clicked.connect(self.save_plex)
         self.plex_status = QLabel("")
+        self.plex_status.setTextFormat(Qt.PlainText)
         self.plex_status.setObjectName("muted")
         prow.setSpacing(8)
         prow.addWidget(tb)
@@ -753,7 +757,8 @@ class ConnectionsPage(QWidget):
             return
         self.plex_status.setText("Connecting...")
         run_job(self, lambda: Plex(url, tok).identity(), key="plex-test", busy=self.plex_test_btn,
-                on_done=lambda r: self.plex_status.setText(f"Connected: Plex {r.get('version', '')}"),
+                on_done=lambda r: self.plex_status.setText(
+                    f"Connected: Plex {safe_field((r if isinstance(r, dict) else {}).get('version'), tok, VERSION_RE, 40)}"),
                 on_fail=lambda e: self.plex_status.setText(f"Couldn't connect: {e}"))
 
 

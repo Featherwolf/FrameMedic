@@ -43,6 +43,27 @@ def scrub(text: str, *secrets: str) -> str:
     return text
 
 
+VERSION_RE = r"\d+(\.\d+){0,4}([-+][0-9A-Za-z.]{1,20})?"
+NAME_RE = r"[A-Za-z0-9][A-Za-z0-9 ._()'-]{0,59}"
+
+
+def safe_field(value, secret: str = "", pattern: str = NAME_RE, limit: int = 60) -> str:
+    """A short field from a server's reply (a version, an app or server name) that is safe to show and save:
+    plain text matching `pattern`, checked before any shortening, sharing no run of 8 characters with the
+    key; otherwise ""."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return ""
+    t = str(value).strip()
+    if not t or len(t) > limit or not re.fullmatch(pattern, t):
+        return ""
+    if isinstance(secret, str) and secret:
+        low, sec = t.lower(), secret.lower()
+        runs = [sec[i:i + 8] for i in range(len(sec) - 7)] if len(sec) >= 8 else [sec]
+        if any(r in low for r in runs):
+            return ""
+    return t
+
+
 def _redact(text: str, headers: dict) -> str:
     """Remove every header value, and every quoted value inside one (Jellyfin's Token="..."), from text."""
     parts = []
@@ -425,17 +446,18 @@ class MediaBrowser:
                                  self._key)) from None
 
     def _text(self, v, limit: int = 80) -> str:
-        """A short plain string from the server's reply, never containing the key."""
-        t = v if isinstance(v, str) else ""
-        t = t.strip()[:limit]
-        return "" if (not t or any(ord(ch) < 32 for ch in t) or scrub(t, self._key) != t) else t
+        """A plain string from the server's reply (a folder path), never containing the key; "" if it's too
+        long rather than shortened."""
+        t = v.strip() if isinstance(v, str) else ""
+        if not t or len(t) > limit or any(ord(ch) < 32 for ch in t) or scrub(t, self._key) != t:
+            return ""
+        return t
 
     def identity(self, timeout: float = 120) -> dict:
         info = self.get("/System/Info", timeout=timeout)
         info = info if isinstance(info, dict) else {}
-        ver = self._text(info.get("Version"), 30)
-        return {"version": ver if re.fullmatch(r"\d+(\.\d+){0,4}([-+][0-9A-Za-z.]{1,20})?", ver) else "",
-                "name": self._text(info.get("ServerName"), 60)}
+        return {"version": safe_field(info.get("Version"), self._key, VERSION_RE, 40),
+                "name": safe_field(info.get("ServerName"), self._key)}
 
     def library_folders(self) -> list[str]:
         """The server's own paths of its movie and TV library folders (plain strings, at most 200)."""
