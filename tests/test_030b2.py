@@ -360,6 +360,26 @@ class TestKometaImport(_Home):
         self.assertEqual(credstore.plex_token_for("http://192.0.2.80:32400"), (KEY, "ok"))
 
 
+class TestSupersededBetas(unittest.TestCase):
+    def test_left_out_of_the_version_list(self):
+        from framemedic import updater
+
+        def rel(tag):
+            return {"tag_name": tag, "draft": False, "prerelease": "-" in tag, "html_url": "https://x.example/",
+                    "body": "", "assets": [{"name": "FrameMedic.exe", "size": 1,
+                                            "browser_download_url": f"https://github.com/Featherwolf/FrameMedic/releases/download/{tag}/FrameMedic.exe"},
+                                           {"name": "FrameMedic.exe.sha256", "size": 1,
+                                            "browser_download_url": f"https://github.com/Featherwolf/FrameMedic/releases/download/{tag}/FrameMedic.exe.sha256"}]}
+        tags = ["v0.3.0-beta.5", "v0.3.0-beta.4", "v0.3.0-beta.1", "v0.2.0"]
+        try:
+            got = [r["version"] for r in updater.releases(fetch=lambda: [rel(t) for t in tags])]
+        except Exception as e:                       # the release format changed: say so rather than pass
+            self.fail(f"couldn't build sample releases: {e}")
+        self.assertNotIn("0.3.0-beta.4", got)
+        self.assertNotIn("0.3.0-beta.1", got)
+        self.assertIn("0.3.0-beta.5", got)
+
+
 class TestNewFilesFirst(_Home):
     def test_asked_then_new_then_old_flagged(self):
         con = store.connect()
