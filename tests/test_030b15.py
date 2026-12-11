@@ -185,7 +185,7 @@ class TestServerValuesNeverShapeAMessage(_Home):
         with mock.patch.object(clients._opener, "open", side_effect=err):
             with self.assertRaises(clients.ApiError) as cm:
                 clients.http_json("POST", "http://h/api/v3/history/failed/" + "k" * 32, {"X-Api-Key": "k" * 32})
-        self.assertEqual(str(cm.exception), "POST /api/v3/history/failed/{x} -> HTTP 404 Not Found")
+        self.assertEqual(str(cm.exception), "POST request -> HTTP 404 Not Found")
         with mock.patch.object(clients._opener, "open", side_effect=err):
             with self.assertRaises(clients.ApiError) as cm:
                 clients.http_json("GET", "http://h/api/v3/history/failed/abcdefghijklmnopqrstuvwxyzabcdef", {})

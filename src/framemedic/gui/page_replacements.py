@@ -319,7 +319,7 @@ class ReplacementsPage(QWidget):
         from PySide6.QtGui import QDesktopServices, QGuiApplication
         import urllib.parse
         from .. import settings as settings_mod
-        text = f"Release: {r['title'] or '(no usable name recorded)'}\nFrom: {r['indexer'] or '(not recorded)'}\n\n"
+        text = f"Release: {r['title'] or '(no usable name recorded)'}\n\n"
         from ..clients import configured_site
         site = configured_site(r.get("site"), settings_mod.load().get("report", {}).get("my_sites"))
         host = urllib.parse.urlsplit(site).hostname if site else ""

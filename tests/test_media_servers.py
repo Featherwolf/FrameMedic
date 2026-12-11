@@ -35,7 +35,7 @@ class FakeServer:
                                    {"Name": "Music", "CollectionType": "music", "Locations": ["/media/music"]}]
         self.calls = []
 
-    def __call__(self, method, url, headers, body=None, timeout=60):
+    def __call__(self, method, url, headers, body=None, timeout=60, op="request"):
         self.calls.append((method, url, dict(headers)))
         assert method == "GET", "FrameMedic only ever reads from a media server"
         path = url.split("?")[0]

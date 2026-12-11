@@ -18,7 +18,13 @@ def _state_path() -> str:
     return os.path.join(paths.sub("state"), "connections.json")
 
 
-RESULTS_VERSION = 3      # results saved by earlier versions (whose fields weren't checked) are ignored
+RESULTS_VERSION = 4      # results saved by earlier versions (which kept the address itself) are ignored
+
+
+def url_id(url: str) -> str:
+    """Which address a saved result was for, without keeping the address (it can hold a sign-in value)."""
+    import hashlib
+    return hashlib.sha256(("fm-url|" + (url or "")).encode("utf-8")).hexdigest()[:16]
 
 
 def load() -> dict:
@@ -51,7 +57,7 @@ def explain(app: str, url: str, err: str) -> tuple[str, str]:
             return "Plex refused the token", "Check the Plex token under Connections and try again."
         return f"{app} refused the API key", "Check the API key under Connections (Edit) and try again."
     if code == 404:
-        return (f"the address {url} doesn't look like {app}",
+        return (f"the address saved under Connections doesn't look like {app}",
                 f"Check the URL under Connections, including any URL base set in {app}, and try again.")
     if code and code >= 500:
         return (f"{app} answered with an error (HTTP {code})",
@@ -59,15 +65,16 @@ def explain(app: str, url: str, err: str) -> tuple[str, str]:
     low = e.lower()
     if any(w in low for w in ("refused", "10061", "timed out", "timeout", "unreachable", "10060", "10065",
                               "getaddrinfo", "11001", "name or service", "no route")):
-        return (f"nothing answered at {url}",
+        return ("nothing answered at the address saved under Connections",
                 f"Check that {app} is running and the address is right, then try again.")
-    return (f"couldn't connect ({e})" if e else "couldn't connect",
+    m = re.search(r" -> ([A-Za-z0-9 ()'.-]{1,80})$", e)      # FrameMedic's own fixed wording of the failure
+    return (f"couldn't connect ({m.group(1)})" if m else "couldn't connect",
             f"Check the {app} settings under Connections and that {app} is running, then try again.")
 
 
 def check_connection(conn: dict) -> dict:
     app = conn["kind"].capitalize()
-    res = {"id": conn["id"], "name": conn.get("name") or app, "kind": conn["kind"], "url": conn.get("url", ""),
+    res = {"id": conn["id"], "name": conn.get("name") or app, "kind": conn["kind"], "url_id": url_id(conn.get("url", "")),
            "checked": time.time(), "ok": False, "problem": "", "advice": "", "version": ""}
     key, state = credstore.connection_key_for(conn["id"], conn.get("url", ""))
     if state == "moved":
@@ -90,13 +97,13 @@ def check_connection(conn: dict) -> dict:
             return res
         res["ok"], res["version"] = True, safe_field(st.get("version"), key, VERSION_RE, 40)
     except (ApiError, ValueError, OSError) as e:
-        res["problem"], res["advice"] = explain(app, res["url"], scrub(str(e), key))
+        res["problem"], res["advice"] = explain(app, "", scrub(str(e), key))
     return res
 
 
 def check_plex(plex: dict) -> dict:
     url = plex.get("url", "")
-    res = {"id": "plex", "name": "Plex", "kind": "plex", "url": url, "checked": time.time(), "ok": False,
+    res = {"id": "plex", "name": "Plex", "kind": "plex", "url_id": url_id(url), "checked": time.time(), "ok": False,
            "problem": "", "advice": "", "version": ""}
     tok, state = credstore.plex_token_for(url)
     if state == "moved":
@@ -122,7 +129,7 @@ def check_media_server(kind: str, conf: dict) -> dict:
     """Jellyfin or Emby: the API key works and the address really is that server."""
     name = MediaBrowser.NAMES[kind]
     url = conf.get("url", "")
-    res = {"id": kind, "name": name, "kind": kind, "url": url, "checked": time.time(), "ok": False,
+    res = {"id": kind, "name": name, "kind": kind, "url_id": url_id(url), "checked": time.time(), "ok": False,
            "problem": "", "advice": "", "version": ""}
     key, state = credstore.media_key_for(kind, url)
     if state == "moved":
@@ -166,13 +173,13 @@ def failing(s: dict, results: dict | None = None, arr_only: bool = False) -> lis
     if not arr_only:
         live.update({k: s[k].get("url", "") for k in ("plex", "jellyfin", "emby") if s.get(k, {}).get("enabled")})
     # a result is about the address it checked: after an address change (or a restore) it no longer applies
-    return [r for k, r in results.items() if k in live and not r.get("ok") and r.get("url", "") == live[k]]
+    return [r for k, r in results.items() if k in live and not r.get("ok") and r.get("url_id") == url_id(live[k])]
 
 
 def result_for(results: dict, key: str, url: str) -> dict | None:
     """The saved check of one connection, only if it checked the address in use now."""
     r = (results or {}).get(key)
-    return r if isinstance(r, dict) and r.get("url", "") == (url or "") else None
+    return r if isinstance(r, dict) and r.get("url_id") == url_id(url or "") else None
 
 
 def message(r: dict) -> str:

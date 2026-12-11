@@ -163,7 +163,7 @@ class TestAServersAnswerNeverReachesAMessage(_Home):
         with mock.patch.object(clients._opener, "open", side_effect=err):
             with self.assertRaises(clients.ApiError) as cm:
                 clients.http_json("GET", "http://h/api/v3/series", {"X-Api-Key": "k" * 32})
-        self.assertEqual(str(cm.exception), "GET /api/v3/series -> HTTP 401 Unauthorized")
+        self.assertEqual(str(cm.exception), "GET request -> HTTP 401 Unauthorized")
 
     def test_other_authorization_schemes(self):
         out = clients.scrub_credentials("proxy said Authorization: Negotiate YIIGhgYJKoZIhvcSAQICAQBuggZ1 then ok")

@@ -196,7 +196,8 @@ class TestWhatsWrittenOut(_Home):
         msg = str(cm.exception)
         self.assertNotIn("proxyAbCdEf", msg)
         self.assertNotIn("Gh12Ij", msg)
-        self.assertIn("/api/v3/episode/", msg)
+        self.assertEqual(msg, "GET request -> HTTP 500 Internal Server Error")
+        self.assertEqual(clients.op_of("/episode/Gh12Ij"), "episode")     # the caller's own word, nothing else
 
     def test_a_plex_library_id_must_be_a_number(self):
         plex = clients.Plex("http://127.0.0.1:32400", "t")
