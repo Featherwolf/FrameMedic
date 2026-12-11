@@ -1,0 +1,486 @@
+"""Export logs to get help with a problem: one zip with FrameMedic's logs and a summary of this setup.
+
+Two kinds:
+
+- De-identified (the default, safe to share anywhere, such as a GitHub issue): file and folder names, server
+  addresses and names, connection, site and media titles, the Windows user and computer names, email addresses
+  and IP addresses are replaced by placeholders. The same thing always gets the same placeholder, so the log
+  still reads in order ("<folder 3>\\<file 12>.mkv failed its check, then was replaced"). Drive letters, file
+  types, FrameMedic's own messages, versions and settings values stay: they're what helps find a problem.
+- Complete: the logs as written, for your own use or for someone you trust with your file names.
+
+API keys and tokens are removed from both. Nothing is sent anywhere: the zip is saved for you to look at and
+attach yourself."""
+from __future__ import annotations
+
+import datetime
+import json
+import ntpath
+import os
+import platform
+import re
+import sqlite3
+import zipfile
+from urllib.parse import urlsplit
+
+from . import __version__, paths
+
+# folder names that say nothing about you and help read a log
+_KEEP = {"users", "public", "appdata", "local", "roaming", "temp", "program files", "program files (x86)",
+         "programdata", "windows", "framemedic", "framemedic-quarantine", "logs", "state", "reports", "tmp",
+         "tv", "tv shows", "shows", "series", "movies", "films", "anime", "documentaries", "music", "videos",
+         "video", "media", "library", "libraries", "downloads", "download", "complete", "completed",
+         "incomplete", "data", "share", "shares", "nas", "specials", "special", "extras", "featurettes",
+         "behind the scenes", "deleted scenes", "trailers", "subs", "subtitles", "quarantine", "junk", "bin",
+         "ffmpeg", "smartmontools", "recycle.bin", "$recycle.bin"}
+# file names that are FrameMedic's or its tools', not yours
+_KEEP_FILES = {"ffmpeg.exe", "ffprobe.exe", "smartctl.exe", "framemedic.exe", "framemedic-portable.exe",
+               "framemedic-setup.exe", "framemedic.log", "library.db", "settings.json", "update.json"}
+_SEASON = re.compile(r"(?i)^(season|series|staffel|saison|temporada|seizoen)[ ._-]*\d{1,4}$|^s\d{1,3}$")
+# extensions FrameMedic deals with; a known one ends a file name inside a log line
+_EXTS = ("mkv", "mp4", "m4v", "avi", "ts", "m2ts", "mts", "wmv", "mov", "webm", "mpg", "mpeg", "flv", "vob",
+         "iso", "ogm", "divx", "3gp", "srt", "ass", "ssa", "sub", "idx", "nfo", "jpg", "png", "txt", "part",
+         "partial", "tmp", "exe", "dll", "log", "db", "json", "html", "pdf", "zip", "py")
+_EXT_RE = re.compile(r"\.(%s)(?![A-Za-z0-9])" % "|".join(_EXTS), re.I)
+_ILLEGAL = set('<>:"|?*\r\n')                     # never in a Windows file or folder name
+_WIN_START = re.compile(r'(?<![A-Za-z0-9])([A-Za-z]:)(?=\\)|(\\\\[^\\<>:"|?*\r\n]+)(?=\\)')
+_POSIX_START = re.compile(r'(?:(?<=^)|(?<=[\s\'"(\[=]))/(?=[A-Za-z0-9._ -]+/)')
+_URL = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]{1,15}://[^\s\"'<>]+")
+_IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+_IPV6 = re.compile(r"(?i)(?<![0-9a-f:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![0-9a-f:])")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_SECRET_PARAM = re.compile(r"(?i)\b(api[_-]?key|apikey|x-api-key|x-plex-token|token|passkey|password|authorization"
+                           r"|access_token|auth)(\"?'?\s*[=:]\s*\"?'?)(?!\*\*\*)[^\s\"'&,;)]+")
+_HEX32 = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")
+_PLACEHOLDER = re.compile(r"<(?:folder|file|server|share|site|title|connection|ip|email|user|computer)(?: \d+)?>")
+
+
+class Deidentifier:
+    """Replaces what could identify you or your library with stable placeholders (see the module text)."""
+
+    def __init__(self, known_paths=(), names=(), hosts=(), sites=(), secrets=(), user="", computer=""):
+        self.secrets = sorted({s for s in secrets if isinstance(s, str) and len(s) >= 4}, key=len, reverse=True)
+        self.numbers: dict[str, int] = {}
+        self.given: dict[tuple[str, str], str] = {}
+        self.user = (user or "").strip()
+        self.computer = (computer or "").strip()
+        self.tree: dict[str, dict] = {}
+        self.basenames: set[str] = set()       # known file names, to catch one mentioned without its folder
+        for p in known_paths:
+            self._add_path(p)
+        self.names = self._dictionary(names, "title")
+        self.hosts = self._dictionary(hosts, "server") + self._dictionary(sites, "site")
+
+    # --- placeholders ------------------------------------------------------------------------------------------
+    def token(self, kind: str, value: str) -> str:
+        key = (kind, value.lower())
+        if key not in self.given:
+            self.numbers[kind] = self.numbers.get(kind, 0) + 1
+            self.given[key] = f"<{kind} {self.numbers[kind]}>"
+        return self.given[key]
+
+    def _component(self, name: str, last: bool) -> str:
+        low = name.lower()
+        if low in _KEEP or low in _KEEP_FILES or _SEASON.match(name):
+            return name
+        if self.user and low == self.user.lower():
+            return "<user>"
+        m = _EXT_RE.search(name)
+        if last and m and m.end() == len(name):
+            return self.token("file", name[:m.start()]) + name[m.start():]
+        return self.token("file" if last and m else "folder", name)
+
+    def _dictionary(self, values, kind: str) -> list[tuple[re.Pattern, str]]:
+        out = []
+        for v in sorted({v.strip() for v in values if isinstance(v, str)}, key=len, reverse=True):
+            if len(v) < 3 or v.lower() in _KEEP or v.lower() in ("sonarr", "radarr", "plex", "jellyfin", "emby"):
+                continue
+            out.append((re.compile(r"(?<![\w])%s(?![\w])" % re.escape(v), re.I), self.token(kind, v)))
+        return out
+
+    # --- known paths -------------------------------------------------------------------------------------------
+    def _add_path(self, p: str) -> None:
+        if not isinstance(p, str) or not p.strip():
+            return
+        p = p.strip()
+        if p.startswith("/"):
+            root, parts = "/", [c for c in p.split("/") if c]
+        else:
+            drive, rest = ntpath.splitdrive(p)
+            if not drive:
+                return
+            root, parts = drive.lower(), [c for c in re.split(r"[\\/]", rest) if c]
+        node = self.tree.setdefault(root, {})
+        for c in parts:
+            node = node.setdefault(c.lower(), {})
+        if parts and _EXT_RE.search(parts[-1]):
+            self.basenames.add(parts[-1].lower())
+
+    def _walk(self, line: str, pos: int, node: dict | None, sep: str, out: list[str]) -> int:
+        """From pos (at a separator), replace path components until the path ends; returns where it ended."""
+        while pos < len(line) and line[pos] == sep:
+            end = pos + 1
+            while end < len(line) and line[end] not in _ILLEGAL and not (sep == "/" and line[end] in "\"'"):
+                end += 1
+            rest = line[pos + 1:end]
+            low = rest.lower()
+            best = ""
+            for name in (node or {}):
+                if len(name) > len(best) and low.startswith(name) and \
+                        (len(rest) == len(name) or not rest[len(name)].isalnum()):
+                    best = name
+            if best:
+                nxt = rest[len(best):len(best) + 1]
+                out.append(sep + self._component(rest[:len(best)], last=nxt != sep))
+                pos += 1 + len(best)
+                node = node[best]
+                continue
+            # not a path FrameMedic knows: every component up to where the path must end is replaced
+            parts = rest.split(sep)
+            for i, part in enumerate(parts):
+                if not part:
+                    out.append(sep)
+                    continue
+                if i < len(parts) - 1:
+                    out.append(sep + self._component(part, last=False))
+                    continue
+                m = _EXT_RE.search(part)
+                if m and m.end() < len(part):          # a known file type ends the name; the rest is the message
+                    out.append(sep + self._component(part[:m.end()], last=True))
+                    out.append(part[m.end():])
+                else:
+                    out.append(sep + self._component(part.rstrip(), last=True) + part[len(part.rstrip()):])
+            return end
+        return pos
+
+    def _paths(self, line: str) -> str:
+        out, pos = [], 0
+        for m in _WIN_START.finditer(line):
+            if m.start() < pos:
+                continue
+            out.append(line[pos:m.start()])
+            if m.group(1):
+                root = m.group(1)
+                out.append(root.upper())
+                node = self.tree.get(root.lower())
+            else:
+                unc = m.group(2)
+                server, _, share = unc[2:].partition("\\")
+                out.append("\\\\" + self.token("server", server) + ("\\" + self._component(share, False) if share
+                                                                     else ""))
+                node = self.tree.get(unc.lower())
+            pos = self._walk(line, m.end(), node, "\\", out)
+        out.append(line[pos:])
+        line = "".join(out)
+        out, pos = [], 0
+        for m in _POSIX_START.finditer(line):
+            if m.start() < pos:
+                continue
+            out.append(line[pos:m.start()])
+            pos = self._walk(line, m.start(), self.tree.get("/"), "/", out)
+        out.append(line[pos:])
+        return "".join(out)
+
+    # --- text --------------------------------------------------------------------------------------------------
+    def secrets_only(self, text: str) -> str:
+        for s in self.secrets:
+            text = re.sub(re.escape(s), "***", text, flags=re.I)
+        text = _SECRET_PARAM.sub(lambda m: m.group(1) + m.group(2) + "***", text)
+        return _HEX32.sub("***", text)
+
+    def _url(self, m: re.Match) -> str:
+        try:
+            u = urlsplit(m.group(0))
+            host = u.hostname or ""
+            port = f":{u.port}" if u.port else ""
+        except ValueError:
+            return "<server>"
+        return f"{u.scheme}://{self.token('server', host) if host else '<server>'}{port}"
+
+    def _ip(self, m: re.Match) -> str:
+        v = m.group(0)
+        if all(int(x) <= 255 for x in v.split(".")):
+            return self.token("ip", v)
+        return v
+
+    def _ip6(self, m: re.Match) -> str:
+        v = m.group(0)
+        if "::" in v or v.count(":") >= 5:
+            return self.token("ip", v)
+        return v
+
+    def _bare_files(self, t: str) -> str:
+        """A known file name mentioned without its folder (as in some ffmpeg messages)."""
+        if not self.basenames:
+            return t
+        out, pos = [], 0
+        for m in _EXT_RE.finditer(t):
+            if m.start() < pos:
+                continue
+            best = -1
+            for start in range(max(pos, m.start() - 255), m.start()):
+                if (start == 0 or t[start - 1] in " '\"([/=") and t[start:m.end()].lower() in self.basenames:
+                    best = start
+                    break                          # the earliest start is the longest name
+            if best >= 0:
+                out.append(t[pos:best])
+                name = t[best:m.end()]
+                out.append(self.token("file", name[:m.start() - best]) + name[m.start() - best:])
+                pos = m.end()
+        out.append(t[pos:])
+        return "".join(out)
+
+    def _outside(self, text: str, fn) -> str:
+        """fn applied to the text between placeholders (never inside one)."""
+        out, pos = [], 0
+        for m in _PLACEHOLDER.finditer(text):
+            out.append(fn(text[pos:m.start()]))
+            out.append(m.group(0))
+            pos = m.end()
+        out.append(fn(text[pos:]))
+        return "".join(out)
+
+    def line(self, line: str) -> str:
+        line = self.secrets_only(line)
+        line = _URL.sub(self._url, line)
+        line = self._paths(line)
+
+        def rest(t: str) -> str:
+            t = self._bare_files(t)
+            t = _EMAIL.sub("<email>", t)
+            t = _IPV4.sub(self._ip, t)
+            t = _IPV6.sub(self._ip6, t)
+            for rx, tok in self.hosts + self.names:
+                t = rx.sub(tok, t)
+            for value, tok in ((self.user, "<user>"), (self.computer, "<computer>")):
+                if len(value) >= 3:
+                    t = re.sub(r"(?<![\w])%s(?![\w])" % re.escape(value), tok, t, flags=re.I)
+            return t
+        return self._outside(line, rest)
+
+    def text(self, text: str) -> str:
+        return "\n".join(self.line(x) for x in text.split("\n"))
+
+    def value(self, v):
+        """A settings value with every string de-identified (and anything key-like removed)."""
+        if isinstance(v, dict):
+            return {k: ("***" if re.search(r"(?i)key|token|password|secret", str(k)) and isinstance(x, str) and x
+                        else self.value(x)) for k, x in v.items()}
+        if isinstance(v, list):
+            return [self.value(x) for x in v]
+        if isinstance(v, str):
+            return self.line(v)
+        return v
+
+
+# --- what goes in --------------------------------------------------------------------------------------------------
+def _read_db(path: str):
+    if not os.path.exists(path):
+        return None
+    con = sqlite3.connect(f"file:{path.replace(os.sep, '/')}?mode=ro", uri=True, timeout=5)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def _settings_paths(s: dict) -> tuple[list[str], list[str], list[str], list[str]]:
+    """(paths, names, hosts, sites) the settings mention."""
+    found_paths, names, hosts, sites = [], [], [], []
+    for f in s.get("folders") or []:
+        found_paths.append((f or {}).get("path", ""))
+    for c in s.get("connections") or []:
+        names.append(c.get("name", ""))
+        hosts.append(urlsplit(c.get("url") or "").hostname or "")
+        for lib in c.get("libraries") or []:
+            found_paths += [lib.get("path", ""), lib.get("local", "")]
+    for k in ("plex", "jellyfin", "emby"):
+        m = s.get(k) or {}
+        hosts.append(urlsplit(m.get("url") or "").hostname or "")
+        for lib in m.get("libraries") or []:
+            if isinstance(lib, dict):
+                found_paths += [lib.get("path", ""), lib.get("local", "")]
+    found_paths.append((s.get("replace") or {}).get("quarantine_folder", ""))
+    for site in (s.get("report") or {}).get("my_sites") or []:
+        if isinstance(site, str):
+            sites.append(urlsplit(site if "://" in site else "https://" + site).hostname or site)
+    for t in (s.get("tools") or {}).values():
+        if isinstance(t, str):
+            found_paths.append(t)
+    return [p for p in found_paths if p], [n for n in names if n], [h for h in hosts if h], sites
+
+
+def _secrets(s: dict) -> list[str]:
+    from . import credstore
+    out = []
+    try:
+        for name, _label, _url in credstore.key_names(s):
+            try:
+                out.append(credstore._key_only(name))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return [x for x in out if x]
+
+
+def deidentifier_for(s: dict, con=None) -> Deidentifier:
+    found_paths, names, hosts, sites = _settings_paths(s)
+    if con is not None:
+        for sql in ("SELECT path FROM files", "SELECT path FROM actions", "SELECT new_path FROM actions",
+                    "SELECT quarantine_path FROM actions", "SELECT path FROM junk", "SELECT label FROM actions"):
+            try:
+                rows = [r[0] for r in con.execute(sql) if r[0]]
+            except sqlite3.Error:
+                continue
+            (names if "label" in sql else found_paths).extend(rows)
+        try:
+            names += [r[0] for r in con.execute("SELECT serial FROM drive_health") if r[0]]
+        except sqlite3.Error:
+            pass
+    found_paths += [paths.home(), os.path.expanduser("~")]
+    return Deidentifier(found_paths, names, hosts, sites, _secrets(s), user=os.environ.get("USERNAME", ""),
+                        computer=os.environ.get("COMPUTERNAME", ""))
+
+
+def _summary(s: dict, con, d: Deidentifier, deidentified: bool) -> str:
+    from . import proc, updater
+    show = d.line if deidentified else d.secrets_only
+    lines = [f"FrameMedic {__version__}",
+             f"Exported: {datetime.datetime.now():%Y-%m-%d %H:%M}",
+             f"Kind: {'de-identified' if deidentified else 'complete'} (API keys and tokens removed)",
+             f"Install: {updater.install_mode() or 'from source'}",
+             f"Windows: {platform.platform()}", ""]
+    try:
+        report = proc.tool_report(s.get("tools") or {})
+        lines.append("Tools:")
+        for n, r in report.items():
+            lines.append(show(f"  {n}: {r['source']}; {r['version'] or 'no version'}; {r['path'] or '-'}"
+                              + (f"; problem: {r['custom_problem']}" if r.get("custom_problem") else "")))
+        lines.append("")
+    except Exception as e:                     # the summary is a help, never a reason to fail
+        lines.append(f"Tools: couldn't be checked ({type(e).__name__})\n")
+    if con is not None:
+        try:
+            lines.append(f"Files: {con.execute('SELECT COUNT(*) FROM files').fetchone()[0]}")
+            for v, n in con.execute("SELECT COALESCE(verdict,'not checked'), COUNT(*) FROM files GROUP BY 1"):
+                lines.append(f"  {v}: {n}")
+            lines.append("Replacements:")
+            for st, n in con.execute("SELECT status, COUNT(*) FROM actions GROUP BY status"):
+                lines.append(f"  {st}: {n}")
+            lines.append(f"Database version: {con.execute('PRAGMA user_version').fetchone()[0]}")
+            lines.append("Last runs:")
+            for r in con.execute("SELECT started, ended, mode, status, stats FROM runs ORDER BY id DESC LIMIT 10"):
+                try:
+                    st = json.loads(r["stats"] or "{}")
+                except ValueError:
+                    st = {}
+                nums = ", ".join(f"{k} {v}" for k, v in st.items() if isinstance(v, (int, float))
+                                 and not isinstance(v, bool))
+                took = f"{((r['ended'] or r['started']) - r['started']) / 60:.0f} min" if r["started"] else "?"
+                started = datetime.datetime.fromtimestamp(r["started"]).strftime("%Y-%m-%d %H:%M") \
+                    if r["started"] else "?"
+                lines.append(f"  {started}  {r['mode']}  {r['status'] or ''}  {took}  {nums}")
+            lines.append("Drives:")
+            for r in con.execute("SELECT disk, model, status FROM drive_health WHERE id IN "
+                                 "(SELECT MAX(id) FROM drive_health GROUP BY disk)"):
+                lines.append(show(f"  {r['disk']}: {r['model'] or '?'}: {r['status'] or '?'}"))
+        except sqlite3.Error as e:
+            lines.append(f"Database: couldn't be read ({e})")
+    return "\n".join(lines) + "\n"
+
+
+README = """FrameMedic logs, exported {when} from FrameMedic {version}.
+
+{kind}
+
+Inside:
+  summary.txt     version, Windows, tools, counts and the last runs
+  settings.json   your settings{settings_note}
+  logs/           FrameMedic's activity logs (the last 30 days) and its deletion log
+
+API keys and tokens were removed from everything. Nothing was sent anywhere: share this file only if you
+want to, for example by attaching it to a GitHub issue.
+"""
+
+KIND_TEXT = {
+    True: ("De-identified: file and folder names, server addresses and names, connection, site and media titles,\n"
+           "your Windows user and computer names, email addresses and IP addresses were replaced by placeholders\n"
+           "such as <folder 3> or <server 1> (the same thing always has the same placeholder). Drive letters,\n"
+           "file types, FrameMedic's messages, versions and settings values were kept. Have a look before you\n"
+           "share it: a name FrameMedic didn't recognise could still be there."),
+    False: ("Complete: the logs as written, including the names of your files and folders and your server\n"
+            "addresses. Share it only with someone you trust; for a public place, export a de-identified copy."),
+}
+
+
+def free_path(folder: str, deidentified: bool, now: datetime.datetime | None = None) -> str:
+    now = now or datetime.datetime.now()
+    base = f"FrameMedic-logs-{now:%Y-%m-%d-%H%M}-{'deidentified' if deidentified else 'complete'}"
+    return os.path.join(folder, base + ".zip")
+
+
+def export(folder: str | None = None, deidentified: bool = True) -> str:
+    """Write the zip into folder (your Downloads folder unless given), under a name nothing has yet, and
+    return its path. Never replaces a file."""
+    from . import settings as settings_mod
+    folder = folder or os.path.join(os.path.expanduser("~"), "Downloads")
+    os.makedirs(folder, exist_ok=True)
+    s = settings_mod.load()
+    con = None
+    try:
+        con = _read_db(paths.db_file())
+    except sqlite3.Error:
+        con = None
+    try:
+        d = deidentifier_for(s, con)
+        clean = d.text if deidentified else d.secrets_only
+        logs = []
+        log_dir = paths.log_dir()
+        for n in sorted(os.listdir(log_dir)) if os.path.isdir(log_dir) else []:
+            p = os.path.join(log_dir, n)
+            if (n.startswith("framemedic.log") or n.startswith("deletions.log")) and os.path.isfile(p):
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    logs.append((n, clean(f.read())))
+        settings_text = (json.dumps(d.value(s), indent=1) if deidentified
+                         else d.secrets_only(json.dumps(_keys_removed(s), indent=1)))
+        summary = _summary(s, con, d, deidentified)
+    finally:
+        if con is not None:
+            con.close()
+    readme = README.format(when=f"{datetime.datetime.now():%Y-%m-%d %H:%M}", version=__version__,
+                           kind=KIND_TEXT[deidentified],
+                           settings_note=" (de-identified)" if deidentified else "")
+    base = free_path(folder, deidentified)
+    stem, ext = os.path.splitext(base)
+    n = 1
+    while True:
+        path = base if n == 1 else f"{stem} ({n}){ext}"
+        try:
+            fh = open(path, "xb")              # never over a file that's there
+            break
+        except FileExistsError:
+            n += 1
+            if n > 999:
+                raise
+    try:
+        with fh, zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("README.txt", readme)
+            z.writestr("summary.txt", summary)
+            z.writestr("settings.json", settings_text)
+            for n_, body in logs:
+                z.writestr(f"logs/{n_}", body)
+    except BaseException:
+        try:
+            os.remove(path)                    # only the file this just created
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def _keys_removed(v):
+    if isinstance(v, dict):
+        return {k: ("***" if re.search(r"(?i)key|token|password|secret", str(k)) and isinstance(x, str) and x
+                    else _keys_removed(x)) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_keys_removed(x) for x in v]
+    return v

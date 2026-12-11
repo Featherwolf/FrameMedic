@@ -219,6 +219,23 @@ Media files on your library drives, including the quarantine folders, are never 
 portable copy is just one file: delete it, and use `FrameMedic.exe schedule remove` first if you
 turned on automatic runs.
 
+## Getting help: exporting logs
+
+**Activity log > Export logs...** saves a zip to your Downloads folder with FrameMedic's logs, its deletion
+log, a summary of your setup (version, Windows, tools, counts, the last runs) and your settings, to attach when
+you ask for help, for example on a GitHub issue. Nothing is sent anywhere.
+
+- **De-identified** (the default): file and folder names, server addresses and names, connection, site and
+  media titles, your Windows user and computer names, email and IP addresses are replaced by placeholders such
+  as `<folder 3>` or `<server 1>`. The same thing always gets the same placeholder, so the log still reads in
+  order. Drive letters, file types, FrameMedic's messages, versions and settings values are kept. Have a look
+  before you share it: a name FrameMedic didn't recognise could still be there.
+- **Complete**: the logs as written, including your file names and server addresses. Only for someone you
+  trust.
+
+API keys and tokens are removed from both. From the command line: `FrameMedic.exe export-logs` (add
+`--complete` for the complete kind, `--out FOLDER` for another folder).
+
 ## Where things are kept
 
 - Settings, database, logs and reports: `%LOCALAPPDATA%\FrameMedic` (set `FRAMEMEDIC_HOME` to use
@@ -243,7 +260,8 @@ FrameMedic.exe schedule install|remove|status
 FrameMedic.exe set-key <connection name>|plex|jellyfin|emby
 FrameMedic.exe confirm-keys
 FrameMedic.exe tools [--set ffmpeg=C:\ffmpeg\bin] [--clear smartctl]
-FrameMedic.exe update [--install]
+FrameMedic.exe update [--install]          (never goes back to an older version: use About > Install another version)
+FrameMedic.exe export-logs [--complete] [--out FOLDER]
 ```
 
 ## Releases and code signing

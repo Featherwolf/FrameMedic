@@ -106,6 +106,15 @@ def cmd_export(a):
         print(export_pdf(con, out, _ctx()))
 
 
+def cmd_export_logs(a):
+    from . import diagnostics
+    path = diagnostics.export(a.out or None, deidentified=not a.complete)
+    print(f"Saved {'complete' if a.complete else 'de-identified'} logs to {path}")
+    if a.complete:
+        print("It includes your file names and server addresses: share it only with someone you trust.")
+    return 0
+
+
 def cmd_quarantine(a):
     con = store.connect()
     q = engine.quarantine_list(con)
@@ -362,6 +371,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("format", choices=["csv", "html", "pdf"])
     p.add_argument("--what", choices=["flagged", "all", "replacements", "runs", "junk"], default="flagged")
     p.add_argument("--out")
+    p = sub.add_parser("export-logs", help="save a zip of the logs to share when asking for help")
+    p.add_argument("--complete", action="store_true",
+                   help="keep file names and server addresses (only for someone you trust)")
+    p.add_argument("--out", help="folder to save it in (default: your Downloads folder)")
     sub.add_parser("quarantine")
     p = sub.add_parser("restore")
     p.add_argument("id", type=int)
@@ -407,6 +420,7 @@ def main(argv: list[str]) -> int:
             pass
     handlers = {"run": cmd_run, "check": cmd_check, "status": cmd_status, "export": cmd_export,
                 "quarantine": cmd_quarantine, "restore": cmd_restore, "recheck": cmd_recheck,
+                "export-logs": cmd_export_logs,
                 "unbrake": cmd_unbrake, "import-db": cmd_import_db, "schedule": cmd_schedule,
                 "set-key": cmd_set_key, "confirm-keys": cmd_confirm_keys, "update": cmd_update, "tools": cmd_tools,
                 "uninstall-cleanup": cmd_uninstall_cleanup,

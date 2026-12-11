@@ -29,8 +29,15 @@ body:
     id: log
     attributes:
       label: Relevant log lines
-      description: From the Activity log page (remove any personal paths you'd rather not share)
+      description: Paste the lines you think matter, or attach the exported logs below instead
       render: text
+  - type: textarea
+    id: export
+    attributes:
+      label: Exported logs
+      description: >-
+        In FrameMedic: Activity log > Export logs... > De-identified, then drag the zip here. File names,
+        server addresses and keys are taken out; have a look before you attach it.
   - type: input
     id: setup
     attributes:
