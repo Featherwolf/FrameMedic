@@ -2,7 +2,7 @@
 
 ## 0.2.0
 
-A safety release, after six rounds of independent adversarial review of the code. Out of the box
+A safety release, after seven rounds of independent adversarial review of the code. Out of the box
 nothing has changed: FrameMedic only reads your files until you turn on Auto-replace.
 
 **Replacing files: stricter rules**
@@ -112,7 +112,10 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
 - What's new shows the notes when moving between betas and to the final release.
 - Old update downloads are cleaned up (only FrameMedic's own files, never links), and updates only ever
   download from this project's GitHub releases, also from update details saved earlier.
-- An imported database brings its replacements in as history, to review, never to act on.
+- An imported database brings its replacements in as history, to review, never to act on or count as
+  evidence.
+- Before an original is deleted, or a paused replacement is accepted, Sonarr/Radarr must confirm the new copy
+  is still that item's file.
 - A file inside a quarantine folder is never picked for replacing.
 - A stop request sent just as a run started could be lost.
 - Paths with curly apostrophes (’) could break setting up the scheduled task.

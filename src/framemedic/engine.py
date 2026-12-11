@@ -843,6 +843,8 @@ def _put_back(con, a, note_ok: str) -> str:
             dup = sq.st_size == so.st_size and abs(sq.st_mtime - so.st_mtime) <= 1
         except OSError:
             dup = False
+        if dup:
+            dup = quick_id(q) is not None and quick_id(q) == quick_id(orig)    # same content, not just size/time
         if dup:                               # the move was cut off after copying: ours is the duplicate
             try:
                 os.remove(q)
@@ -885,7 +887,7 @@ def recover_interrupted_replacements(con, ctx: Context) -> int:
     was sent: put the file back. If the delete may have happened: ask Sonarr/Radarr; if it can't say,
     keep the file in quarantine and flag it. After the delete: finish (re-monitor + search)."""
     n = 0
-    for a in con.execute("SELECT * FROM actions WHERE status='in_progress'").fetchall():
+    for a in con.execute("SELECT * FROM actions WHERE status='in_progress' AND imported IS NULL").fetchall():
         n += 1
         stage = a["stage"] or "start"
         if (a["item_key"] or "").startswith("hold:"):
@@ -965,12 +967,19 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                         (f"no replacement downloaded within {rc['replacement_timeout_hours']}h", now(), a["id"]))
             out["timed_out"] += 1
     for a in con.execute("SELECT * FROM actions WHERE (status IN ('replaced','superseded') OR "
-                         "(status='needs_attention' AND stage='searched')) AND new_path IS NOT NULL").fetchall():
+                         "(status='needs_attention' AND stage='searched')) AND new_path IS NOT NULL "
+                         "AND imported IS NULL").fetchall():
         f = con.execute("SELECT verdict, deep_at, probe_at, hash_at, size, mtime, deep_detail, probe_detail "
                         "FROM files WHERE pkey=?", (key_of(a["new_path"] or ""),)).fetchone()
         arrived = a["arrived_at"] or a["updated"] or 0
         checked_after = f and (f["deep_at"] or 0) >= arrived      # the verdict is about the new file
-        if f and checked_after and f["verdict"] == "ok":
+        if f and not checked_after:
+            con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
+                        (now(), key_of(a["new_path"])))
+        if f and checked_after and f["verdict"] == "ok" and not _still_its_file(ctx, a, a["new_path"]):
+            log.info("action %d: can't confirm with Sonarr/Radarr that %s is still its file; waiting", a["id"],
+                     a["new_path"])
+        elif f and checked_after and f["verdict"] == "ok":
             con.execute("UPDATE actions SET status='verified', verified_at=?, verified_size=?, verified_mtime=?, "
                         "verified_qid=?, updated=? WHERE id=?",
                         (now(), f["size"], f["mtime"], quick_id(a["new_path"]), now(), a["id"]))
@@ -1000,14 +1009,14 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         return out
     cutoff = now() - 86400 * rc["quarantine_days"]
     for a in con.execute("SELECT * FROM actions WHERE status IN ('verified','superseded') "
-                         "AND quarantine_path IS NOT NULL").fetchall():
+                         "AND quarantine_path IS NOT NULL AND imported IS NULL").fetchall():
         if a["status"] == "verified":
             ok = a["verified_at"] is not None and a["verified_at"] < cutoff
             good = a
         else:   # a bad replacement: delete the old original only once a LATER replacement was verified
             good = next((g for g in con.execute(
                 "SELECT * FROM actions WHERE item_key=? AND id>? AND status IN ('verified','purged') "
-                "AND verified_at IS NOT NULL AND verified_at<? ORDER BY verified_at DESC",
+                "AND verified_at IS NOT NULL AND verified_at<? AND imported IS NULL ORDER BY verified_at DESC",
                 (a["item_key"], a["id"], cutoff)).fetchall() if _replacement_still_fine(con, g)[0]), None)
             ok = good is not None
         if not ok:
@@ -1032,21 +1041,24 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                                            "in quarantine", now(), a["id"]))
             log.info("action %d: not deleting the original yet: the replacement is %s", a["id"], why)
             continue
+        if not _still_its_file(ctx, good, good["new_path"]):
+            log.info("action %d: not deleting the original: Sonarr/Radarr can't confirm its replacement", a["id"])
+            continue
         q = a["quarantine_path"]
-        if os.path.exists(q) and not _quarantine_unchanged(con, a):
+        if not os.path.exists(q):
+            continue                          # gone, or its drive is offline: nothing is decided now
+        if not _quarantine_unchanged(con, a):
             if a["quarantine_qid"]:
                 con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? "
                             "WHERE id=?", ("; the file in quarantine isn't the one FrameMedic put there, so it wasn't "
                                            "deleted", now(), a["id"]))
             continue                          # older entries without a fingerprint: Ready to delete is yours
         try:
-            if os.path.exists(q):
-                log.info("deleting %s (quarantine period over)", q)
-                os.remove(q)
-                log_deletion(q, f"original of {a['path']}; replaced by {good['new_path']}, which passed its check "
-                                f"on {fmt_ts(good['verified_at'])}; kept {rc['quarantine_days']} days after that")
-            if os.path.exists(q + ".json"):
-                os.remove(q + ".json")
+            log.info("deleting %s (quarantine period over)", q)
+            os.remove(q)                      # the same check just proved this is FrameMedic's file
+            log_deletion(q, f"original of {a['path']}; replaced by {good['new_path']}, which passed its check "
+                            f"on {fmt_ts(good['verified_at'])}; kept {rc['quarantine_days']} days after that")
+            _remove_sidecar(q)
             con.execute("UPDATE actions SET status='purged', updated=? WHERE id=?", (now(), a["id"]))
             out["purged"] += 1
         except OSError as e:
@@ -1054,6 +1066,34 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
     prune_quarantine_dirs(ctx.cfg)
     con.commit()
     return out
+
+
+def _still_its_file(ctx, a, path: str) -> bool:
+    """Sonarr/Radarr confirm, right now, that `path` is the file of this item (so a check of that path is a
+    check of the replacement). No working connection: not confirmed."""
+    arr = ctx.arrs.get(a["service"]) if a["service"] else None
+    if not arr or not hasattr(arr, "current_file"):
+        return False
+    try:
+        cur = arr.current_file(a["parent_id"], json.loads(a["item_ids"] or "[]"))
+    except Exception:                 # noqa: BLE001 - any doubt means "not confirmed"
+        return False
+    return bool(cur) and key_of(cur) == key_of(path)
+
+
+def _remove_sidecar(q: str) -> None:
+    """Remove FrameMedic's .json note next to a quarantined file (only if it is one)."""
+    p = q + ".json"
+    try:
+        with open(p, encoding="utf-8") as fh:
+            ours = "original_path" in json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return
+    if ours:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
 
 
 def _replacement_still_fine(con, a) -> tuple[bool, str]:
@@ -1189,14 +1229,21 @@ def brake_message() -> str:
         return fh.read().strip()
 
 
-def release_brake() -> bool:
-    """Release the safety brake. A brake set for one kind of error message won't come back for that kind."""
+def release_brake(reviewed: str | None = None) -> bool:
+    """Release the safety brake. A brake set for one kind of error message won't come back for that kind.
+    reviewed: the brake text you looked at; if a newer brake was set meanwhile, it stays on."""
     p = paths.brake_file()
     if not os.path.exists(p):
         return False
     try:
         with open(p, encoding="utf-8") as fh:
-            sigs = [ln[len("signature: "):].strip() for ln in fh if ln.startswith("signature: ")]
+            text = fh.read()
+    except OSError:
+        return False
+    if reviewed is not None and text.strip() != reviewed.strip():
+        return False
+    try:
+        sigs = [ln[len("signature: "):].strip() for ln in text.splitlines() if ln.startswith("signature: ")]
         if sigs:
             brake_acknowledged()                  # converts an old list once
             try:
@@ -1207,9 +1254,17 @@ def release_brake() -> bool:
             acc.update({sig: now() for sig in sigs})          # this brake's kinds are renewed; others keep their time
             _write_accepted(acc)
     except OSError:
-        pass
+        return False                          # couldn't save your acceptance: the brake stays on
     os.remove(p)
     return True
+
+
+def brake_text() -> str:
+    try:
+        with open(paths.brake_file(), encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
 
 
 def apply_brake(ctx: Context, new_corrupt: int) -> bool:
@@ -1350,8 +1405,8 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             outcomes.append({**o, "outcome": "skipped", "note": "paused: an earlier replacement of this item needs "
                                                                 "your review (Replacements page)"})
             continue
-        strikes = con.execute("SELECT COUNT(*) FROM actions WHERE item_key=? AND status NOT IN ('restored','rolled_back')",
-                              (item_key,)).fetchone()[0]
+        strikes = con.execute("SELECT COUNT(*) FROM actions WHERE item_key=? AND status NOT IN ('restored','rolled_back') "
+                              "AND imported IS NULL", (item_key,)).fetchone()[0]
         if strikes >= rc["max_strikes"]:
             o.update(outcome="needs_attention",
                      note=f"replaced {strikes} times already and still bad; not trying again automatically")
@@ -1691,7 +1746,8 @@ def quarantine_list(con) -> list[dict]:
 QUARANTINE_OPEN = ('purged', 'restored', 'rolled_back', 'in_progress')
 
 
-def request_deletion(con, ctx: Context, ids: list[int], risky_ok: list[int] | None = None) -> dict:
+def request_deletion(con, ctx: Context, ids: list[int], risky_ok: list[int] | None = None,
+                     seen: dict | None = None) -> dict:
     """You marked quarantined files "Ready to delete". They're deleted right away, or, if a run is going,
     as soon as it lets go (every run starts and ends by deleting what you marked). You decided, so this
     happens in any mode, also with the safety brake on."""
@@ -1701,8 +1757,9 @@ def request_deletion(con, ctx: Context, ids: list[int], risky_ok: list[int] | No
     con.execute(f"UPDATE actions SET delete_requested=?, delete_risk_ok=NULL WHERE id IN ({','.join('?' * len(marks))}) "
                 f"AND quarantine_path IS NOT NULL AND status NOT IN {QUARANTINE_OPEN}", (now(), *marks))
     for a in con.execute(f"SELECT id, quarantine_path FROM actions WHERE id IN ({','.join('?' * len(marks))})",
-                         marks).fetchall():          # exactly the file you clicked on
-        con.execute("UPDATE actions SET delete_qid=? WHERE id=?", (quick_id(a["quarantine_path"]), a["id"]))
+                         marks).fetchall():          # exactly the file you saw when you clicked
+        qid = (seen or {}).get(a["id"]) if seen is not None else quick_id(a["quarantine_path"])
+        con.execute("UPDATE actions SET delete_qid=? WHERE id=?", (qid, a["id"]))
     for i in set(int(x) for x in risky_ok or []) & set(marks):     # consent only for what you ticked
         con.execute("UPDATE actions SET delete_risk_ok=1 WHERE id=?", (i,))
     con.commit()
@@ -1745,8 +1802,7 @@ def delete_requested(con, ctx: Context) -> dict:
                 os.remove(q)
                 log_deletion(q, f"you marked it Ready to delete; it was quarantined from {a['path']}"
                                 + (f" ({risk}; you confirmed)" if risk else ""))
-            if os.path.exists(q + ".json"):
-                os.remove(q + ".json")
+            _remove_sidecar(q)
             con.execute("UPDATE actions SET status='purged', note=COALESCE(note,'')||?, updated=? WHERE id=?",
                         ("; deleted by you from quarantine", now(), a["id"]))
             out["deleted"] += 1

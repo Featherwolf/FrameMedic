@@ -41,7 +41,8 @@ _MIGRATIONS = {
     "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL")],
     "actions": [("stage", "TEXT"), ("arrived_at", "REAL"), ("verified_at", "REAL"), ("delete_requested", "REAL"),
                 ("verified_size", "INTEGER"), ("verified_mtime", "REAL"), ("delete_risk_ok", "INTEGER"),
-                ("verified_qid", "TEXT"), ("quarantine_qid", "TEXT"), ("auto_attempt", "REAL"), ("delete_qid", "TEXT")],
+                ("verified_qid", "TEXT"), ("quarantine_qid", "TEXT"), ("auto_attempt", "REAL"), ("delete_qid", "TEXT"),
+                ("imported", "INTEGER")],
     "files": [("hash", "TEXT"), ("hash_at", "REAL"), ("hash_status", "TEXT"), ("hash_detail", "TEXT"),
               ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT"),
               ("queued", "TEXT"), ("queued_at", "REAL")],
@@ -227,6 +228,7 @@ def import_database(con, other_path: str) -> dict:
     src.row_factory = sqlite3.Row
     counts = {}
     top = con.execute("SELECT COALESCE(MAX(id), 0) FROM actions").fetchone()[0]
+    known_files = {r[0] for r in con.execute("SELECT pkey FROM files")}
     for table, key in (("files", "pkey"), ("actions", None), ("runs", None)):
         try:
             rows = src.execute(f"SELECT * FROM {table}").fetchall()
@@ -247,10 +249,16 @@ def import_database(con, other_path: str) -> dict:
     live = {r[1] for r in con.execute("PRAGMA table_info(actions)")}
     if "delete_requested" in live:
         con.execute("UPDATE actions SET delete_requested=NULL, delete_risk_ok=NULL WHERE id > ?", (top,))
-    # imported replacements are history: nothing acts on them until you've looked
-    con.execute("UPDATE actions SET status='needs_attention', stage='imported', note=COALESCE(note,'')||? "
+    # imported replacements are display-only history: they never count as evidence, strikes or allowance,
+    # are never verified, purged or recovered, and keep their stage (an unsettled delete stays unsettled)
+    con.execute("UPDATE actions SET imported=1, item_key='imported:'||COALESCE(item_key,''), auto_attempt=NULL, "
+                "delete_requested=NULL, delete_risk_ok=NULL WHERE id > ?", (top,))
+    con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||? "
                 "WHERE id > ? AND status NOT IN ('purged','restored','rolled_back','resolved')",
                 ("; imported from another database: check it before anything happens", top))
+    # an imported "replace this" mark would skip the fresh check: imported files come in unmarked
+    for k in {r[0] for r in con.execute("SELECT pkey FROM files")} - known_files:
+        con.execute("UPDATE files SET user_override=NULL WHERE pkey=? AND user_override='replace'", (k,))
     con.commit()
     src.close()
     return counts

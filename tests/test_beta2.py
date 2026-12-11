@@ -200,6 +200,7 @@ class TestPurgeNeedsAGoodReplacementNow(_Rules):
                          "verified_mtime=?, verified_qid=?", (new, time.time() - 30 * 86400, st.st_size, st.st_mtime,
                                                               quick_id(new)))
         self.con.commit()
+        self.arr.listed = new                          # Sonarr/Radarr confirm it's the item's file
         return a, new
 
     def test_replacement_gone(self):
