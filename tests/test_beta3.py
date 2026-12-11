@@ -31,6 +31,7 @@ class TestPauseAfterAFailedReplacement(_Rules):
         engine.sync_inventory(self.con, self.ctx)
         self.con.execute("UPDATE files SET probe_status='ok', probe_at=?, deep_status='corrupt', deep_at=?, "
                          "deep_detail='decode errors' WHERE pkey=?", (time.time() + 5, time.time() + 5, key_of(new)))
+        self.con.execute("UPDATE files SET local_deep_at=?", (time.time(),))   # checked on this PC after it arrived
         store.refresh_verdict(self.con, key_of(new))
         self.con.commit()
         engine.follow_up_actions(self.con, self.ctx)
@@ -126,6 +127,7 @@ class TestReportOnlyTracking(_Rules):
         self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
                          "VALUES(?,?,?,?,?,'ok','ok',?,'ok')", (key_of(new), new, self.lib, st.st_size, st.st_mtime,
                                                                 time.time() + 5))
+        self.con.execute("UPDATE files SET local_deep_at=?", (time.time(),))   # checked on this PC after it arrived
         self.con.execute("UPDATE actions SET created=0")
         self.con.commit()
         engine.follow_up_actions(self.con, self.ctx, purge=False)
@@ -148,6 +150,7 @@ class TestVerifiedFileIdentity(_Rules):
         st = os.stat(new)
         self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
                          "VALUES(?,?,?,?,?,'ok','ok',?,'ok')", (key_of(new), new, self.lib, st.st_size, st.st_mtime, 1))
+        self.con.execute("UPDATE files SET local_deep_at=?", (time.time(),))   # checked on this PC after it arrived
         self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=?, verified_size=?, "
                          "verified_mtime=?", (new, time.time() - 60 * 86400, 1500, st.st_mtime))   # B was 1500 bytes
         self.con.commit()

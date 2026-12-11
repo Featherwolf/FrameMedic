@@ -48,11 +48,12 @@ _MIGRATIONS = {
     "files": [("hash", "TEXT"), ("hash_at", "REAL"), ("hash_status", "TEXT"), ("hash_detail", "TEXT"),
               ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT"),
               ("queued", "TEXT"), ("queued_at", "REAL"),
-              ("imported", "INTEGER")],          # 1: came from an imported database; a check here clears it
+              ("imported", "INTEGER"),           # 1: came from an imported database; a check here clears it
+              ("local_deep_at", "REAL")],        # when a deep check made on this PC (0.3.0-beta.12 on) ran
 }
 
 
-SCHEMA_VERSION = 10         # the last one-off repair below
+SCHEMA_VERSION = 11         # the last one-off repair below
 
 
 def _up_to_date(con) -> bool:
@@ -105,6 +106,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         _repair_v9(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 10:
         _repair_v10(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 11:
+        _repair_v11(con)
     con.commit()
     return con
 
@@ -172,6 +175,25 @@ def _repair_v10(con) -> None:
         con.execute("UPDATE files SET imported=1 WHERE pkey=? AND imported IS NULL", (k,))
         con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL", (now(), k))
     con.execute("PRAGMA user_version=10")
+
+
+def _repair_v11(con) -> None:
+    """Once: from 0.3.0-beta.12 a replacement is verified only by a deep check this PC recorded after it arrived
+    (files.local_deep_at, which no import ever copies). Earlier versions could verify on a result that came from
+    an imported database, so every verified replacement goes back to waiting, its new copy is queued for that
+    check, and its quarantine period starts again from it. Nothing is deleted or moved by this."""
+    for r in con.execute("SELECT id, new_path FROM actions WHERE status='verified' AND imported IS NULL").fetchall():
+        con.execute("UPDATE actions SET status='replaced', verified_at=NULL, verified_size=NULL, verified_mtime=NULL, "
+                    "verified_qid=NULL, note=COALESCE(note,'')||? WHERE id=?",
+                    ("; checked again after an update (only a check made on this PC counts now)", r[0]))
+        if r[1]:
+            con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
+                        (now(), key_of(r[1])))
+    con.execute("PRAGMA user_version=11")
+
+
+# never copied from another database: they record what was done on this PC
+LOCAL_ONLY = {"local_deep_at"}
 
 
 FALSE_ALARM = "%Consider increasing the value for the 'analyzeduration'%"
@@ -383,7 +405,7 @@ def import_database(con, other_path: str) -> dict:
             continue
         cols = [c for c in rows[0].keys() if c != "id" or key]
         mine = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
-        cols = [c for c in cols if c in mine]
+        cols = [c for c in cols if c in mine and c not in LOCAL_ONLY]
         ph = ",".join("?" * len(cols))
         verb = "INSERT OR IGNORE" if key else "INSERT"
         con.executemany(f"{verb} INTO {table}({','.join(cols)}) VALUES({ph})",

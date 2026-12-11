@@ -756,9 +756,10 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                                                      json.dumps(res.get("info") or {}), res["status"], k))
                         stats["probed"] += 1
                     else:
-                        con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, imported=NULL "
-                                    "WHERE pkey=?",
-                                    (now(), res["status"], res["detail"], res.get("errors"), k))
+                        t_here = now()
+                        con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, imported=NULL, "
+                                    "local_deep_at=? WHERE pkey=?",
+                                    (t_here, res["status"], res["detail"], res.get("errors"), t_here, k))
                         stats["deep_checked"] += 1
                     before = r["verdict"]
                     v = store.refresh_verdict(con, k)
@@ -1089,11 +1090,12 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                          "(status='needs_attention' AND stage='searched')) AND new_path IS NOT NULL "
                          "AND imported IS NULL").fetchall():
         con.commit()             # never hold the database while asking Sonarr/Radarr
-        f = con.execute("SELECT verdict, deep_at, probe_at, hash_at, size, mtime, deep_detail, probe_detail, imported "
-                        "FROM files WHERE pkey=?", (key_of(a["new_path"] or ""),)).fetchone()
+        f = con.execute("SELECT verdict, deep_at, probe_at, hash_at, size, mtime, deep_detail, probe_detail, imported, "
+                        "local_deep_at FROM files WHERE pkey=?", (key_of(a["new_path"] or ""),)).fetchone()
         arrived = a["arrived_at"] or a["updated"] or 0
         # the verdict is about the new file, from a check made here (never one from an imported database)
-        checked_after = f and not f["imported"] and (f["deep_at"] or 0) >= arrived
+        # only a deep check this PC recorded after the replacement arrived counts (never an imported one)
+        checked_after = f and not f["imported"] and (f["local_deep_at"] or 0) >= arrived > 0
         failed_here = f and f["imported"] == 2               # failed a quick check made here
         if f and not checked_after and not failed_here:
             con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
@@ -1154,7 +1156,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             log.info("action %d: not deleting the original: Sonarr/Radarr can't confirm its replacement", a["id"])
             continue
         fine, why = _replacement_still_fine(con, good)                  # then the files themselves, last
-        if not fine and why == "changed since its check" and a["status"] == "verified":
+        if not fine and why in ("changed since its check", NOT_CHECKED_HERE) and a["status"] == "verified":
             # another file took its place: it has to pass its own check, and the period starts again
             con.execute("UPDATE actions SET status='replaced', verified_at=NULL, arrived_at=?, updated=? WHERE id=?",
                         (now(), now(), a["id"]))
@@ -1242,7 +1244,7 @@ def _replacement_still_fine(con, a) -> tuple[bool, str]:
     p = a["new_path"]
     if not p or not os.path.exists(p):
         return False, "gone"
-    f = con.execute("SELECT verdict, size, mtime FROM files WHERE pkey=?", (key_of(p),)).fetchone()
+    f = con.execute("SELECT verdict, size, mtime, local_deep_at FROM files WHERE pkey=?", (key_of(p),)).fetchone()
     try:
         st = os.stat(p)
     except OSError:
@@ -1259,7 +1261,16 @@ def _replacement_still_fine(con, a) -> tuple[bool, str]:
             return False, "changed since its check"       # not the exact file that passed
     if "verified_qid" in keys and (not a["verified_qid"] or quick_id(p) != a["verified_qid"]):
         return False, "changed since its check"           # no fingerprint yet, or a different file
+    # the check must be one this PC made after the replacement arrived (or, for an entry without an arrival
+    # time, after the original was set aside: nothing can have arrived before that)
+    arrived = ((a["arrived_at"] if "arrived_at" in keys else None) or (a["created"] if "created" in keys else None)
+               or 0)
+    if not arrived or (f["local_deep_at"] or 0) < arrived:
+        return False, NOT_CHECKED_HERE
     return True, ""
+
+
+NOT_CHECKED_HERE = "not checked on this PC since it arrived"
 
 
 def _quarantine_unchanged(con, a, clicked: bool = False) -> bool:
@@ -1539,7 +1550,8 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         "SELECT pkey FROM actions WHERE status IN ('pending','failed','in_progress','held')")}
     paused_keys = {r[0] for r in con.execute("SELECT pkey FROM actions WHERE status='needs_attention'")}
     cands = [r for r in con.execute(
-        "SELECT * FROM files WHERE verdict='corrupt' AND mtime < ? AND queued IS NULL AND imported IS NULL "
+        "SELECT * FROM files WHERE verdict='corrupt' AND mtime < ? AND queued IS NULL AND "
+        "(imported IS NULL OR (imported=2 AND user_override='replace')) "
         "ORDER BY (user_override IS NULL), mtime DESC", (agecut,))
         if r["pkey"] not in open_keys and (r["pkey"] not in paused_keys or r["user_override"] == "replace")]
     per_day = int(rc.get("max_per_day", 10))

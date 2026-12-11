@@ -38,6 +38,7 @@ class TestDeletionRisk(_Rules):
         st = os.stat(new)
         self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
                          "VALUES(?,?,?,?,?,'ok','ok',?,'ok')", (new.lower(), new, self.lib, st.st_size, st.st_mtime, 9))
+        self.con.execute("UPDATE files SET local_deep_at=?", (time.time(),))   # checked on this PC after it arrived
         from framemedic.util import quick_id
         self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=1, verified_size=?, "
                          "verified_mtime=?, verified_qid=?", (new, st.st_size, st.st_mtime, quick_id(new)))

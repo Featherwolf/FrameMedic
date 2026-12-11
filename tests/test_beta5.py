@@ -40,6 +40,7 @@ class TestFingerprints(_Rules):
         st = os.stat(new)
         self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
                          "VALUES(?,?,?,?,?,'ok','ok',?,'ok')", (key_of(new), new, self.lib, st.st_size, st.st_mtime, 9))
+        self.con.execute("UPDATE files SET local_deep_at=?", (time.time(),))   # checked on this PC after it arrived
         self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=?, verified_size=?, "
                          "verified_mtime=?, verified_qid=?", (new, time.time() - 30 * 86400, st.st_size, st.st_mtime,
                                                               quick_id(new)))

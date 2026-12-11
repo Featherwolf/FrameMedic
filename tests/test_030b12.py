@@ -1,0 +1,118 @@
+"""0.3.0-beta.12: the fixes from the beta.11 review.
+
+Only a deep check this PC recorded after a replacement arrived verifies it (never one from an import); the update
+state is never written without its lock; a portable update is one at a time, records its backup before anything
+moves and re-checks the exe; and the command line never goes back to an older version."""
+import os
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from framemedic import engine, settings, store, updater  # noqa: E402
+
+_KEEP = []
+
+
+class _Home(unittest.TestCase):
+    def setUp(self):
+        self._old = os.environ.get("FRAMEMEDIC_HOME")
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-b12-")
+
+    def tearDown(self):
+        if self._old is None:
+            os.environ.pop("FRAMEMEDIC_HOME", None)
+        else:
+            os.environ["FRAMEMEDIC_HOME"] = self._old
+
+
+def _follow(con):
+    with mock.patch.object(engine, "_still_its_file", return_value=True), \
+            mock.patch.object(engine, "quick_id", return_value="q"):
+        engine.follow_up_actions(con, engine.Context(settings.load()), purge=False)
+
+
+class TestOnlyACheckMadeHereVerifies(_Home):
+    def _replaced(self, con, deep_at, local=None, arrived=None):
+        t = time.time()
+        new = r"D:\Lib\New.mkv"
+        con.execute("INSERT INTO files(pkey, path, verdict, deep_at, deep_status, size, mtime, local_deep_at) "
+                    "VALUES(?,?,?,?,?,1,1,?)", (store.key_of(new), new, "ok", deep_at, "ok", local))
+        con.execute("INSERT INTO actions(pkey, path, status, new_path, arrived_at, created, updated, service) "
+                    "VALUES('old', 'D:\\Lib\\Old.mkv', 'replaced', ?, ?, ?, ?, 'c1')",
+                    (new, arrived or t - 600, t - 900, t - 600))
+        con.commit()
+        return new
+
+    def test_a_legacy_result_ahead_of_the_clock_never_verifies(self):
+        con = store.connect()
+        _KEEP.append(con)
+        self._replaced(con, deep_at=time.time() + 86400)       # an imported result, dated in the future
+        _follow(con)
+        self.assertEqual(con.execute("SELECT status FROM actions").fetchone()[0], "replaced")
+
+    def test_a_check_made_here_after_arrival_verifies(self):
+        con = store.connect()
+        _KEEP.append(con)
+        self._replaced(con, deep_at=time.time(), local=time.time())
+        _follow(con)
+        self.assertEqual(con.execute("SELECT status FROM actions").fetchone()[0], "verified")
+
+    def test_repair_v11_reopens_every_verified_replacement(self):
+        con = store.connect()
+        _KEEP.append(con)
+        new = self._replaced(con, deep_at=time.time())
+        con.execute("UPDATE actions SET status='verified', verified_at=?", (time.time() - 30 * 86400,))
+        con.execute("PRAGMA user_version=10")
+        con.commit()
+        store._repair_v11(con)
+        a = con.execute("SELECT status, verified_at FROM actions").fetchone()
+        self.assertEqual((a["status"], a["verified_at"]), ("replaced", None))
+        self.assertEqual(con.execute("SELECT queued FROM files WHERE pkey=?", (store.key_of(new),)).fetchone()[0],
+                         "recheck")
+        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 11)
+
+    def test_an_import_never_copies_a_check_made_on_another_pc(self):
+        con = store.connect()
+        _KEEP.append(con)
+        other = os.path.join(tempfile.mkdtemp(prefix="fm-b12-imp-"), "other.db")
+        o = store.connect(other)
+        o.execute("INSERT INTO files(pkey, path, verdict, deep_at, local_deep_at) VALUES('n', 'n.mkv', 'ok', ?, ?)",
+                  (time.time(), time.time()))
+        o.commit()
+        o.close()
+        store.import_database(con, other)
+        r = con.execute("SELECT local_deep_at, imported FROM files WHERE pkey='n'").fetchone()
+        self.assertIsNone(r["local_deep_at"])
+        self.assertEqual(r["imported"], 1)
+
+    def test_a_verified_replacement_without_a_check_here_goes_back_to_waiting(self):
+        con = store.connect()
+        _KEEP.append(con)
+        folder = tempfile.mkdtemp(prefix="fm-b12-v-")
+        new = os.path.join(folder, "New.mkv")
+        with open(new, "wb") as f:
+            f.write(b"y" * 100)
+        st = os.stat(new)
+        a = {"new_path": new, "arrived_at": time.time() - 100, "created": time.time() - 200,
+             "verified_size": st.st_size, "verified_mtime": st.st_mtime, "verified_qid": "q"}
+        con.execute("INSERT INTO files(pkey, path, verdict, size, mtime, local_deep_at) VALUES(?,?,?,?,?,?)",
+                    (store.key_of(new), new, "ok", st.st_size, st.st_mtime, time.time() - 500))
+        con.commit()
+        with mock.patch.object(engine, "quick_id", return_value="q"):
+            self.assertEqual(engine._replacement_still_fine(con, a), (False, engine.NOT_CHECKED_HERE))
+            con.execute("UPDATE files SET local_deep_at=?", (time.time(),))
+            self.assertEqual(engine._replacement_still_fine(con, a), (True, ""))
+
+    def test_replace_on_next_run_works_for_a_file_that_failed_here(self):
+        src = open(engine.__file__, encoding="utf-8").read()
+        self.assertIn("(imported IS NULL OR (imported=2 AND user_override='replace'))", src)
+
+
+if __name__ == "__main__":
+    unittest.main()
