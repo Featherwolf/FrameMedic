@@ -1599,7 +1599,7 @@ def _still_same_and_broken(con, ctx, f, o, outcomes) -> bool:
     if p["status"] in ("ok", "suspect"):
         fresh = checks.deep_check(ctx.cfg, f["path"], p["duration"], p["info"], True)
     if fresh["status"] == "corrupt" and fresh.get("basis") == "errors":
-        n = checks.confirm_errors(ctx.cfg, f["path"], p["duration"], p["info"]["video_index"])
+        n = checks.confirm_errors(ctx.cfg, f["path"], p["duration"], p["info"]["video_index"], info=p["info"])
         if n is not None and n >= ctx.cfg["thresholds"]["deep_errors_suspect"]:
             log.info("fresh check and a plain CPU decode (%d errors) confirm the damage: %s", n, f["path"])
             return True

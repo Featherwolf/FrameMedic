@@ -344,7 +344,7 @@ class TestChecks(unittest.TestCase):
         ctx = engine.Context(settings.load(os.path.join(tempfile.mkdtemp(), "settings.json")))
         cfg = ctx.cfg
 
-        def dec(cfg_, path, start, length, vidx, primed=False, primer_frames=0, hw=True):
+        def dec(cfg_, path, start, length, vidx, primed=False, primer_frames=0, hw=True, **kw):
             if primed:
                 return {"start": start, "frames": 0, "errors": 0, "sample": [], "rc": 1, "timeout": False,
                         "detect": None, "access": "locked by another program"}
