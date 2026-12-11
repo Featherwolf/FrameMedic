@@ -352,4 +352,3 @@ def media_maps(s: dict, kind: str) -> list[tuple[str, str]]:
 def media_servers_on(s: dict) -> list[str]:
     """The media servers in use (Plex, Jellyfin, Emby)."""
     return [k for k in MEDIA_SERVERS if s.get(k, {}).get("enabled")]
-

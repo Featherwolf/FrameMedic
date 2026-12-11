@@ -26,24 +26,30 @@ class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         a, b = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
         if (a.scheme, a.hostname, a.port) != (b.scheme, b.hostname, b.port):
-            raise ApiError(f"the server redirected to another address ({b.scheme}://{b.hostname}); "
-                           "check the URL in Connections", code)
+            raise ApiError("the server redirected to another address, so the request was stopped (the key "
+                           "is only ever sent to the address you entered); check the URL in Connections", code)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 _opener = urllib.request.build_opener(_SameOriginRedirects)
 
 
+def scrub(text: str, *secrets: str) -> str:
+    """text with every secret (4+ characters) replaced by ***, ignoring case."""
+    text = str(text)
+    for v in secrets:
+        if isinstance(v, str) and len(v) >= 4:
+            text = re.sub(re.escape(v), "***", text, flags=re.I)
+    return text
+
+
 def _redact(text: str, headers: dict) -> str:
     """Remove every header value, and every quoted value inside one (Jellyfin's Token="..."), from text."""
-    import re as _re
+    parts = []
     for v in headers.values():
-        if not isinstance(v, str):
-            continue
-        for part in [v] + _re.findall(r'"([^"]{4,})"', v):
-            if len(part) >= 4:
-                text = text.replace(part, "***")
-    return text
+        if isinstance(v, str):
+            parts += [v] + re.findall(r'"([^"]{4,})"', v)
+    return scrub(text, *parts)
 
 
 def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 60):
@@ -57,8 +63,8 @@ def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 
     try:
         with _opener.open(req, timeout=timeout) as r:
             raw = r.read()
-    except ApiError:
-        raise
+    except ApiError as e:
+        raise ApiError(_redact(str(e), headers), e.status) from None
     except urllib.error.HTTPError as e:
         # redact the whole answer first, then shorten it (a key cut in half couldn't be found)
         detail = _redact(e.read(65536).decode("utf-8", "replace"), headers)[:300]
@@ -75,29 +81,63 @@ _SECRET_PARAM = re.compile(r"^(r|i)$|api|key|token|pass|auth|sig|secret|sess|rss
 # (newznab feeds put the user's id and API key in "i" and "r")
 
 
+# path words of feeds, downloads and APIs: links like these carry a passkey or an API key, even in the path
+_LINK_WORDS = re.compile(r"(^|[^a-z])(api|download|downloads|dl|get|getnzb|nzb|rss|feed|torrent|torrents\.php\?action"
+                         r"|announce|grab|fetch|passkey|apikey|token|key|auth|login)([^a-z]|$)", re.I)
+_SAFE_PARAMS = {"id", "guid", "torrentid", "groupid", "tid", "topic", "t_id", "details"}
+_LONG_TOKEN = re.compile(r"[A-Za-z0-9_-]{24,}")
+
+
 def release_page_url(url) -> str | None:
-    """A release's page link from Sonarr/Radarr history, made safe to open: http(s) only, no user name or
-    password, no key-like query values, and never an API or download link (those carry the indexer key)."""
-    if not isinstance(url, str) or not url.strip():
+    """A release's page link from Sonarr/Radarr history, if it's clearly a details page that is safe to open.
+    The link comes from indexer data, so it's treated as untrusted. Refused: anything but http(s), a user name
+    or password, a local or private address (a Prowlarr/Jackett proxy link carries its API key), any path that
+    looks like a feed, download or API route, and any query parameter other than a plain id."""
+    import ipaddress
+    if not isinstance(url, str) or not url.strip() or len(url) > 2000 or any(ord(ch) < 32 for ch in url):
         return None
     try:
         u = urllib.parse.urlsplit(url.strip())
         port = u.port
     except ValueError:
         return None
-    host = u.hostname or ""
-    if u.scheme.lower() not in ("http", "https") or not host:
+    host = (u.hostname or "").lower()
+    if u.scheme.lower() not in ("http", "https") or not host or u.username or u.password:
         return None
-    path = u.path.rstrip("/").lower()
-    q = [(k, v) for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True) if not _SECRET_PARAM.search(k)]
-    if path.endswith(("/api", "/download", ".nzb", ".torrent")) or "/api/" in path + "/" or \
-            any(k.lower() == "t" for k, _ in q):
+    try:
+        ip = ipaddress.ip_address(host)
+        if not ip.is_global:
+            return None
+    except ValueError:
+        if host == "localhost" or host.endswith((".local", ".lan", ".home", ".internal", ".localhost")) or \
+                "." not in host:
+            return None
+    path = urllib.parse.unquote(u.path)
+    if _LINK_WORDS.search(path.replace("/", " / ")) or path.lower().endswith((".nzb", ".torrent", ".xml")):
+        return None
+    q = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
+    if any(k.lower() not in _SAFE_PARAMS or len(v) > 64 for k, v in q):     # an allowlist: plain ids only
+        return None
+    # a details page names its release by a short id or a guid; a long token anywhere else could be a passkey
+    toks = _LONG_TOKEN.findall(path)
+    if any(len(tok) > 40 for tok in toks) or \
+            (toks and not re.search(r"(^|[^a-z])(details?|view|info|release)([^a-z]|$)", path, re.I)):
         return None
     if ":" in host:
         host = f"[{host}]"
     if port:
         host += f":{port}"
     return urllib.parse.urlunsplit((u.scheme.lower(), host, u.path, urllib.parse.urlencode(q), ""))
+
+
+def release_title(title) -> str:
+    """A release name from history, safe to show and copy: plain text on one line, no links, at most 300
+    characters; "" when it doesn't look like a release name."""
+    t = str(title or "").strip()
+    if not t or len(t) > 300 or any(ord(ch) < 32 for ch in t) or "://" in t or "www." in t.lower() or \
+            re.search(r"(apikey|passkey|token|[?&](r|i)=)", t, re.I):
+        return ""
+    return t
 
 
 class Arr:
@@ -283,7 +323,8 @@ class Arr:
             return (f"{self.name} has no download record for this file (its history may have been cleaned up, "
                     "or the file was imported by hand), so FrameMedic can't tell where it came from.")
         data = grab.get("data") or {}
-        return {"title": str(grab.get("sourceTitle") or ""), "indexer": str(data.get("indexer") or ""),
+        indexer = release_title(data.get("indexer"))[:80]
+        return {"title": release_title(grab.get("sourceTitle")), "indexer": indexer,
                 "url": release_page_url(data.get("nzbInfoUrl") or data.get("infoUrl"))}
 
 
@@ -337,7 +378,9 @@ def parse_server_time(text: str):
     aware UTC datetime, or None."""
     import datetime as _dt
     import re as _re
-    m = _re.match(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$", (text or "").strip())
+    if not isinstance(text, str) or len(text) > 40:
+        return None
+    m = _re.match(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$", text.strip())
     if not m:
         return None
     frac = (m.group(2) or "0")[:6].ljust(6, "0")
@@ -345,7 +388,7 @@ def parse_server_time(text: str):
     tz = "+00:00" if tz == "Z" else (tz if ":" in tz else tz[:3] + ":" + tz[3:])
     try:
         return _dt.datetime.fromisoformat(f"{m.group(1)}.{frac}{tz}").astimezone(_dt.timezone.utc)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
@@ -368,23 +411,45 @@ class MediaBrowser:
             return {"Authorization": f'MediaBrowser Client="FrameMedic", Token="{self._key}"'}
         return {"X-Emby-Token": self._key}
 
+    MAX_PAGES = 1000                     # 500 items a page: half a million items is far beyond any library
+
     def get(self, path: str, timeout: float = 120, **params):
         base = self.url + ("/emby" if self.kind == "emby" and not self.url.lower().endswith("/emby") else "")
         q = ("?" + urllib.parse.urlencode(params)) if params else ""
-        return http_json("GET", f"{base}{path}{q}", self._headers(), timeout=timeout)
+        try:
+            return http_json("GET", f"{base}{path}{q}", self._headers(), timeout=timeout)
+        except ApiError as e:
+            raise ApiError(scrub(str(e), self._key), e.status) from None
+        except Exception as e:                       # a reply that isn't JSON, and the like
+            raise ApiError(scrub(f"{self.name} sent an answer FrameMedic couldn't read ({type(e).__name__})",
+                                 self._key)) from None
+
+    def _text(self, v, limit: int = 80) -> str:
+        """A short plain string from the server's reply, never containing the key."""
+        t = v if isinstance(v, str) else ""
+        t = t.strip()[:limit]
+        return "" if (not t or any(ord(ch) < 32 for ch in t) or scrub(t, self._key) != t) else t
 
     def identity(self, timeout: float = 120) -> dict:
-        info = self.get("/System/Info", timeout=timeout) or {}
-        return {"version": info.get("Version", ""), "name": info.get("ServerName", "")}
+        info = self.get("/System/Info", timeout=timeout)
+        info = info if isinstance(info, dict) else {}
+        ver = self._text(info.get("Version"), 30)
+        return {"version": ver if re.fullmatch(r"\d+(\.\d+){0,4}([-+][0-9A-Za-z.]{1,20})?", ver) else "",
+                "name": self._text(info.get("ServerName"), 60)}
 
     def library_folders(self) -> list[str]:
-        """The server's own paths of its movie and TV library folders."""
+        """The server's own paths of its movie and TV library folders (plain strings, at most 200)."""
         out = []
-        for vf in self.get("/Library/VirtualFolders") or []:
-            if (vf.get("CollectionType") or "") not in ("movies", "tvshows", "mixed", ""):
+        folders = self.get("/Library/VirtualFolders")
+        for vf in folders if isinstance(folders, list) else []:
+            if not isinstance(vf, dict) or (vf.get("CollectionType") or "") not in ("movies", "tvshows", "mixed", ""):
                 continue
-            out += [loc for loc in (vf.get("Locations") or []) if loc]
-        return out
+            locs = vf.get("Locations")
+            for loc in locs if isinstance(locs, list) else []:
+                t = self._text(loc, 400)
+                if t and t not in out:
+                    out.append(t)
+        return out[:200]
 
     def to_local(self, p: str) -> str | None:
         """This PC's path for a server path, or None when no mapping covers it (and it isn't the same path)."""
@@ -397,61 +462,97 @@ class MediaBrowser:
                 return os.path.join(l, rest.replace("/", os.sep)) if rest else l
         return p if os.path.isabs(p) and not p.startswith("/") else None
 
-    def transcoding(self) -> int:
+    def transcoding(self, timeout: float = 20) -> int:
         """Sessions that are playing something through a transcode right now."""
-        return sum(1 for ss in (self.get("/Sessions") or [])
-                   if ss.get("NowPlayingItem") and ss.get("TranscodingInfo"))
+        ss = self.get("/Sessions", timeout=timeout)
+        return sum(1 for s in (ss if isinstance(ss, list) else [])
+                   if isinstance(s, dict) and s.get("NowPlayingItem") and s.get("TranscodingInfo"))
 
     def _user_id(self) -> str | None:
-        users = self.get("/Users") or []
-        admin = next((u for u in users if (u.get("Policy") or {}).get("IsAdministrator")), None)
-        return (admin or (users[0] if users else {})).get("Id")
+        users = self.get("/Users")
+        users = [u for u in (users if isinstance(users, list) else []) if isinstance(u, dict)]
+        admin = next((u for u in users if isinstance(u.get("Policy"), dict) and u["Policy"].get("IsAdministrator")),
+                     None)
+        uid = (admin or (users[0] if users else {})).get("Id")
+        if uid is None:
+            return None
+        if not isinstance(uid, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", uid):
+            raise ApiError(f"{self.name} sent a user id FrameMedic didn't expect")
+        return uid
 
-    def media_problems(self, roots: list[str], min_age_hours: float = 24.0) -> dict[str, str]:
+    def media_problems(self, roots: list[str], min_age_hours: float = 24.0, stop=None) -> dict[str, str]:
         """{local path key: problem} for files in the given library folders that the server couldn't read:
         no duration, no streams, or no video. Items added in the last `min_age_hours` are skipped (the
-        server may simply not have read them yet)."""
+        server may simply not have read them yet). A malformed item is skipped; `stop()` returning True
+        (Stop, or the run's time is up) ends it with an error, so the caller keeps the earlier flags."""
         import datetime as _dt
         rootkeys = [key_of(r) + os.sep for r in roots]
         uid = self._user_id()
+        if self.kind == "emby" and not uid:
+            raise ApiError("Emby has no user to read the library as")
         path = "/Items" if self.kind == "jellyfin" else f"/Users/{uid}/Items"
         extra = {"userId": uid} if (self.kind == "jellyfin" and uid) else {}
         cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=min_age_hours)
         out: dict[str, str] = {}
-        start, size = 0, 500
-        while True:
+        start, size, total = 0, 500, None
+        for _ in range(self.MAX_PAGES):
+            if stop and stop():
+                raise ApiError(f"stopped before {self.name}'s whole library was read")
             page = self.get(path, Recursive="true", IncludeItemTypes="Movie,Episode",
-                            Fields="Path,MediaSources,DateCreated", StartIndex=start, Limit=size, **extra) or {}
-            items = page.get("Items") or []
+                            Fields="Path,MediaSources,DateCreated", StartIndex=start, Limit=size, **extra)
+            page = page if isinstance(page, dict) else {}
+            items = page.get("Items")
+            items = items if isinstance(items, list) else []
+            if total is None:                     # the first answer's count: a growing count can't loop forever
+                try:
+                    total = max(0, int(page.get("TotalRecordCount") or 0))
+                except (TypeError, ValueError):
+                    total = 0
             for it in items:
-                if it.get("LocationType") == "Virtual" or it.get("IsPlaceHolder"):
-                    continue
-                when = parse_server_time(it.get("DateCreated") or "")
-                if when is not None and when > cutoff:
-                    continue                      # just added: the server may not have read it yet
-                sources = it.get("MediaSources") or [{"Path": it.get("Path"), "RunTimeTicks": it.get("RunTimeTicks"),
-                                                      "MediaStreams": it.get("MediaStreams")}]
-                for src in sources:
-                    local = self.to_local(src.get("Path") or it.get("Path") or "")
-                    if not local:
-                        continue
-                    k = key_of(local)
-                    if not any(k.startswith(r) for r in rootkeys):
-                        continue
-                    streams = src.get("MediaStreams") or []
-                    missing = []
-                    if not (src.get("RunTimeTicks") or it.get("RunTimeTicks")):
-                        missing.append("duration")
-                    if not streams:
-                        missing.append("streams")
-                    elif not any(st.get("Type") == "Video" for st in streams):
-                        missing.append("video")
-                    if missing:
-                        out[k] = f"{self.name} shows no " + ", ".join(missing)
+                try:
+                    k, why = self._problem(it, cutoff, rootkeys)
+                except (AttributeError, TypeError, ValueError):
+                    continue                      # a malformed item: skip it, keep the rest
+                if k:
+                    out[k] = why
             start += len(items)
-            if not items or start >= int(page.get("TotalRecordCount") or 0):
+            if not items or start >= total:
                 break
         return out
+
+    def _problem(self, it, cutoff, rootkeys) -> tuple[str | None, str]:
+        """(local path key, problem) for one item the server couldn't read, or (None, "")."""
+        if not isinstance(it, dict) or it.get("LocationType") == "Virtual" or it.get("IsPlaceHolder"):
+            return None, ""
+        when = parse_server_time(it.get("DateCreated"))
+        if when is not None and when > cutoff:
+            return None, ""                       # just added: the server may not have read it yet
+        sources = it.get("MediaSources")
+        if not isinstance(sources, list) or not sources:
+            sources = [{"Path": it.get("Path"), "RunTimeTicks": it.get("RunTimeTicks"),
+                        "MediaStreams": it.get("MediaStreams")}]
+        for src in sources:
+            if not isinstance(src, dict):
+                continue
+            p = src.get("Path") or it.get("Path") or ""
+            local = self.to_local(p) if isinstance(p, str) and len(p) < 1000 else None
+            if not local:
+                continue
+            k = key_of(local)
+            if not any(k.startswith(r) for r in rootkeys):
+                continue
+            streams = src.get("MediaStreams")
+            streams = [st for st in streams if isinstance(st, dict)] if isinstance(streams, list) else []
+            missing = []
+            if not (src.get("RunTimeTicks") or it.get("RunTimeTicks")):
+                missing.append("duration")
+            if not streams:
+                missing.append("streams")
+            elif not any(st.get("Type") == "Video" for st in streams):
+                missing.append("video")
+            if missing:
+                return k, f"{self.name} shows no " + ", ".join(missing)
+        return None, ""
 
 
 def read_kometa_section(text: str, section: str) -> dict:

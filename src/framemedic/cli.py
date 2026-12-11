@@ -163,17 +163,17 @@ def cmd_schedule(a):
 def cmd_set_key(a):
     s = settings_mod.load()
     if a.target == "plex":
-        credstore.set_plex_token(getpass.getpass("Plex token: "))
+        credstore.set_plex_token(getpass.getpass("Plex token: "), s["plex"]["url"])
         print("saved to Windows Credential Manager")
         return
     if a.target in ("jellyfin", "emby"):
-        credstore.set_media_key(a.target, getpass.getpass(f"{a.target.capitalize()} API key: "))
+        credstore.set_media_key(a.target, getpass.getpass(f"{a.target.capitalize()} API key: "), s[a.target]["url"])
         print("saved to Windows Credential Manager")
         return
     c = next((c for c in s["connections"] if c["id"] == a.target or c["name"].lower() == a.target.lower()), None)
     if not c:
         sys.exit("no such connection (use its name or id; see the Connections page)")
-    credstore.set_connection_key(c["id"], getpass.getpass(f"API key for {c['name']}: "))
+    credstore.set_connection_key(c["id"], getpass.getpass(f"API key for {c['name']}: "), c["url"])
     print("saved to Windows Credential Manager")
 
 
@@ -240,7 +240,7 @@ def cmd_uninstall_cleanup(a):
     failed = []
     owned = {"state": ["library.db", "library.db-wal", "library.db-shm", "connections.json", "ui.json",
                        "update.json", "health.json", "brake-accepted.json", "BRAKE.txt", "STOP-REQUEST", "run.lock",
-                       "brake.lock"],
+                       "brake.lock", "sidebar.json", "key_origins.json", "key_origins.json.tmp"],
              "logs": ["framemedic.log", "framemedic.log.*", "deletions.log"],
              "reports": ["[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].html",
                          "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].csv",

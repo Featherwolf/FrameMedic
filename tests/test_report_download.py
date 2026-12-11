@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from framemedic import clients, engine
@@ -23,19 +24,15 @@ class TestReleasePageUrl(unittest.TestCase):
         self.assertEqual(clients.release_page_url("https://tracker.example/torrents.php?id=42"),
                          "https://tracker.example/torrents.php?id=42")
 
-    def test_strips_key_like_values_and_credentials(self):
+    def test_refuses_key_like_values_and_credentials(self):
+        # since beta.2 a link with anything but a plain id isn't "cleaned": it isn't offered at all
         for url in (f"https://indexer.example/details/abc?apikey={SECRET}&id=5",
                     f"https://indexer.example/details/abc?r={SECRET}&passkey={SECRET}&id=5",
                     f"https://user:{SECRET}@indexer.example/details/abc?id=5",
                     f"https://indexer.example/details/abc?id=5&token={SECRET}#c"):
-            got = clients.release_page_url(url)
-            self.assertNotIn("passkey", got)
-            self.assertNotIn("apikey", got)
-            self.assertNotIn("token", got)
-            self.assertNotIn("@", got)
-            self.assertNotIn(SECRET, got)
-            self.assertTrue(got.startswith("https://indexer.example/details/abc"), got)
-            self.assertIn("id=5", got)
+            self.assertIsNone(clients.release_page_url(url), url)
+        self.assertEqual(clients.release_page_url("https://indexer.example/details/abc?id=5#c"),
+                         "https://indexer.example/details/abc?id=5")
 
     def test_refuses_download_and_api_links(self):
         for url in (f"https://indexer.example/api?t=get&id=1&apikey={SECRET}",
@@ -60,7 +57,7 @@ class TestReleaseOf(unittest.TestCase):
 
     def test_finds_the_release_and_never_the_download_link(self):
         with mock.patch.object(self.arr, "call", return_value=_history(
-                "/tv/Show/Season 01/Show - S01E01.mkv", f"https://indexer.example/details/abc?apikey={SECRET}")):
+                "/tv/Show/Season 01/Show - S01E01.mkv", "https://indexer.example/details/abc")):
             r = self.arr.release_of(r"D:\TV\Show\Season 01\Show - S01E01.mkv", 7, [70])
         self.assertEqual(r, {"title": "Show.S01E01.1080p.WEB-GRP", "indexer": "SomeIndexer",
                              "url": "https://indexer.example/details/abc"})
@@ -151,7 +148,7 @@ class TestReportButton(unittest.TestCase):
         page = pr.ReplacementsPage(lambda: con, lambda: engine.Context(settings.load()))
         _KEEP.append(page)
         seen = {}
-        def fake_choose(parent, title, text, options):
+        def fake_choose(parent, title, text, options, **kw):
             seen.update(text=text, options=options)
             return None
         with mock.patch.object(pr, "choose", fake_choose):
