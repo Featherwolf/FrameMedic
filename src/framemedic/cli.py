@@ -233,7 +233,8 @@ def cmd_uninstall_cleanup(a):
     home = paths.home()
     import fnmatch
     failed = []
-    owned = {"state": ["*.db", "*.db-wal", "*.db-shm", "*.json", "BRAKE.txt", "STOP-REQUEST", "*.lock"],
+    owned = {"state": ["library.db", "library.db-wal", "library.db-shm", "connections.json", "ui.json",
+                       "update.json", "health.json", "brake-accepted.json", "BRAKE.txt", "STOP-REQUEST", "run.lock"],
              "logs": ["*.log", "*.log.*"], "reports": ["*.html", "*.csv", "*.pdf"],
              "tmp": ["*.png", "*.ffconcat", "*.tmp"], "updates": ["FrameMedic*.exe", "*.part"]}
     for name in ("settings.json", "settings.json.tmp"):

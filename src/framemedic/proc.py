@@ -301,3 +301,18 @@ def sibling(path: str, name: str) -> str:
     """The other FFmpeg tool next to a picked one (ffmpeg.exe <-> ffprobe.exe), or ""."""
     c = os.path.join(os.path.dirname(path), _exe(name))
     return c if os.path.isfile(c) else ""
+
+
+def setup_running() -> bool:
+    """Is FrameMedic's installer running (it holds this mutex while it works)?"""
+    if os.name != "nt":
+        return False
+    for name in ("FrameMedicSetup", "Global\\FrameMedicSetup"):
+        try:
+            h = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, name)      # SYNCHRONIZE
+        except Exception:
+            return False
+        if h:
+            ctypes.windll.kernel32.CloseHandle(h)
+            return True
+    return False

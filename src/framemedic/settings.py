@@ -195,13 +195,16 @@ def all_roots(s: dict) -> list[tuple[str, str]]:
     return out
 
 
-def owner_of(s: dict, path: str) -> str:
-    """The connection that may act on a file, decided from today's folders. If any library folder the file
-    is in isn't connected (scan only, or a plain folder), "": it's never sent to Sonarr/Radarr."""
+def owner_of(s: dict, path: str) -> str | None:
+    """The connection that may act on a file, decided from today's folders (links and junctions
+    resolved). None: the file isn't in any library folder now. "": a folder it's in isn't connected (scan
+    only, or a plain folder), so it's never sent to Sonarr/Radarr."""
     by_id = {c["id"]: c for c in s["connections"]}
-    k = os.path.normcase(os.path.normpath(path))
-    hits = [(r, cid) for r, cid in all_roots(s) if _inside(k, os.path.normcase(r))]
-    if not hits or any(not cid or not connected(by_id.get(cid)) for _r, cid in hits):
+    k = _real(path)
+    hits = [(r, cid) for r, cid in ((_real(r), cid) for r, cid in all_roots(s)) if _inside(k, r)]
+    if not hits:
+        return None
+    if any(not cid or not connected(by_id.get(cid)) for _r, cid in hits):
         return ""
     deepest = max(len(r) for r, _ in hits)
     owners = {cid for r, cid in hits if len(r) == deepest}
@@ -220,8 +223,14 @@ def folder_overlap(s: dict, path: str, skip_conn: str | None = None) -> str | No
             return f"It overlaps {r}, which is already scanned. Each folder can belong to only one library."
     rc = s["replace"]
     if rc.get("quarantine_location") == "folder" and rc.get("quarantine_folder"):
-        if _inside(_real(rc["quarantine_folder"]), p):
+        q = _real(rc["quarantine_folder"])
+        if _inside(q, p):
             return "It contains the quarantine folder; Sonarr/Radarr would see quarantined files there."
+        if _inside(p, q):
+            return "It's inside the quarantine folder."
+    if os.path.basename(p).lower() == rc.get("quarantine_dirname", "").lower() or \
+            os.path.exists(os.path.join(p, ".framemedic-quarantine")):
+        return "It's a FrameMedic quarantine folder."
     return None
 
 

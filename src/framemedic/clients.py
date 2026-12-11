@@ -35,7 +35,7 @@ _opener = urllib.request.build_opener(_SameOriginRedirects)
 
 def _redact(text: str, headers: dict) -> str:
     for v in headers.values():
-        if isinstance(v, str) and len(v) >= 8:
+        if isinstance(v, str) and len(v) >= 4:
             text = text.replace(v, "***")
     return text
 

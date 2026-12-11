@@ -42,7 +42,7 @@ $py = Resolve-Path .venv\Scripts\python.exe
 & $py -m pip install --quiet --disable-pip-version-check -r requirements-build.txt
 
 if (-not $SkipTests) {
-    & $py -m unittest discover -s tests
+    & $py -B -m unittest discover -s tests      # -B: no bytecode written into the repository
     if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 }
 

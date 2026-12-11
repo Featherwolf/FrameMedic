@@ -302,7 +302,7 @@ class MainWindow(QMainWindow):
             scheduler.remove()
         self.go_to("dashboard")
         if w.start_scan_requested() and not (self.worker and self.worker.isRunning()):
-            self.start_scan(respect_hours=False, quick_only=True)
+            self.start_scan(report_only=True, respect_hours=False, quick_only=True)     # a first look, nothing more
 
     # ---- scanning
     def run_clicked(self):

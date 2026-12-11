@@ -214,7 +214,7 @@ def _last_packets(cfg, path: str, duration: float) -> dict[int, float] | None:
     cmd = [cfg["general"]["ffprobe"], "-v", "error", "-read_intervals", f"{max(0.0, duration - 300):.0f}%+600",
            "-show_entries", "packet=stream_index,pts_time", "-of", "csv=p=0", path]
     rc, out, err, to = run_tool(cmd, 180)
-    if to or (rc != 0 and not out.strip()) or access_problem(err):
+    if to or rc != 0 or access_problem(err):      # a read that failed, even part-way, proves nothing
         return None
     last: dict[int, float] = {}
     for line in out.splitlines():
@@ -458,9 +458,30 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
     if hard:
         return {"status": "corrupt", "detail": "; ".join(hard + ([detail_err] if total_err else [])), "errors": total_err}
     if total_err >= th["deep_errors_corrupt"]:
-        return {"status": "corrupt", "detail": detail_err, "errors": total_err}
+        # judged on the number of error messages alone (no sample failed outright)
+        return {"status": "corrupt", "detail": detail_err, "errors": total_err, "basis": "errors"}
     if total_err >= th["deep_errors_suspect"]:
         problems.insert(0, detail_err)
+    if problems == ["couldn't read the end of the file this time (checked again later)"]:
+        # the only problem was a read that failed: that says nothing about the file, try again later
+        return {"status": "error", "detail": problems[0], "errors": total_err}
     if problems:
         return {"status": "suspect", "detail": "; ".join(problems), "errors": total_err}
     return {"status": "ok", "detail": f"{len(results)} segments clean", "errors": total_err}
+
+
+def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: int = 4) -> int:
+    """A second, independent count for a file judged on error messages alone: CPU decoding (no GPU),
+    plain "-v error" output (no level tags), at fixed points. Returns the number of error lines."""
+    c, seg = cfg["checks"], float(cfg["checks"]["segment_seconds"])
+    total = 0
+    for i in range(samples):
+        start = max(0.0, (duration - seg) * (i + 1) / (samples + 1))
+        cmd = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-v", "error", "-threads",
+               str(c["decode_threads"]), "-ss", f"{start:.2f}", "-i", path, "-t", f"{seg:.2f}",
+               "-map", f"0:{vidx}", "-map", "0:a?", "-f", "null", "-"]
+        rc, out, err, to = run_tool(cmd, c["segment_timeout"])
+        if to:
+            continue
+        total += len(count_errors(err, cfg))
+    return total
