@@ -234,5 +234,4 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -OneDir  # folder build
 - **Run the tests:** `python -B -m unittest discover -s tests`.
 - **Try it without a library:** run `python tools/demo_data.py demo-home`, then
   `set FRAMEMEDIC_HOME=demo-home`, then start the app.
-- **Contributing:** read [docs/DEVELOPMENT.md](DEVELOPMENT.md) first. It covers the project's goals,
-  the safety rules every change must keep, testing, and how releases go from beta through review to final.
+- **Contributing:** open an [issue](https://github.com/Featherwolf/FrameMedic/issues) first to talk about the change.
