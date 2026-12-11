@@ -104,6 +104,21 @@ jobs:
         shell: pwsh
         run: Copy-Item dist/FrameMedic.exe dist/FrameMedic-Portable.exe -Force
 
+      - name: The finished files carry the tag's version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $want = $env:TAG.TrimStart('v')
+          foreach ($f in "dist/FrameMedic-Portable.exe", "dist/FrameMedic.exe", "dist/FrameMedic-Setup.exe") {
+            $v = (Get-Item $f).VersionInfo.ProductVersion
+            if ($v -ne $want) { Write-Error "$f carries version '$v', not $want"; exit 1 }
+          }
+          if ((Get-FileHash dist/FrameMedic.exe).Hash -ne (Get-FileHash dist/FrameMedic-Portable.exe).Hash) {
+            Write-Error "the portable files differ"; exit 1
+          }
+
       - name: Checksums
         shell: pwsh
         run: |

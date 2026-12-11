@@ -49,7 +49,7 @@ VersionInfoVersion={#AppVersionNumeric}
 SetupMutex=FrameMedicSetup,Global\FrameMedicSetup
 VersionInfoProductName=FrameMedic
 ; the full version (with -beta.N), which FrameMedic checks before it runs this installer
-VersionInfoProductVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
 VersionInfoDescription=FrameMedic installer
 
 [Tasks]

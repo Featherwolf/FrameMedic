@@ -344,12 +344,13 @@ def cmd_update(a):
         sys.exit("running from source: update with git pull")
     if updater.install_dir() and info.get("setup_url"):
         path = updater.download(info, lambda d, t: None, kind="setup")
-        updater.run_setup(path, silent=True, restart_app=False, new_version=info.get("version"))
+        updater.run_setup(path, silent=True, restart_app=False, new_version=info.get("version"),
+                          allow_same=bool(a.force))
         print(f"started the {info['version']} installer (it closes FrameMedic, updates it and finishes on its own)")
         return
     path = updater.download(info, lambda d, t: None)
     with engine.RunLock():                       # no scan starts while the exe is swapped
-        updater.apply(path, exe, expected_sha=started, new_version=info.get("version"))
+        updater.apply(path, exe, expected_sha=started, new_version=info.get("version"), allow_same=bool(a.force))
     print(f"installed {info['version']}; it starts with the next run")
 
 

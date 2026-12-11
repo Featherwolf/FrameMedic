@@ -44,7 +44,8 @@ class UpdateDialog(QDialog):
         self.text = QLabel("")
         self.text.setWordWrap(True)
         self.text.setTextFormat(Qt.RichText)
-        self.text.setOpenExternalLinks(True)
+        self.text.setOpenExternalLinks(False)        # only this project's own pages are opened
+        self.text.linkActivated.connect(updater.open_link)
         lay.addWidget(self.text)
         self.stack = QStackedWidget()
         self.notes = QPlainTextEdit()
@@ -118,7 +119,7 @@ class UpdateDialog(QDialog):
         if not exe:
             self.text.setText(self.text.text() + "<br><i>You're running FrameMedic from source: update with "
                                                  "git pull (or download the exe from the release page).</i>")
-            self._set_buttons(("Open release page", lambda: webbrowser.open(info["page"]), False),
+            self._set_buttons(("Open release page", lambda: updater.open_link(info["page"]), False),
                               ("Close", self.reject, True))
             return
         if self.chosen:
@@ -235,11 +236,18 @@ class UpdateDialog(QDialog):
             try:
                 updater.run_setup(self.new_exe, silent=True, restart_app=True, new_version=self.info.get("version"),
                                   allow_older=bool(self.chosen))
-            except OSError as e:
+            except (OSError, updater.UpdateError) as e:
                 self._error(f"Couldn't start the installer: {e}")
                 return
             self.quit_requested.emit()
             self.accept()
+            return
+        from .. import engine
+        try:
+            lock = engine.RunLock()              # no scan, here or the scheduled one, while the exe is swapped
+            lock.__enter__()
+        except engine.SetupError:
+            self._error("A scan is running. Stop it first (its progress is saved), then install.")
             return
         try:
             updater.apply(self.new_exe, updater.current_exe(), expected_sha=updater.started_sha(),
@@ -250,5 +258,7 @@ class UpdateDialog(QDialog):
             if isinstance(e, updater.PublishError) and self.new_exe and os.path.exists(self.new_exe):
                 self._set_buttons(("Save to Downloads", self.save_to_downloads, True), ("Close", self.reject, False))
             return
+        finally:
+            lock.__exit__(None, None, None)
         self.restart_requested.emit(updater.current_exe())
         self.accept()

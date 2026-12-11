@@ -31,10 +31,13 @@ def _ps_json(script: str, timeout: float = 60):
 def _windows_disks() -> list[dict]:
     disks = _ps_json("Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,SerialNumber,HealthStatus,"
                      "OperationalStatus,Size,MediaType,BusType | ConvertTo-Json -Compress")
-    rel = {str(r.get("DeviceId")): r for r in _ps_json(
-        "Get-PhysicalDisk | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue | "
-        "Select-Object DeviceId,Temperature,ReadErrorsUncorrected,ReadErrorsTotal,Wear,PowerOnHours | "
-        "ConvertTo-Json -Compress")}
+    try:                                         # extra counters: optional, never a reason to lose the health
+        rel = {str(r.get("DeviceId")): r for r in _ps_json(
+            "Get-PhysicalDisk | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue | "
+            "Select-Object DeviceId,Temperature,ReadErrorsUncorrected,ReadErrorsTotal,Wear,PowerOnHours | "
+            "ConvertTo-Json -Compress") if isinstance(r, dict)}
+    except Exception:                            # noqa: BLE001
+        rel = {}
     out = []
     for d in disks:
         did = str(d.get("DeviceId"))
@@ -77,14 +80,14 @@ def _smartctl_disks(smartctl: str) -> list[dict] | None:
     for dev in devs:
         name = dev.get("name")
         args = [smartctl, "-a", "-j"] + (["-d", dev["type"]] if dev.get("type") else []) + [name]
-        rc, out, err, to = run_tool(args, 90, low_priority=False, abortable=False)
         try:
+            rc, out, err, to = run_tool(args, 90, low_priority=False, abortable=False)
             j = json.loads(out)
-        except json.JSONDecodeError:
+        except Exception:                        # noqa: BLE001 - this disk only: the others keep their results
             continue
         msgs = " ".join(m.get("string", "") for m in j.get("smartctl", {}).get("messages", []))
         if "permission" in msgs.lower() or "access denied" in msgs.lower() or "administrator" in msgs.lower():
-            return None   # not elevated: fall back to Windows data
+            continue      # not elevated for this disk: Windows' data covers it
         results.append(classify_smartctl(name, j))
     return results or None
 

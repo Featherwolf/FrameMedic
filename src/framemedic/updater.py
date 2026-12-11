@@ -83,6 +83,18 @@ def _get(url: str, timeout: float = 20):
         raise UpdateError(f"couldn't reach GitHub ({getattr(e, 'reason', e)})") from None
 
 
+def safe_link(url: str) -> bool:
+    """A link FrameMedic opens from release notes or its update dialogs: only this project's pages on GitHub."""
+    return isinstance(url, str) and url.startswith((f"https://github.com/{UPDATE_REPO}/", "https://ko-fi.com/"))
+
+
+def open_link(url) -> None:
+    import webbrowser
+    u = url.toString() if hasattr(url, "toString") else str(url)
+    if safe_link(u):
+        webbrowser.open(u)
+
+
 def parse_release(data: dict) -> dict:
     assets = {a.get("name"): a for a in data.get("assets", [])}
     exe, sha = assets.get(PORTABLE_NAME), assets.get(PORTABLE_NAME + ".sha256")
@@ -98,10 +110,11 @@ def parse_release(data: dict) -> dict:
     if not isinstance(tag, str) or not re.fullmatch(r"v?\d{1,4}\.\d{1,4}\.\d{1,4}(-[a-z]{1,10}\.\d{1,4})?", tag):
         raise UpdateError("the release has a version FrameMedic doesn't recognise")
     info = {"version": tag.lstrip("vV"), "tag": tag,
-            "prerelease": bool(data.get("prerelease")),
+            # a beta by its version, whatever the release says (a beta marked as a final release is still a beta)
+            "prerelease": bool(data.get("prerelease")) or "-" in tag,
             "notes": data.get("body") or "", "published": data.get("published_at", ""),
             "exe_url": exe["browser_download_url"], "sha_url": sha["browser_download_url"],
-            "size": exe.get("size") or 0, "page": data.get("html_url") or PAGE,
+            "size": exe.get("size") or 0, "page": f"https://github.com/{UPDATE_REPO}/releases/tag/{tag}",
             "setup_url": "", "setup_sha_url": "", "setup_size": 0}
     if setup and setup_sha:
         info.update(setup_url=setup["browser_download_url"], setup_sha_url=setup_sha["browser_download_url"],
@@ -354,7 +367,7 @@ def _sha256_of(path: str) -> str:
 
 
 def apply(new_exe: str, current: str, expected_sha: str | None = None, new_version: str | None = None,
-          allow_older: bool = False) -> str:
+          allow_older: bool = False, allow_same: bool = False) -> str:
     """Swap the exe for the new one, in one step. Returns the path the old copy is kept at.
 
     expected_sha (required): the exe this copy started as (started_sha(), taken at start-up). If the file there
@@ -379,7 +392,9 @@ def apply(new_exe: str, current: str, expected_sha: str | None = None, new_versi
         if not candidate or (new_version and candidate != new_version):
             raise UpdateError(f"the download is {candidate or 'an unknown version'}, not {new_version or 'a known one'}; "
                               "nothing was changed")
-        if not allow_older and parse_version(candidate) <= parse_version(installed):
+        older = parse_version(candidate) < parse_version(installed)
+        same = parse_version(candidate) == parse_version(installed)
+        if not allow_older and (older or (same and not allow_same)):
             raise UpdateError(f"{candidate} isn't newer than the installed {installed}; nothing was changed")
         return _apply(new_exe, current, expected_sha)
 
@@ -508,6 +523,15 @@ class _UpdateLock:
             self.h = None
 
 
+def _identity(path: str):
+    """Which file a path names right now (its volume and file ID, size and time), or None."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 def _hardlink(existing: str, new_name: str) -> bool:
     """A second name for a file (it may be running). False where the drive can't (FAT, some network drives)."""
     try:
@@ -550,6 +574,7 @@ def _apply(new_exe: str, current: str, expected_sha: str) -> str:
     new_sha = _sha256_of(new_exe)
     if _sha256_of(current) != expected_sha:      # another update got there first: nothing to do, download kept
         raise UpdateError("FrameMedic was changed by another update; nothing was changed")
+    ident = _identity(current)                   # the very file that was checked: volume, file ID, size, time
     # 1. the complete new version is put beside the exe first (a rename, or across drives a copy into a new
     #    file) and checked; until then the exe you start is untouched, whatever happens
     staged = f"{base}.update-{os.getpid()}-{int(time.time())}.exe"
@@ -587,10 +612,22 @@ def _apply(new_exe: str, current: str, expected_sha: str) -> str:
     # 4. the old exe gets a second name (the backup), then the new one replaces it in one step, so the exe you
     #    start is always a complete one, even if this is interrupted. Where the drive or Windows can't do that
     #    (FAT32, some network drives, Windows before 10 1709), nothing is changed: use Save to Downloads.
-    if not _hardlink(current, old):
+    if not _hardlink(current, old) or _identity(old) != ident:
+        if os.path.exists(old) and _identity(old) == _identity(current):
+            try:
+                os.remove(old)                   # only the second name this made
+            except OSError:
+                pass
         give_back()
         raise PublishError("this folder can't be updated in place (its drive can't keep a second name for the exe); "
                            "nothing was changed. Use Save to Downloads and replace the exe by hand")
+    if _identity(current) != ident:              # something took its place since it was checked: nothing changes
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+        give_back()
+        raise UpdateError("FrameMedic's exe was changed during the update; nothing was changed")
     try:
         _atomic_replace(staged, current)
     except OSError as e:
