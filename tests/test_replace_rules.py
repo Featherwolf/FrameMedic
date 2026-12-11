@@ -52,6 +52,18 @@ class Arr:
         return self.listed
 
 
+def _rename_retrying(a, b):
+    """Rename a test folder FrameMedic has just written to: Windows (its file scanner) can hold a just-written
+    folder for a moment, which is no part of what's being tested."""
+    for i in range(20):
+        try:
+            return os.rename(a, b)
+        except PermissionError:
+            if i == 19:
+                raise
+            time.sleep(0.1)
+
+
 class _Rules(_HomeCase):
     def setUp(self):
         super().setUp()
@@ -229,7 +241,7 @@ class TestOfflineFolder(_HomeCase):
         self.assertEqual(len(st["offline"]), 1)
         self.assertEqual(con.execute("SELECT COUNT(*) FROM files").fetchone()[0], n)
         # the library itself going offline: its files are kept, not treated as deleted
-        os.rename(self.lib, self.lib + "-away")
+        _rename_retrying(self.lib, self.lib + "-away")
         try:
             s["folders"] = [{"path": tempfile.mkdtemp(prefix="fm-other-"), "enabled": True}]
             with open(os.path.join(s["folders"][0]["path"], "a.mkv"), "wb") as fh:
@@ -240,7 +252,7 @@ class TestOfflineFolder(_HomeCase):
             self.assertEqual(con.execute("SELECT COUNT(*) FROM files WHERE root=?",
                                          (os.path.normpath(self.lib),)).fetchone()[0], n)
         finally:
-            os.rename(self.lib + "-away", self.lib)
+            _rename_retrying(self.lib + "-away", self.lib)
 
 
 if __name__ == "__main__":
