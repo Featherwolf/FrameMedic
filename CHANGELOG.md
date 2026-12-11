@@ -21,6 +21,18 @@
   FrameMedic itself blocklists, sends and changes nothing.
 - **The portable download is now `FrameMedic-Portable.exe`.** The same file is still attached as
   `FrameMedic.exe` for a while, so older versions can find their update.
+- **Updates on a schedule, and automatic install if you want it.** FrameMedic checks for a new version at
+  start-up and then every 24 hours while it runs (Settings > App > Updates: change the hours or turn
+  checking off). New, off unless you turn it on: **Install updates automatically**. It downloads and
+  verifies the update, waits until no scan is running, and gives you a minute to say *Not now* before it
+  installs and restarts. An installation for all users still asks you, because it needs admin approval.
+- **Settings, grouped by what you'd do together.** Five tabs: **Schedule** (active hours, speed and load,
+  re-checking), **Checks** (what's checked and in which order), **Replacement** (the mode, limits, the
+  safety brake, quarantine, Report broken download), **Integrity** (checksums, drive health, junk) and
+  **App** (window, appearance, updates, tools).
+- **A switch and two settings for the safety brake.** Settings > Replacement > Safety brake: turn it off
+  (it asks first, and the dashboard says so while it's off), and set how many new corrupt files in one run,
+  and how many files failing the same way, put it on. Recommended: leave it on.
 - **The safety brake sees every finding.** Before Auto-replace acts, it also counts what scans that were cut
   short or ran in Report only found. If you switch on Auto-replace after a Report-only scan found many corrupt
   files, the brake may come on: look at a few of them, then release it.
