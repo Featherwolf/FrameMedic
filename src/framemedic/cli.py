@@ -318,6 +318,10 @@ def cmd_uninstall_cleanup(a):
 def cmd_update(a):
     from . import updater
     info = updater.latest()
+    if updater.is_newer(__version__, info["version"]):
+        # going back needs the window (About > Install another version), which first makes it safe
+        sys.exit(f"{info['version']} is older than this version ({__version__}); going back is only offered in "
+                 "the window: About > Install another version")
     if not updater.is_newer(info["version"]) and not a.force:
         print(f"up to date ({__version__})")
         return
@@ -333,7 +337,8 @@ def cmd_update(a):
         print(f"started the {info['version']} installer (it closes FrameMedic, updates it and finishes on its own)")
         return
     path = updater.download(info, lambda d, t: None)
-    updater.apply(path, exe)
+    with engine.RunLock():                       # no scan starts while the exe is swapped
+        updater.apply(path, exe)
     print(f"installed {info['version']}; it starts with the next run")
 
 
