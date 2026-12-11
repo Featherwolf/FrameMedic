@@ -237,6 +237,8 @@ class UpdateDialog(QDialog):
                           new_version=self.info.get("version"), allow_older=bool(self.chosen))
         except (OSError, updater.UpdateError) as e:
             self._error(f"Installing failed and nothing was changed: {e}")
+            if self.new_exe and os.path.exists(self.new_exe):     # the verified download is still there
+                self._set_buttons(("Save to Downloads", self.save_to_downloads, True), ("Close", self.reject, False))
             return
         self.restart_requested.emit(updater.current_exe())
         self.accept()
