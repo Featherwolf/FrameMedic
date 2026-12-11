@@ -64,6 +64,9 @@ _opener = urllib.request.build_opener(_GitHubOnly)
 
 
 def _get(url: str, timeout: float = 20):
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" or (u.hostname or "").lower() not in ALLOWED_HOSTS:
+        raise UpdateError(f"refusing to download from {u.hostname or url}; nothing was changed")
     req = urllib.request.Request(url, headers={"User-Agent": f"FrameMedic/{__version__}",
                                                "Accept": "application/vnd.github+json"})
     try:
@@ -186,6 +189,9 @@ def download(info: dict, progress=None, cancel: threading.Event | None = None, o
         dest = os.path.join(d, f"FrameMedic-{info['version']}.exe")
     if not url:
         raise UpdateError("this release has no installer")
+    for x in (url, sha_url):           # also for update details saved earlier: only this project's releases
+        if not str(x).startswith(DOWNLOAD_PREFIX):
+            raise UpdateError("unexpected download address; nothing was changed")
     with opener(sha_url) as r:
         want = expected_sha256(r.read().decode("utf-8", "replace"))
     part = dest + ".part"
@@ -348,7 +354,7 @@ def cleanup_after_update() -> None:
                 if os.path.isdir(p):
                     # a download folder FrameMedic made: only removed if it holds nothing but its downloads
                     if name.startswith("update-") and not is_link(p) and \
-                            all(own.fullmatch(n) for n in os.listdir(p)):
+                            all(own.fullmatch(n) and os.path.isfile(os.path.join(p, n)) for n in os.listdir(p)):
                         shutil.rmtree(p)
                 elif own.fullmatch(name):
                     os.remove(p)

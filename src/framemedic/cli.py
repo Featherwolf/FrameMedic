@@ -259,7 +259,8 @@ def cmd_uninstall_cleanup(a):
             p = os.path.join(d, name)
             try:
                 if os.path.isdir(p) and sub == "updates" and name.startswith("update-") and not is_link(p) and \
-                        all(fnmatch.fnmatch(n, pat) for n in os.listdir(p) for pat in ["FrameMedic*"]):
+                        all(fnmatch.fnmatch(n, "FrameMedic*.exe") and os.path.isfile(os.path.join(p, n))
+                            for n in os.listdir(p)):
                     shutil.rmtree(p)
                 elif os.path.isfile(p) and any(fnmatch.fnmatch(name, pat) for pat in patterns):
                     os.remove(p)

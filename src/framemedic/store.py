@@ -41,7 +41,7 @@ _MIGRATIONS = {
     "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL")],
     "actions": [("stage", "TEXT"), ("arrived_at", "REAL"), ("verified_at", "REAL"), ("delete_requested", "REAL"),
                 ("verified_size", "INTEGER"), ("verified_mtime", "REAL"), ("delete_risk_ok", "INTEGER"),
-                ("verified_qid", "TEXT"), ("quarantine_qid", "TEXT"), ("auto_attempt", "REAL")],
+                ("verified_qid", "TEXT"), ("quarantine_qid", "TEXT"), ("auto_attempt", "REAL"), ("delete_qid", "TEXT")],
     "files": [("hash", "TEXT"), ("hash_at", "REAL"), ("hash_status", "TEXT"), ("hash_detail", "TEXT"),
               ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT"),
               ("queued", "TEXT"), ("queued_at", "REAL")],
@@ -64,6 +64,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         _repair_v1(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 2:
         _repair_v2(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 3:
+        _repair_v3(con)
     con.commit()
     return con
 
@@ -89,6 +91,26 @@ def _repair_v2(con) -> None:
                 con.execute("UPDATE actions SET status='replaced', note=COALESCE(note,'')||? WHERE id=?",
                             ("; its new copy is being checked again (an earlier check was wrong)", a["id"]))
     con.execute("PRAGMA user_version=2")
+
+
+def _repair_v3(con) -> None:
+    """Once, after upgrading: every deep result judged on the number of error messages was counted the old
+    (wrong) way, whatever example it shows, so all of them are checked again. Replacements whose new copy
+    was judged that way go back to waiting for that copy's check. Nothing is moved or deleted by this."""
+    keys = [r[0] for r in con.execute("SELECT pkey FROM files WHERE deep_status IN ('corrupt','suspect') "
+                                      "AND deep_detail GLOB '[0-9]* decode errors*'")]
+    for k in keys:
+        con.execute("UPDATE files SET deep_status=NULL, deep_at=NULL, deep_detail=NULL, deep_errors=NULL "
+                    "WHERE pkey=?", (k,))
+        r = con.execute("SELECT * FROM files WHERE pkey=?", (k,)).fetchone()
+        con.execute("UPDATE files SET verdict=? WHERE pkey=?", (compute_verdict(r), k))
+    keys = set(keys)
+    for a in con.execute("SELECT id, new_path FROM actions WHERE status IN ('superseded','needs_attention') "
+                         "AND new_path IS NOT NULL AND stage='searched'").fetchall():
+        if key_of(a["new_path"]) in keys:
+            con.execute("UPDATE actions SET status='replaced', note=COALESCE(note,'')||? WHERE id=?",
+                        ("; its new copy is being checked again (an earlier check was wrong)", a["id"]))
+    con.execute("PRAGMA user_version=3")
 
 
 def _repair_v1(con) -> None:
@@ -225,6 +247,10 @@ def import_database(con, other_path: str) -> dict:
     live = {r[1] for r in con.execute("PRAGMA table_info(actions)")}
     if "delete_requested" in live:
         con.execute("UPDATE actions SET delete_requested=NULL, delete_risk_ok=NULL WHERE id > ?", (top,))
+    # imported replacements are history: nothing acts on them until you've looked
+    con.execute("UPDATE actions SET status='needs_attention', stage='imported', note=COALESCE(note,'')||? "
+                "WHERE id > ? AND status NOT IN ('purged','restored','rolled_back','resolved')",
+                ("; imported from another database: check it before anything happens", top))
     con.commit()
     src.close()
     return counts

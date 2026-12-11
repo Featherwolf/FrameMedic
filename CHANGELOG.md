@@ -2,7 +2,7 @@
 
 ## 0.2.0
 
-A safety release, after five rounds of independent adversarial review of the code. Out of the box
+A safety release, after six rounds of independent adversarial review of the code. Out of the box
 nothing has changed: FrameMedic only reads your files until you turn on Auto-replace.
 
 **Replacing files: stricter rules**
@@ -54,12 +54,14 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
   the replacement is still in the library, unchanged and good at that moment (the exact file that
   passed, by a fingerprint of its first and last megabyte: if another file takes its place, it has to
   pass its own check and the period starts again). The quarantined copy must also still be the one
-  FrameMedic put there.
+  FrameMedic put there; entries quarantined before 0.2 are never deleted automatically (use Ready to
+  delete).
   Never while the safety brake is on.
 - **Ready to delete.** On the Replacements page, tick quarantined files (or Select all) and press *Ready
   to delete* to remove them for good now instead of after the quarantine period. Whether each has a good
   replacement in the library is checked at that moment; for any that don't, you choose: delete all,
-  only those with a good replacement, or cancel. They're checked again when they're actually deleted. Each deletion goes in the deletion log.
+  only those with a good replacement, or cancel. They're checked again when they're actually deleted,
+  and only the exact file you clicked on is deleted. Each deletion goes in the deletion log.
 - **Several episodes in one file.** A replacement counts as arrived only when every episode the old
   file held has a file, and such originals are never deleted automatically. Every deletion is written to a new **deletion log** (Replacements >
   Deletion log).
@@ -91,8 +93,9 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
 - **Good 4K remuxes were judged corrupt.** For each image-based subtitle track, ffmpeg prints a harmless
   two-line warning; the second line was counted as a decode error, so remuxes with many subtitle tracks
   looked badly damaged and could be replaced (with a good copy that was then judged bad too). Only real
-  error messages count now. After upgrading, files judged that way are checked again automatically, and
-  replacements waiting on such a check go back to waiting for it; nothing is replaced or deleted by this.
+  error messages count now. After upgrading, every file judged on its number of error messages is checked
+  again automatically, and replacements waiting on such a check go back to waiting for it; nothing is
+  replaced or deleted by this. A paused replacement whose new copy later passes completes normally.
 - A library folder that's offline no longer stops the whole run: it's skipped, and its files are kept.
   A subfolder that can't be read doesn't make its files disappear from the list either.
 - Checksums were no longer re-verified after a file was checked again; they are now, and the ones
@@ -107,7 +110,10 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
 - Junk files can be moved to a quarantine folder on another drive; tidying quarantine only removes
   empty folders FrameMedic made, and never follows links.
 - What's new shows the notes when moving between betas and to the final release.
-- Old update downloads are cleaned up (only FrameMedic's own files, never links).
+- Old update downloads are cleaned up (only FrameMedic's own files, never links), and updates only ever
+  download from this project's GitHub releases, also from update details saved earlier.
+- An imported database brings its replacements in as history, to review, never to act on.
+- A file inside a quarantine folder is never picked for replacing.
 - A stop request sent just as a run started could be lost.
 - Paths with curly apostrophes (’) could break setting up the scheduled task.
 - A scan in another Windows session is now seen by the installer and uninstaller.
