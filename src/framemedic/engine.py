@@ -145,9 +145,10 @@ def sync_inventory(con, ctx: Context) -> dict:
     t0 = now()
     offline = []
     for root in cfg["general"]["roots"]:
-        if settings_mod.folder_overlap({"connections": [], "folders": [], "replace": cfg["replace"]}, root):
+        why = settings_mod.folder_overlap({"connections": [], "folders": [], "replace": cfg["replace"]}, root)
+        if why:
             offline.append(root)
-            log.warning("library folder %s is inside a quarantine folder - not scanning it", root)
+            log.warning("library folder %s isn't scanned: %s", root, why)
             continue
         try:
             with os.scandir(root) as it:
@@ -954,13 +955,17 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         if p:
             con.execute("UPDATE actions SET status='replaced', new_path=?, arrived_at=?, updated=? WHERE id=?",
                         (p, now(), now(), a["id"]))
+            # a check made before it was noticed doesn't count: queue one of its own
+            con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
+                        (now(), key_of(p)))
             out["replaced"] += 1
             log.info("action %d: replacement arrived: %s", a["id"], p)
         elif now() - a["created"] > 3600 * rc["replacement_timeout_hours"]:
             con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
                         (f"no replacement downloaded within {rc['replacement_timeout_hours']}h", now(), a["id"]))
             out["timed_out"] += 1
-    for a in con.execute("SELECT * FROM actions WHERE status='replaced'").fetchall():
+    for a in con.execute("SELECT * FROM actions WHERE (status IN ('replaced','superseded') OR "
+                         "(status='needs_attention' AND stage='searched')) AND new_path IS NOT NULL").fetchall():
         f = con.execute("SELECT verdict, deep_at, probe_at, hash_at, size, mtime, deep_detail, probe_detail "
                         "FROM files WHERE pkey=?", (key_of(a["new_path"] or ""),)).fetchone()
         arrived = a["arrived_at"] or a["updated"] or 0
@@ -970,8 +975,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                         "verified_qid=?, updated=? WHERE id=?",
                         (now(), f["size"], f["mtime"], quick_id(a["new_path"]), now(), a["id"]))
             log.info("action %d: the new copy passed its check: %s", a["id"], a["new_path"])
-        elif f and max(f["probe_at"] or 0, f["deep_at"] or 0, f["hash_at"] or 0) >= arrived and \
-                f["verdict"] == "corrupt":
+        elif a["status"] == "replaced" and f and \
+                max(f["probe_at"] or 0, f["deep_at"] or 0, f["hash_at"] or 0) >= arrived and f["verdict"] == "corrupt":
             # never replace again automatically: both copies failing (often the same way) usually means the
             # check is wrong, not the files. Both copies are kept until you decide.
             same = signature(f["deep_detail"] or f["probe_detail"]) == signature(a["reason"])
@@ -1029,10 +1034,11 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             continue
         q = a["quarantine_path"]
         if os.path.exists(q) and not _quarantine_unchanged(con, a):
-            con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? WHERE id=?",
-                        ("; the file in quarantine isn't the one FrameMedic put there, so it wasn't deleted",
-                         now(), a["id"]))
-            continue
+            if a["quarantine_qid"]:
+                con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? "
+                            "WHERE id=?", ("; the file in quarantine isn't the one FrameMedic put there, so it wasn't "
+                                           "deleted", now(), a["id"]))
+            continue                          # older entries without a fingerprint: Ready to delete is yours
         try:
             if os.path.exists(q):
                 log.info("deleting %s (quarantine period over)", q)
@@ -1070,23 +1076,26 @@ def _replacement_still_fine(con, a) -> tuple[bool, str]:
             return False, "changed since its check"       # checked before 0.2: it has to pass again
         if st.st_size != a["verified_size"] or abs(st.st_mtime - (a["verified_mtime"] or 0)) > 1:
             return False, "changed since its check"       # not the exact file that passed
-    if "verified_qid" in keys and a["verified_qid"] and quick_id(p) != a["verified_qid"]:
-        return False, "changed since its check"           # same size and time, but a different file
+    if "verified_qid" in keys and (not a["verified_qid"] or quick_id(p) != a["verified_qid"]):
+        return False, "changed since its check"           # no fingerprint yet, or a different file
     return True, ""
 
 
-def _quarantine_unchanged(con, a) -> bool:
-    """Is the file in quarantine still the one FrameMedic put there? (Recorded when it was moved; for
-    older entries, recorded the first time it's seen.)"""
+def _quarantine_unchanged(con, a, clicked: bool = False) -> bool:
+    """Is the file in quarantine still the one FrameMedic put there? Automatic deletion needs the
+    fingerprint recorded when it was moved (older entries have none: they're left for you). For Ready to
+    delete, it must also be the file you clicked on."""
     q = a["quarantine_path"]
     qid = quick_id(q)
     if qid is None:
         return False
     keys = a.keys() if hasattr(a, "keys") else a
-    if "quarantine_qid" in keys and a["quarantine_qid"]:
-        return qid == a["quarantine_qid"]
-    con.execute("UPDATE actions SET quarantine_qid=? WHERE id=?", (qid, a["id"]))
-    return True
+    recorded = a["quarantine_qid"] if "quarantine_qid" in keys else None
+    if recorded and qid != recorded:
+        return False
+    if clicked:
+        return bool(a["delete_qid"]) and qid == a["delete_qid"]
+    return bool(recorded)
 
 
 def deletion_risk(con, a) -> str:
@@ -1195,7 +1204,7 @@ def release_brake() -> bool:
                     acc = dict(json.load(fh))
             except (OSError, ValueError, TypeError):
                 acc = {}
-            acc.update({sig: now() for sig in sigs if sig not in acc})    # others keep their own time
+            acc.update({sig: now() for sig in sigs})          # this brake's kinds are renewed; others keep their time
             _write_accepted(acc)
     except OSError:
         pass
@@ -1278,6 +1287,9 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         if conn_id is None:
             outcomes.append({**o, "outcome": "skipped", "note": "not in any of today's library folders"})
             continue
+        if settings_mod.in_quarantine(s, f["path"]):
+            outcomes.append({**o, "outcome": "skipped", "note": "it's in a quarantine folder"})
+            continue
         if not _unchanged(f, o, outcomes):
             continue
         if not settings_mod.connected(conn):
@@ -1285,7 +1297,7 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                 if not _still_same_and_broken(con, ctx, f, o, outcomes) or not _still_wanted(con, f, o, outcomes):
                     continue
                 done += 1
-                today += 1
+                today += f["user_override"] != "replace"
                 outcomes.append({**o, **hold_one(con, ctx, f, reason, stamp, auto=f["user_override"] != "replace"),
                                  "attempted": True})
             else:
@@ -1356,7 +1368,7 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         if not _still_same_and_broken(con, ctx, f, o, outcomes) or not _still_wanted(con, f, o, outcomes):
             continue
         done += 1                       # the attempt counts against the limit whatever happens next
-        today += 1
+        today += f["user_override"] != "replace"
         res = replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp,
                           auto=f["user_override"] != "replace")
         outcomes.append({**o, **res, "attempted": True})
@@ -1688,6 +1700,9 @@ def request_deletion(con, ctx: Context, ids: list[int], risky_ok: list[int] | No
         return {"deleted": 0, "waiting": 0, "failed": []}
     con.execute(f"UPDATE actions SET delete_requested=?, delete_risk_ok=NULL WHERE id IN ({','.join('?' * len(marks))}) "
                 f"AND quarantine_path IS NOT NULL AND status NOT IN {QUARANTINE_OPEN}", (now(), *marks))
+    for a in con.execute(f"SELECT id, quarantine_path FROM actions WHERE id IN ({','.join('?' * len(marks))})",
+                         marks).fetchall():          # exactly the file you clicked on
+        con.execute("UPDATE actions SET delete_qid=? WHERE id=?", (quick_id(a["quarantine_path"]), a["id"]))
     for i in set(int(x) for x in risky_ok or []) & set(marks):     # consent only for what you ticked
         con.execute("UPDATE actions SET delete_risk_ok=1 WHERE id=?", (i,))
     con.commit()
@@ -1721,9 +1736,9 @@ def delete_requested(con, ctx: Context) -> dict:
                 con.execute("UPDATE actions SET status='purged', note=COALESCE(note,'')||?, updated=? WHERE id=?",
                             ("; was already gone from quarantine", now(), a["id"]))
                 continue
-            if not _quarantine_unchanged(con, a):
+            if not _quarantine_unchanged(con, a, clicked=True):
                 con.execute("UPDATE actions SET delete_requested=NULL, note=COALESCE(note,'')||?, updated=? WHERE id=?",
-                            ("; not deleted: the file in quarantine isn't the one FrameMedic put there", now(), a["id"]))
+                            ("; not deleted: the file in quarantine changed after you asked", now(), a["id"]))
                 out["kept"].append(a["id"])
                 continue
             if os.path.exists(q):

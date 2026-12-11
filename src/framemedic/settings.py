@@ -241,6 +241,24 @@ def folder_overlap(s: dict, path: str, skip_conn: str | None = None) -> str | No
         d = parent
 
 
+def in_quarantine(s: dict, path: str) -> bool:
+    """Is this path inside a FrameMedic quarantine folder (a drive's, the chosen one, or any marked one)?"""
+    rc = s["replace"]
+    p = _real(path)
+    if rc.get("quarantine_location") == "folder" and rc.get("quarantine_folder") and \
+            _inside(p, _real(rc["quarantine_folder"])):
+        return True
+    d = os.path.dirname(p)
+    while True:
+        if os.path.basename(d).lower() == rc.get("quarantine_dirname", "").lower() or \
+                os.path.exists(os.path.join(d, ".framemedic-quarantine")):
+            return True
+        parent = os.path.dirname(d)
+        if parent == d:
+            return False
+        d = parent
+
+
 def quarantine_folder_problem(s: dict, folder: str) -> str | None:
     """Why a folder can't be the quarantine folder, or None. Not a drive's top level, not inside a library
     folder (Sonarr/Radarr would see the files) and not containing one. Links and junctions are resolved."""

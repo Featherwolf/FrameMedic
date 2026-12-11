@@ -195,8 +195,10 @@ class TestPurgeNeedsAGoodReplacementNow(_Rules):
         self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
                          "VALUES(?,?,?,?,?,'ok','ok',?,'ok')", (key_of(new), new, self.lib, st.st_size, st.st_mtime,
                                                                 time.time() + 5))
+        from framemedic.util import quick_id
         self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=?, verified_size=?, "
-                         "verified_mtime=?", (new, time.time() - 30 * 86400, st.st_size, st.st_mtime))
+                         "verified_mtime=?, verified_qid=?", (new, time.time() - 30 * 86400, st.st_size, st.st_mtime,
+                                                              quick_id(new)))
         self.con.commit()
         return a, new
 
