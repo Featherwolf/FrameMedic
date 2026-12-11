@@ -127,7 +127,11 @@ class UpdateDialog(QDialog):
                           ("Download and install", self.start_download, True))
 
     def skip(self):
-        updater.skip_version(self.info["version"])
+        try:
+            updater.skip_version(self.info["version"])
+        except OSError as e:
+            self._error(f"Couldn't save your choice to skip {self.info['version']}: {e}.")
+            return
         self.reject()
 
     def start_download(self):
