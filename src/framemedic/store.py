@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 
 from . import paths
-from .util import now
+from .util import now, key_of
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files(
@@ -56,8 +56,46 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         for name, typ in cols:
             if name not in have:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+    if con.execute("PRAGMA user_version").fetchone()[0] < 1:
+        _repair_v1(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 2:
+        _repair_v2(con)
     con.commit()
     return con
+
+
+FALSE_ALARM = "%Consider increasing the value for the%"
+
+
+def _repair_v2(con) -> None:
+    """Once, after upgrading to 0.2: before 0.2 a harmless two-line ffmpeg warning about subtitle tracks
+    (common in 4K remuxes) was counted as decode errors, so good files were judged corrupt. Their deep
+    checks are thrown away to be done again, and replacements whose new copy was wrongly judged bad go
+    back to waiting for that copy's check (nothing is replaced or deleted by this)."""
+    bad = [r[0] for r in con.execute("SELECT pkey FROM files WHERE deep_detail LIKE ?", (FALSE_ALARM,))]
+    for k in bad:
+        con.execute("UPDATE files SET deep_status=NULL, deep_at=NULL, deep_detail=NULL, deep_errors=NULL "
+                    "WHERE pkey=?", (k,))
+        r = con.execute("SELECT * FROM files WHERE pkey=?", (k,)).fetchone()
+        con.execute("UPDATE files SET verdict=? WHERE pkey=?", (compute_verdict(r), k))
+    if bad:
+        keys = set(bad)
+        for a in con.execute("SELECT id, new_path FROM actions WHERE status='superseded' AND new_path IS NOT NULL").fetchall():
+            if key_of(a["new_path"]) in keys:
+                con.execute("UPDATE actions SET status='replaced', note=COALESCE(note,'')||? WHERE id=?",
+                            ("; its new copy is being checked again (an earlier check was wrong)", a["id"]))
+    con.execute("PRAGMA user_version=2")
+
+
+def _repair_v1(con) -> None:
+    """Once, after upgrading to 0.2: verdicts follow the new rules (a short runtime is no longer
+    "corrupt"), and checksums left unverifiable by an old re-check bug are verified again."""
+    con.execute("UPDATE files SET hash_status='ok', hash_at=0 WHERE hash IS NOT NULL AND hash_status IS NULL")
+    for r in con.execute("SELECT * FROM files").fetchall():
+        v = compute_verdict(r)
+        if v != r["verdict"]:
+            con.execute("UPDATE files SET verdict=? WHERE pkey=?", (v, r["pkey"]))
+    con.execute("PRAGMA user_version=1")
 
 
 def compute_verdict(r) -> str | None:

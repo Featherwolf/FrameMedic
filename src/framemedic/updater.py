@@ -330,8 +330,13 @@ def cleanup_after_update() -> None:
     d = os.path.join(paths.home(), "updates")
     if os.path.isdir(d):
         for name in os.listdir(d):
+            p = os.path.join(d, name)
             try:
-                os.remove(os.path.join(d, name))
+                if os.path.isdir(p):
+                    if name.startswith("update-"):          # FrameMedic's own download folders
+                        shutil.rmtree(p)
+                else:
+                    os.remove(p)
             except OSError:
                 pass
 

@@ -67,6 +67,46 @@ class TestNewWindows(unittest.TestCase):
         self.assertFalse(wizard.needed(out))
         w.close()
 
+    def test_wizard_defaults_and_hold_for_folder_only(self):
+        from framemedic import settings
+        from framemedic.gui import wizard
+        s = settings.load()
+        s["folders"] = [{"path": tempfile.mkdtemp(prefix="fm-lib-"), "enabled": True}]
+        settings.save(s)
+        w = wizard.SetupWizard()
+        _KEEP.append(w)
+        w.show()
+        while w.currentId() != wizard.P_NOARR:
+            w.next()
+            self.app.processEvents()
+        w.page(wizard.P_NOARR).hold.setChecked(True)
+        w.next()
+        self.app.processEvents()
+        self.assertEqual(w.currentId(), wizard.P_MODE)
+        self.assertTrue(w.page(wizard.P_MODE).replace.isEnabled())     # holding needs Auto-replace on
+        self.assertTrue(w.page(wizard.P_MODE).report.isChecked())      # but it's never preset
+        while w.currentId() != wizard.P_SCHED:
+            w.next()
+            self.app.processEvents()
+        self.assertFalse(w.page(wizard.P_SCHED).on.isChecked())        # automatic runs: your choice
+        w.close()
+
+    def test_going_back_switches_to_report_only(self):
+        from framemedic import settings, updater
+        from framemedic.gui.dialog_update import UpdateDialog
+        s = settings.load()
+        s["mode"] = "replace"
+        settings.save(s)
+        info = {"version": "0.0.1", "tag": "v0.0.1", "notes": "", "page": "x", "setup_url": "x", "size": 1}
+        with mock.patch.object(updater, "current_exe", return_value=r"C:\Apps\FrameMedic.exe"):
+            d = UpdateDialog(None, info, chosen=True)
+        _KEEP.append(d)
+        d.kind, d.new_exe = "setup", "setup.exe"
+        with mock.patch.object(updater, "run_setup") as rs:
+            d.install()
+        self.assertTrue(rs.called)
+        self.assertEqual(settings.load()["mode"], "report")
+
     def test_whats_new_and_versions(self):
         from framemedic import __version__
         from framemedic.gui.dialog_versions import VersionsDialog, WhatsNewDialog

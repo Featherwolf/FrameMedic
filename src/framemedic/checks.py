@@ -89,6 +89,7 @@ def probe(cfg: dict, path: str) -> dict:
             "video_index": video[0]["index"] if video else None,
             "fps": parse_fps(video[0]) if video else None,
             "video_duration": stream_duration(video[0]) if video else None,
+            "audio_duration": max((d for d in (stream_duration(s) for s in audio) if d), default=None),
             "probe_warnings": errs[:5]}
     res = {"duration": duration, "info": info}
     if not video:
@@ -103,6 +104,10 @@ def probe(cfg: dict, path: str) -> dict:
         return {**res, "status": "corrupt" if th["require_audio"] else "suspect", "detail": "no audio stream"}
     if zb["zero"] == 1:
         return {**res, "status": "suspect", "detail": f"1 of {zb['sampled']} sampled blocks is all zero bytes"}
+    # every audio track ending well before the picture (players stop, or the rest is silent)
+    vd, ad = info["video_duration"] or duration, info["audio_duration"]
+    if vd and ad and vd - ad > max(60.0, 0.05 * vd):
+        return {**res, "status": "suspect", "detail": f"the audio stops at {ad / 60:.1f} min of {vd / 60:.1f} min"}
     return {**res, "status": "ok", "detail": ""}
 
 
@@ -226,15 +231,25 @@ def _last_packets(cfg, path: str, duration: float) -> dict[int, float] | None:
 
 def error_lines(err: str) -> list[str]:
     """Error-level lines of ffmpeg output. Works with plain "-v error" output and with level-tagged
-    output (-loglevel level+info), where only [error]/[fatal]/[panic] lines count (tag removed)."""
+    output (-loglevel level+info), where only [error]/[fatal]/[panic] lines count (tag removed).
+
+    In tagged output a message that spans several lines carries its tag on the first line only: the
+    following lines belong to that message and have its level. (A 4K remux's subtitle tracks each give a
+    two-line *warning*, "Could not find codec parameters ... / Consider increasing the value for the
+    'analyzeduration' ..."; counting the second line as an error made good files look corrupt.)"""
+    lines = [ln for ln in err.splitlines() if ln.strip()]
+    tagged = any(LEVEL_TAG.search(ln) for ln in lines)
     out = []
-    for ln in err.splitlines():
-        if not ln.strip():
-            continue
+    level = None
+    for ln in lines:
         m = LEVEL_TAG.search(ln)
         if m:
-            if m.group(1) in ("error", "fatal", "panic"):
+            level = m.group(1)
+            if level in ("error", "fatal", "panic"):
                 out.append(ln[:m.start()] + ln[m.end():])
+        elif tagged:
+            if level in ("error", "fatal", "panic"):
+                out.append(ln)               # the rest of an error message
         elif not ln.startswith(" "):
             out.append(ln)
     return out
@@ -321,7 +336,7 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
     frames = 0
     for m in re.finditer(r"^frame=(\d+)", out, re.M):
         frames = int(m.group(1))
-    if hw_used and (to or any(p in err.lower() for p in HW_FAILURES) or (rc != 0 and frames == 0)):
+    if hw_used and (to or rc != 0 or any(p in err.lower() for p in HW_FAILURES)):     # any GPU failure: CPU decides
         return decode_segment(cfg, path, start, length, vidx, primed, primer_frames, hw=False)
     if rc != 0 and frames == 0 and (access_problem(err) or readable(path)):
         return {"start": start, "frames": 0, "errors": 0, "sample": [], "rc": rc, "timeout": to, "detect": None,
@@ -399,6 +414,9 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
             if primer is None:
                 primer = dec(cfg, path, 0, 0, vidx, primed=True)["frames"]
             results[i] = (dec(cfg, path, r["start"], length, vidx, primed=True, primer_frames=primer), length, is_tail)
+    blocked = next((r["access"] for r, _, _ in results if r.get("access")), None)
+    if blocked:                       # it became unreadable during the retries: try again another time
+        return {"status": "error", "detail": f"couldn't read the file ({blocked}); will try again", "errors": 0}
     total_err = sum(r["errors"] for r, _, _ in results)
     problems, hard = [], []
     for r, length, is_tail in results:
@@ -421,7 +439,9 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
             else:
                 lv = last[vidx]
                 r2 = dec(cfg, path, max(0.0, lv - seg - 2), seg, vidx, primed=True, primer_frames=primer or 0)
-                if dead(r2, seg):
+                if r2.get("access") or r2["timeout"]:
+                    problems.append("couldn't read the end of the file this time (checked again later)")
+                elif dead(r2, seg):
                     hard.append(f"video won't decode near its end ({lv / 60:.1f}min)")
                 elif r2["frames"] < expected_frames(r2["start"], seg) * th["min_frame_ratio"]:
                     problems.append(f"only {r2['frames']} frames decode near the video's end ({lv / 60:.1f}min)")

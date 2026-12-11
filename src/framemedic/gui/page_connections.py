@@ -187,6 +187,18 @@ class ConnectionDialog(QDialog):
                          connected=self.connected.isChecked(), libraries=self._collect_libs())
         if self.key.text().strip():
             credstore.set_connection_key(self.conn["id"], self.key.text().strip())
+        s_now = settings_mod.load()
+        for lib in self.conn["libraries"]:
+            target = lib["local"] or lib["path"]
+            why = settings_mod.folder_overlap(s_now, target, skip_conn=self.conn.get("id")) if lib["enabled"] else None
+            if why and "quarantine" in why:
+                error(self, "Folder", f"{target}: {why}")
+                return
+            if why and not confirm(self, "Folders overlap",
+                                   f"{target}: {why} Files in both belong to the innermost folder; if either isn't "
+                                   "connected, FrameMedic never sends them to Sonarr/Radarr. Save anyway?",
+                                   "Save anyway"):
+                return
         for lib in self.conn["libraries"]:
             target = lib["local"] or lib["path"]
             if lib["enabled"] and target and not os.path.isdir(target):
@@ -411,8 +423,9 @@ class ConnectionsPage(QWidget):
             return
         p = os.path.normpath(p)
         s = settings_mod.load()
-        if os.path.normcase(p) in {os.path.normcase(r) for r in settings_mod.library_roots(s)}:
-            info(self, "Folder", "That folder is already scanned.")
+        why = settings_mod.folder_overlap(s, p)
+        if why:
+            error(self, "Folder", why)
             return
         s.setdefault("folders", []).append({"path": p, "enabled": True})
         settings_mod.save(s)

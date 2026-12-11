@@ -113,8 +113,10 @@ class VersionsDialog(QDialog):
         older = not updater.is_newer(r["version"])
         if older and not confirm(self, "Go back to an earlier version",
                                  f"Install FrameMedic {r['version']} in place of {__version__}? Your settings and "
-                                 f"results are kept. {__version__} won't be offered as an update again; a newer "
-                                 "version will.", "Continue"):
+                                 "results are kept, but FrameMedic switches to Report only first: older versions "
+                                 "don't know the newer safety rules or scan-only folders. Turn Auto-replace back "
+                                 f"on yourself if you want it. {__version__} won't be offered as an update again; "
+                                 "a newer version will.", "Continue"):
             return
         self.accept()
         if self.open_installer:

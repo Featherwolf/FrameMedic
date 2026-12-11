@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, Q
                                QProgressBar, QPushButton, QStackedWidget, QStatusBar, QVBoxLayout, QWidget,
                                QDialog, QDialogButtonBox, QPlainTextEdit)
 
-from .. import APP_ID, APP_NAME, __version__, engine, paths, reports, settings as settings_mod, store
+from .. import APP_ID, APP_NAME, __version__, credstore, engine, paths, reports, settings as settings_mod, store
 from . import icon, theme
 from .page_connections import ConnectionsPage
 from .page_dashboard import DashboardPage
@@ -281,6 +281,13 @@ class MainWindow(QMainWindow):
         w = wizard.SetupWizard(self)
         ok = w.exec()
         s = w.collect() if ok else settings_mod.load()
+        if not ok and (s["connections"] != before["connections"] or s.get("folders") != before.get("folders")):
+            if not confirm(self, "Setup cancelled", "Keep the libraries you added during setup?", "Keep them"):
+                old_ids = {c["id"] for c in before["connections"]}
+                for c in s["connections"]:
+                    if c["id"] not in old_ids:
+                        credstore.delete_secret(f"conn:{c['id']}")
+                s["connections"], s["folders"] = before["connections"], before.get("folders", [])
         s["ui"]["setup_done"] = True          # cancelled too: it can be run again from Settings
         settings_mod.save(s)
         self.settings_changed()
@@ -667,11 +674,15 @@ class MainWindow(QMainWindow):
                 color = grey if h is None else (st["ok"] if h.get("ok") else st["corrupt"])
                 tip = "not checked yet" if h is None else "connected" if h.get("ok") else h.get("problem", "can't connect")
             else:
-                color, tip = grey, "not connected: scanned and reported only"
+                color, tip = grey, ("not connected: broken files are held in quarantine"
+                                    if s["mode"] == "replace" and s["replace"].get("without_arr") == "quarantine"
+                                    else "not connected: checked and reported only")
             groups.append((c["name"], color, f"{c['name']}: {tip}",
                            [l.get("local") or l["path"] for l in c.get("libraries", []) if l.get("enabled", True)]))
         if standalone:
-            groups.append(("Folders", grey, "Folders without Sonarr or Radarr: scanned and reported only",
+            hold = s["mode"] == "replace" and s["replace"].get("without_arr") == "quarantine"
+            groups.append(("Folders", grey, "Folders without Sonarr or Radarr: " +
+                           ("broken files are held in quarantine" if hold else "checked and reported only"),
                            [f["path"] for f in standalone]))
         for name, color, tip, libs in groups:
             rows.append(("item", name, color, tip, 0))

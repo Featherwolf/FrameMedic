@@ -2,8 +2,8 @@
 
 ## 0.2.0
 
-A safety release, after an independent adversarial review of the code. Out of the box nothing has
-changed: FrameMedic only reads your files until you turn on Auto-replace.
+A safety release, after two rounds of independent adversarial review of the code. Out of the box
+nothing has changed: FrameMedic only reads your files until you turn on Auto-replace.
 
 **Replacing files: stricter rules**
 - **A file can't be read? That's not damage.** A locked or busy file, a permission error or a share
@@ -15,52 +15,80 @@ changed: FrameMedic only reads your files until you turn on Auto-replace.
 - **A short runtime is reported, never replaced.** Being shorter than Sonarr/Radarr's runtime makes
   a file *suspect*, not *corrupt*.
 - **Re-check requests come first.** Files you asked to check again are checked before any
-  replacement, and are never replaced while they wait.
-- **Matching is stricter.** If more than one Sonarr/Radarr record matches a file, or the record's size
-  differs from the file's, FrameMedic leaves it alone and asks you to look.
+  replacement, and are never replaced while they wait, even if you ask while a run is checking them.
+- **Matching is stricter.** If more than one Sonarr/Radarr record matches a file (also two series in one
+  folder), or the record's size differs from the file's, FrameMedic leaves it alone and asks you to look.
+  Right before deleting, it asks Sonarr/Radarr again: the record must still be this file, and nothing
+  for it may have started downloading.
+- **Folders inside folders.** A file belongs to the innermost library folder it's in. If any folder it's
+  in isn't connected to Sonarr/Radarr, it's never sent to them. Overlapping folders are refused when
+  you add them.
 - **Order of steps.** The file is moved to quarantine first; only then may Sonarr/Radarr blocklist
   the release or delete their record. If their answer to a delete is lost, FrameMedic asks what
-  happened; if it can't tell, the file stays in quarantine and is flagged. Putting a file back never
-  overwrites a newer copy.
+  happened (a gateway timeout counts as "not sure"); if it can't tell, the file stays in quarantine and
+  is flagged. Putting a file back never overwrites a newer copy.
+- **Moving to another drive is safe.** The copy never overwrites anything, a copy that's cut off (a full
+  disk, a crash) is cleaned up, and the original is removed only if it's unchanged; otherwise both are
+  kept and listed. Holding a file in quarantine is recorded before it moves, so it can't get lost.
 - **Deleting old copies.** A quarantined original is deleted only once its replacement arrived,
-  passed a check made *after* it arrived, and the quarantine period has passed since then. Never while
-  the safety brake is on. Every deletion is written to a new **deletion log** (Replacements >
+  passed a check made *after* it arrived, and the quarantine period has passed since then, and only if
+  the replacement is still in the library, unchanged and good at that moment. Never while the safety
+  brake is on. Every deletion is written to a new **deletion log** (Replacements >
   Deletion log).
-- **Limits hold.** Every attempt counts towards the per-run limit, and restoring a file can't happen
-  while a run is deleting files.
+- **Limits hold.** Every attempt (also held files and failed tries) counts towards the per-run limit,
+  and restoring a file can't happen while a run is deleting files.
 
 **New**
 - **First-time setup.** A short wizard on first start: libraries, what happens to broken files,
-  quarantine, when to check, decoding device and tools. Run it again from Settings > General.
+  quarantine, when to check, decoding device and tools. Nothing is preset: automatic checks are off until
+  you tick them. Cancel offers to undo the libraries you added. Run it again from Settings > General.
 - **Run without Sonarr/Radarr.** Each connection has a *Connect to Sonarr/Radarr* switch, and plain
   folders can be added under Connections. Those folders are checked and reported. Connections says
   that FrameMedic can't replace files there, and lets you choose: report only, or hold broken files
   in quarantine (never deleted).
 - **Choose the quarantine folder.** A folder at the top of each library's drive (as before), or one
   folder you choose.
+- **Audio that stops early.** A file whose audio ends well before the picture (players often stop there)
+  is reported as suspect, with where the audio stops.
 - **Choose the decoding device.** CPU only, the Windows default GPU, or a specific GPU when the PC has
   more than one.
 - **What's new.** These notes show after every update, and from About.
 - **Install another version.** About > *Install another version* goes back to an earlier release
-  (or forward to a specific one), with the usual checksum check.
+  (or forward to a specific one), with the usual checksum check. Going back switches FrameMedic to
+  Report only first, because older versions don't know the newer safety rules.
 - **Beta versions.** New versions come out as betas first; tick *Include beta versions* in Settings >
   Updates to get them.
 
 **Fixes**
+- **Good 4K remuxes were judged corrupt.** For each image-based subtitle track, ffmpeg prints a harmless
+  two-line warning; the second line was counted as a decode error, so remuxes with many subtitle tracks
+  looked badly damaged and could be replaced (with a good copy that was then judged bad too). Only real
+  error messages count now. After upgrading, files judged that way are checked again automatically, and
+  replacements waiting on such a check go back to waiting for it; nothing is replaced or deleted by this.
 - A library folder that's offline no longer stops the whole run: it's skipped, and its files are kept.
-- Checksums were no longer re-verified after a file was checked again; they are now.
+  A subfolder that can't be read doesn't make its files disappear from the list either.
+- Checksums were no longer re-verified after a file was checked again; they are now, and the ones
+  affected are repaired once after upgrading. Verdicts are also recalculated under the new rules then.
+- A GPU decode that fails part-way is redone on the CPU, and a file that becomes locked during a check
+  is checked again later instead of being judged.
+- Quick checks that couldn't read a new file are retried.
+- Junk files can be moved to a quarantine folder on another drive; tidying quarantine only removes
+  empty folders FrameMedic made, and never follows links.
+- What's new shows the notes when moving between betas and to the final release.
+- Old update downloads are cleaned up.
 - A stop request sent just as a run started could be lost.
 - Paths with curly apostrophes (’) could break setting up the scheduled task.
 - A scan in another Windows session is now seen by the installer and uninstaller.
-- Uninstalling only deletes FrameMedic's own files from its data folder, and reports anything it
-  couldn't remove.
+- Uninstalling only deletes FrameMedic's own files from its data folder (other files in it are left
+  alone) and tells you if some couldn't be removed.
 - A warning when runs while logged off can't reach a network share that needs your sign-in.
 - Quitting waits for checks in progress and never leaves a background task running.
 - Switching Appearance while a wizard was open could crash.
 
 **Security**
 - An API key is never sent to another address if Sonarr, Radarr or Plex redirects, and keys are
-  removed from error messages.
+  removed from error messages (also when the message is shortened).
+- The test suite no longer touches the Windows Credential Manager.
 - Updates only download from GitHub's own addresses, are re-checked right before they're installed,
   and must be signed by the same publisher once releases are signed.
 - The release workflow uses pinned versions of its actions and signs only tagged builds.

@@ -231,20 +231,37 @@ def cmd_uninstall_cleanup(a):
     credstore.delete_secret("plex")
     # only FrameMedic's own files: the data folder could have been pointed somewhere shared
     home = paths.home()
+    import fnmatch
     failed = []
-    for name in ("settings.json", "settings.json.tmp", "state", "logs", "reports", "tmp"):
+    owned = {"state": ["*.db", "*.db-wal", "*.db-shm", "*.json", "BRAKE.txt", "STOP-REQUEST", "*.lock"],
+             "logs": ["*.log", "*.log.*"], "reports": ["*.html", "*.csv", "*.pdf"],
+             "tmp": ["*.png", "*.ffconcat", "*.tmp"], "updates": ["FrameMedic*.exe", "*.part"]}
+    for name in ("settings.json", "settings.json.tmp"):
         p = os.path.join(home, name)
-        if not os.path.exists(p):
-            continue
         try:
-            if os.path.isdir(p):
-                shutil.rmtree(p)
-            else:
+            if os.path.isfile(p):
                 os.remove(p)
         except OSError as e:
             failed.append(f"{p}: {e}")
+    for sub, patterns in owned.items():
+        d = os.path.join(home, sub)
+        if not os.path.isdir(d):
+            continue
+        for name in os.listdir(d):
+            p = os.path.join(d, name)
+            try:
+                if os.path.isdir(p) and sub == "updates" and name.startswith("update-"):
+                    shutil.rmtree(p)
+                elif os.path.isfile(p) and any(fnmatch.fnmatch(name, pat) for pat in patterns):
+                    os.remove(p)
+            except OSError as e:
+                failed.append(f"{p}: {e}")
+        try:
+            os.rmdir(d)              # only if nothing else is left in it
+        except OSError:
+            pass
     try:
-        os.rmdir(home)               # only if nothing else is left in it
+        os.rmdir(home)
     except OSError:
         pass
     if failed:

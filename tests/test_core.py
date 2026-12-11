@@ -92,6 +92,8 @@ class TestClients(unittest.TestCase):
         self.assertNotIn("token", clients.read_kometa_section(text, "radarr"))
 
 
+@unittest.skipUnless(os.environ.get("FRAMEMEDIC_TEST_VAULT") == "1",
+                     "writes to the real Windows Credential Manager: set FRAMEMEDIC_TEST_VAULT=1 (CI does)")
 class TestCredstore(unittest.TestCase):
     def test_roundtrip(self):
         name = "unittest:roundtrip"
