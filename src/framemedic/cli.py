@@ -326,6 +326,7 @@ def cmd_uninstall_cleanup(a):
 
 def cmd_update(a):
     from . import updater
+    started = updater.started_sha()              # the exe this copy is, before anything else can change it
     info = updater.latest()
     if updater.is_newer(__version__, info["version"]):
         # going back needs the window (About > Install another version), which first makes it safe
@@ -347,7 +348,7 @@ def cmd_update(a):
         return
     path = updater.download(info, lambda d, t: None)
     with engine.RunLock():                       # no scan starts while the exe is swapped
-        updater.apply(path, exe)
+        updater.apply(path, exe, expected_sha=started)
     print(f"installed {info['version']}; it starts with the next run")
 
 

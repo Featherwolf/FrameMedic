@@ -185,7 +185,8 @@ class TestPortableFilesAreOnlyEverTheUpdatersOwn(_Home):
                     f.write(b"something new")
                 raise OSError("power cut")
             return real(src, dest)
-        with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater.os, "rename", appeared):
+        with mock.patch.object(updater, "ensure_verified"), \
+                mock.patch.object(updater, "_hardlink", return_value=False), mock.patch.object(updater.os, "rename", appeared):
             with self.assertRaises(OSError):
                 updater.apply(new, cur)
         with open(cur, "rb") as f:

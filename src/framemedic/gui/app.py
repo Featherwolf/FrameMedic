@@ -991,7 +991,7 @@ class MainWindow(QMainWindow):
                 self.quit_app(force=True)
                 return
             exe = updater.current_exe()
-            updater.apply(path, exe)
+            updater.apply(path, exe, expected_sha=updater.started_sha())
             lock.__exit__(None, None, None)
             lock = None
             self.restart_into(exe)

@@ -174,10 +174,22 @@ class TestOnePortableUpdateAtATime(_Home):
 
     def test_only_one_update_at_a_time(self):
         folder, cur, new = self._files()
-        with updater._UpdateLock():
+        held, release = __import__("threading").Event(), __import__("threading").Event()
+
+        def other_update():
+            with updater._UpdateLock(cur):
+                held.set()
+                release.wait(5)
+        t = __import__("threading").Thread(target=other_update)
+        t.start()
+        held.wait(5)
+        try:
             with mock.patch.object(updater, "ensure_verified"):
                 with self.assertRaises(updater.UpdateError):
                     updater.apply(new, cur)
+        finally:
+            release.set()
+            t.join()
         with open(cur, "rb") as f:
             self.assertEqual(f.read(), b"old version")
 
@@ -203,7 +215,7 @@ class TestTheCommandLineNeverGoesBack(_Home):
         a = mock.Mock(install=True, force=False)
         held = {}
 
-        def apply(path, exe):
+        def apply(path, exe, expected_sha=None):
             held["lock"] = engine.run_active()
         with mock.patch.object(updater, "latest", return_value=newer), \
                 mock.patch.object(updater, "current_exe", return_value=r"C:\Apps\FrameMedic-Portable.exe"), \

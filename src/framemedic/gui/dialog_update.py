@@ -233,7 +233,7 @@ class UpdateDialog(QDialog):
             self.accept()
             return
         try:
-            updater.apply(self.new_exe, updater.current_exe())
+            updater.apply(self.new_exe, updater.current_exe(), expected_sha=updater.started_sha())
         except OSError as e:
             self._error(f"Installing failed and nothing was changed: {e}")
             return
