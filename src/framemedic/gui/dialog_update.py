@@ -174,7 +174,12 @@ class UpdateDialog(QDialog):
         self._set_buttons(("Later", self.reject, False), ("Install and restart", self.install, True))
 
     def save_to_downloads(self):
-        dest = os.path.join(os.path.expanduser("~"), "Downloads", f"FrameMedic-{self.info['version']}.exe")
+        folder = os.path.join(os.path.expanduser("~"), "Downloads")
+        dest = os.path.join(folder, f"FrameMedic-{self.info['version']}.exe")
+        n = 1
+        while os.path.exists(dest):                       # never replace a file that's already there
+            n += 1
+            dest = os.path.join(folder, f"FrameMedic-{self.info['version']} ({n}).exe")
         shutil.copy2(self.new_exe, dest)
         os.startfile(os.path.dirname(dest))
         self.accept()

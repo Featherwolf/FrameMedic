@@ -836,8 +836,10 @@ def import_kometa_file(path: str) -> list[str]:
             conn = settings_mod.new_connection(kind, url=sec["url"])
             credstore.set_connection_key(conn["id"], sec["token"], sec["url"])
             try:
-                conn["libraries"] = [{"path": r["path"], "local": "", "enabled": True}
-                                     for r in Arr(kind, sec["url"], sec["token"]).root_folders()]
+                conn["libraries"] = [{"path": p, "local": "", "enabled": True}
+                                     for r in Arr(kind, sec["url"], sec["token"]).root_folders()
+                                     for p in [safe_path(r.get("path") if isinstance(r, dict) else None,
+                                                         sec["token"])] if p]
             except ApiError:
                 pass
             s["connections"].append(conn)

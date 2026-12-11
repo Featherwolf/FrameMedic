@@ -532,6 +532,51 @@ class TestPortableBackups(_Home):
         self.assertTrue(os.path.exists(keep))                             # yours: left alone
 
 
+class TestPortableUpdateSafety(_Home):
+    def test_an_interrupted_swap_keeps_the_only_working_copy(self):
+        from framemedic import updater
+        folder = tempfile.mkdtemp(prefix="fm-swap-")
+        cur = os.path.join(folder, "FrameMedic-Portable.exe")
+        new = os.path.join(folder, "download.exe")
+        for p_, data in ((cur, b"old version"), (new, b"new version")):
+            with open(p_, "wb") as f:
+                f.write(data)
+        real_move = updater.shutil.move
+        with mock.patch.object(updater, "ensure_verified"), \
+                mock.patch.object(updater.shutil, "move", side_effect=OSError("power cut")), \
+                mock.patch.object(updater.os, "replace", side_effect=OSError("still down")):
+            with self.assertRaises(OSError):
+                updater.apply(new, cur)
+        backups = updater.load_state()["backups"]
+        self.assertTrue(os.path.exists(backups[0]["path"]))              # the old exe, set aside
+        with mock.patch.object(updater, "current_exe", return_value=os.path.join(folder, "Other.exe")):
+            updater.cleanup_after_update()                                 # another copy starts
+        self.assertTrue(os.path.exists(backups[0]["path"]))              # not installed yet: kept
+
+    def test_a_file_named_like_an_old_backup_is_never_swept(self):
+        from framemedic import updater
+        folder = tempfile.mkdtemp(prefix="fm-sweep-")
+        yours = os.path.join(folder, "FrameMedic.old.exe")
+        open(yours, "wb").close()
+        with mock.patch.object(updater, "current_exe", return_value=os.path.join(folder, "FrameMedic.exe")):
+            updater.cleanup_after_update()
+        self.assertTrue(os.path.exists(yours))
+
+
+class TestKometaFoldersAreChecked(_Home):
+    def test_kometa_folders_sharing_the_key_are_not_saved(self):
+        from framemedic.gui import page_connections as pc
+        cfg = os.path.join(os.environ["FRAMEMEDIC_HOME"], "config.yml")
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write(f"sonarr:\n  url: http://192.0.2.90:8989\n  token: {KEY}\n")
+        roots = [{"path": f"/tv/{KEY[2:14]}"}, {"path": "/tv"}]
+        with mock.patch.object(pc.Arr, "root_folders", return_value=roots):
+            pc.import_kometa_file(cfg)
+        libs = settings.load(filtered=False)["connections"][-1]["libraries"]
+        self.assertEqual([lib["path"] for lib in libs], ["/tv"])
+
+
+
 class TestNewFilesFirst(_Home):
     def test_asked_then_new_then_old_flagged(self):
         con = store.connect()

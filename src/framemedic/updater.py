@@ -315,6 +315,15 @@ def folder_writable(folder: str) -> bool:
         return False
 
 
+def _sha256_of(path: str) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
 def apply(new_exe: str, current: str) -> str:
     """Swap the running exe for the new one. Returns the path of the renamed old copy."""
     ensure_verified(new_exe)
@@ -325,8 +334,11 @@ def apply(new_exe: str, current: str) -> str:
     while os.path.exists(old):                   # never overwrite or delete a file that's already there
         n += 1
         old = f"{base}.old-{int(time.time())}-{n}.exe"
-    os.replace(current, old)                     # allowed while running
-    _save_state(backups=[b for b in (load_state().get("backups") or []) if isinstance(b, str)] + [old])
+    new_sha = _sha256_of(new_exe)
+    os.rename(current, old)                      # allowed while running; fails rather than overwrite
+    # recorded so the next start can remove it, but only once the new version is in place
+    backups = [b for b in (load_state().get("backups") or []) if isinstance(b, dict)]
+    _save_state(backups=backups + [{"path": old, "for": current, "sha": new_sha}])
     try:
         shutil.move(new_exe, current)            # copy across drives if needed
     except OSError:
@@ -346,22 +358,21 @@ def relaunch(exe: str) -> None:
 def cleanup_after_update() -> None:
     """On start: remove the previous version's renamed exe and finished downloads."""
     exe = current_exe()
-    if exe:
-        folder = os.path.dirname(exe)
-        for name in os.listdir(folder):          # what versions before 0.3.0 left (they used this one name)
-            if re.match(r"FrameMedic\.old(-\d+)?\.exe$", name, re.I):
-                try:
-                    os.remove(os.path.join(folder, name))
-                except OSError:
-                    pass
     left = []
     for b in load_state().get("backups") or []:  # only the copies this updater set aside itself
-        if not isinstance(b, str):
+        if not isinstance(b, dict) or not isinstance(b.get("path"), str):
             continue
-        if b == exe or not os.path.exists(b):
+        p, target, sha = b["path"], b.get("for"), b.get("sha")
+        if not os.path.exists(p):
+            continue
+        # remove it only once the new version is in place (the file it was swapped out for is the exact
+        # verified download); otherwise it may be the only working copy, so it stays
+        installed = isinstance(target, str) and os.path.exists(target) and sha and _sha256_of(target) == sha
+        if p == exe or not installed:
+            left.append(b)
             continue
         try:
-            os.remove(b)
+            os.remove(p)
         except OSError:
             left.append(b)
     _save_state(backups=left)
