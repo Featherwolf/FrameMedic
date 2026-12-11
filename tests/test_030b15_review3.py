@@ -49,24 +49,6 @@ class TestPartB(_Home):
             src = open(os.path.join(ROOT, "src", "framemedic", "gui", f), encoding="utf-8").read()
             self.assertNotIn("setOpenExternalLinks(True)", src)
 
-    def test_each_drive_probe_keeps_what_it_found(self):
-        calls = []
-
-        def run_tool(args, *a, **k):
-            calls.append(args)
-            if "--scan-open" in args:
-                return 0, '{"devices": [{"name": "/dev/sda"}, {"name": "/dev/sdb"}]}', "", False
-            if args[-1] == "/dev/sda":
-                return 0, ('{"serial_number": "S1", "smart_status": {"passed": false}, "model_name": "D1"}'), "", False
-            raise PermissionError("access denied")
-        with mock.patch.object(smart, "run_tool", side_effect=run_tool):
-            got = smart._smartctl_disks("C:\\smartctl.exe")
-        self.assertEqual([d["serial"] for d in got], ["S1"])        # the first disk's result is kept
-        with mock.patch.object(smart, "_ps_json", side_effect=[[{"DeviceId": 1, "SerialNumber": "S9",
-                                                                  "HealthStatus": "Unhealthy"}],
-                                                                TimeoutError("counters timed out")]):
-            self.assertEqual(smart._windows_disks()[0]["status"], "failing")
-
     def test_installer_version_field_and_release_build_checks(self):
         iss = open(os.path.join(ROOT, "installer", "FrameMedic.iss"), encoding="utf-8").read()
         self.assertIn("VersionInfoProductTextVersion={#AppVersion}", iss)
@@ -137,7 +119,6 @@ class TestPartC(_Home):
         src = open(os.path.join(ROOT, "src", "framemedic", "gui", "dialog_export.py"), encoding="utf-8").read()
         self.assertIn("deidentified = self.deid.isChecked()", src)
         self.assertIn("diagnostics.export(deidentified=deidentified)", src)
-
 
 
 _FAKE_VERIFIED = None

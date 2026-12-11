@@ -120,15 +120,6 @@ class TestPortableUpdate(unittest.TestCase):
             os.environ["FRAMEMEDIC_HOME"] = self._old
 
 class TestDriveFailuresReachTheBrake(_Rules):
-    def test_a_failure_with_an_access_message_is_kept(self):
-        def run_tool(args, *a, **k):
-            if "--scan-open" in args:
-                return 0, '{"devices": [{"name": "/dev/sda"}]}', "", False
-            return 0, ('{"serial_number": "S1", "smart_status": {"passed": false}, '
-                       '"smartctl": {"messages": [{"string": "Read SMART log failed: access denied"}]}}'), "", False
-        with mock.patch.object(smart, "run_tool", side_effect=run_tool):
-            self.assertEqual([d["status"] for d in smart._smartctl_disks("C:\\smartctl.exe")], ["failing"])
-
     def test_a_fresh_failure_brakes_even_if_saving_it_failed(self):
         self.confirm(CORRUPT)
         self.ctx.cfg["smart"]["enabled"] = True              # (the test set-up switches drive health off)
@@ -182,7 +173,6 @@ class TestWhatsWrittenOut(_Rules):
         self.con = store.connect()
         note = self.con.execute("SELECT note FROM actions WHERE pkey='k'").fetchone()[0]
         self.assertNotIn("Some.Title", note)
-
 
 
 _FAKE_VERIFIED = None

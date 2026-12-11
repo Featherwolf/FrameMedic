@@ -121,32 +121,6 @@ class TestEachFileFromItsOwnName(_Home):
         self.assertIn("Setup installs a different FrameMedic.exe", wf)
 
 
-class TestDriveFailuresReachTheBrake(unittest.TestCase):
-    def _scan(self, win, sc):
-        with mock.patch.object(smart, "_windows_disks", return_value=win), \
-                mock.patch.object(smart, "_smartctl_disks", return_value=sc):
-            return smart.scan("C:\\smartctl.exe")
-
-    def test_a_failure_without_a_serial_or_with_a_shared_one_is_kept(self):
-        win = [{"disk": "0", "serial": "S1", "status": "ok", "detail": ""}]
-        got = self._scan(win, [{"disk": "/dev/sdb", "serial": "", "status": "failing", "detail": "bad"}])
-        self.assertIn("failing", [d["status"] for d in got])
-        got = self._scan(win, [{"disk": "a", "serial": "S1", "status": "failing", "detail": ""},
-                               {"disk": "b", "serial": "S1", "status": "ok", "detail": ""}])
-        self.assertIn("failing", [d["status"] for d in got])
-
-    def test_a_malformed_report_loses_only_its_own_disk(self):
-        def run_tool(args, *a, **k):
-            if "--scan-open" in args:
-                return 0, '{"devices": [{"name": "/dev/sda"}, {"name": "/dev/sdb"}]}', "", False
-            if args[-1] == "/dev/sda":
-                return 0, '{"serial_number": "S1", "smart_status": {"passed": false}, "model_name": "D1"}', "", False
-            return 0, '{"smartctl": {"messages": "not a list"}}', "", False
-        with mock.patch.object(smart, "run_tool", side_effect=run_tool):
-            got = smart._smartctl_disks("C:\\smartctl.exe")
-        self.assertEqual([(d["serial"], d["status"]) for d in got if d["status"] != "unknown"], [("S1", "failing")])
-
-
 class TestWhatsWrittenOut(_Home):
     def test_a_replacement_label_is_your_own_file_name(self):
         arr = clients.Arr("radarr", "http://127.0.0.1:7878", "k" * 32)
@@ -233,7 +207,6 @@ class TestWhatsWrittenOut(_Home):
         settings.save(s)
         with open(paths.settings_file(), encoding="utf-8") as f:
             self.assertNotIn("passkey", f.read())
-
 
 
 _FAKE_VERIFIED = None

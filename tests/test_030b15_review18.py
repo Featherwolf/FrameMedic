@@ -1,11 +1,8 @@
 """0.3.0-beta.15, sixteenth review round (blockers are only what this beta introduced or made worse).
 
-Drive health: a device entry whose type isn't text, a value SQLite can't store (checked by SQLite itself), or
-reliability counters beta.14 couldn't read (even with no disks listed) means the check didn't finish; a failure
-SMART found is gone only if SMART ran and doesn't see the disk; a scan that can't be saved still reaches the
-brake, and saving never fails on text a disk reports. Quarantine across drives uses Windows' own copy (hidden
+Quarantine across drives uses Windows' own copy (hidden
 and other attributes, extended attributes, every stream), holds the original's streams so nobody can change
-them, and keeps both copies if the original changed."""
+them, and keeps both copies if the original changed. (Drive health went back to 0.3.0-beta.14's code in the seventeenth round; its tests here went with it.)"""
 import ctypes
 import json
 import os
@@ -44,45 +41,6 @@ def drive_table():
     con.row_factory = sqlite3.Row
     con.execute("CREATE TABLE drive_health(at REAL, disk TEXT, model TEXT, serial TEXT, status TEXT, detail TEXT)")
     return con
-
-
-class TestDriveChecks(unittest.TestCase):
-    def test_what_beta14_couldnt_read_or_save_means_not_finished(self):
-        self.assertFalse(smartctl_read(OK, devs=[{"name": "/dev/sda", "type": 7}])[1])
-        for model in (9223372036854775808, "bad\ud800"):
-            got, complete = smartctl_read({**OK, "model_name": model})
-            self.assertFalse(complete, model)
-            self.assertEqual([d["status"] for d in got], ["unknown"])
-        rep = {"complete": True}
-        with mock.patch.object(smart, "_ps_json", side_effect=[[], [None]]):
-            smart._windows_disks(rep)
-        self.assertFalse(rep["complete"])
-
-    def test_a_smart_failure_stays_when_smart_didnt_run(self):
-        with mock.patch.object(smart, "_windows_disks", return_value=[{"disk": "Disk 1", "serial": "S2", "status": "healthy"}]):
-            rep = {}
-            new = smart.scan("", rep)
-        got = smart.keep_failures(SMART_FAILURE, new, rep["complete"], rep["ran"])
-        self.assertIn("failing", [d["status"] for d in got])
-        gone = smart.keep_failures(SMART_FAILURE, new, True, {"Windows", "smartctl"})
-        self.assertNotIn("failing", [d["status"] for d in gone])
-
-    def test_a_scan_that_cant_be_saved_still_reaches_the_brake(self):
-        fresh = [{"disk": "Disk 0", "serial": "S1", "status": "failing", "source": "Windows", "detail": "x"}]
-        con = drive_table()
-        with mock.patch.object(smart, "scan", side_effect=lambda s, rep: rep.update(complete=True, ran={"Windows"}) or list(fresh)), \
-                mock.patch.object(smart, "_record_rows", side_effect=sqlite3.OperationalError("disk I/O error")):
-            disks, complete = smart.check_and_record(con, "")
-        self.assertEqual([d["status"] for d in disks], ["failing"])
-        self.assertFalse(complete)
-
-    def test_saving_never_fails_on_text_a_disk_reports(self):
-        con = drive_table()
-        rows = [{"disk": "Disk 0", "serial": "S1", "status": "failing", "source": "Windows", "detail": "x"},
-                {"disk": "Disk 1\ud800", "model": "M\ud800", "serial": "S2", "status": "healthy", "source": "Windows", "detail": "ok"}]
-        with mock.patch.object(smart, "scan", side_effect=lambda s, rep: rep.update(complete=True, ran={"Windows"}) or list(rows)):
-            smart.check_and_record(con, "")
-        self.assertIn("failing", [r["status"] for r in smart.latest(con)])
 
 
 @unittest.skipUnless(os.name == "nt", "Windows file attributes and data streams")

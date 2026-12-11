@@ -2767,10 +2767,8 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             if ctx.cfg["smart"].get("enabled"):
                 ctx.progress("drives", 0, 0, "Checking drive health")
                 try:
-                    disks, complete = smart.check_and_record(con, ctx.tools.get("smartctl", ""))
-                    ctx.fresh_disks = disks                     # (used by the brake even if saving fails)
-                    if not complete:
-                        log.warning("the drive check couldn't read every drive; earlier failures are kept")
+                    disks, saved = smart.check_and_record(con, ctx.tools.get("smartctl", ""))
+                    ctx.fresh_disks = disks                     # (used by the brake even if saving failed)
                 except Exception as e:
                     log.warning("drive health check failed: %s", e)
             if mode == "replace":

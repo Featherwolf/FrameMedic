@@ -1,10 +1,9 @@
 """0.3.0-beta.15, tenth review round (blockers are only what this beta introduced or made worse).
 
 Radarr's arrival and the server-path mapping are as in 0.3.0-beta.14 again (plus stricter ID checks): no
-separate file-record lookup, no path joining of this beta's own; a malformed drive attribute never hides a
-valid failure counter, and a drive check that couldn't finish keeps earlier failures; Save to Downloads writes
+separate file-record lookup, no path joining of this beta's own; Save to Downloads writes
 and names its copy through one hold; a portable copy never goes back to a version that can't keep saved keys
-apart."""
+apart. (Drive health went back to 0.3.0-beta.14's code in the seventeenth round; its tests here went with it.)"""
 import os
 import sys
 import tempfile
@@ -41,29 +40,6 @@ class TestArrivalAndMappingAsInBeta14(unittest.TestCase):
         arr = clients.Arr("sonarr", "http://127.0.0.1:8989", "k" * 32, [("\\\\host\\share", "D:\\Films")])
         self.assertNotEqual(arr.to_local("\\host\\share\\Show\\Other.mkv"), "D:\\Films\\Show\\Other.mkv")
         self.assertEqual(arr.to_local("\\\\host\\share\\Show\\a.mkv"), "D:\\Films\\Show\\a.mkv")
-
-
-class TestDriveFailuresKept(unittest.TestCase):
-    def test_a_malformed_attribute_never_hides_a_failure_counter(self):
-        d = smart.classify_smartctl("/dev/sda", {"smart_status": {"passed": True}, "ata_smart_attributes": {"table": [
-            {"id": 5, "raw": {"value": 101}}, {"id": [], "raw": {}}, {"id": 5, "raw": {"value": "x"}}]}})
-        self.assertEqual(d["status"], "failing")
-
-    def test_a_check_that_couldnt_finish_keeps_earlier_failures(self):
-        prev = [{"disk": "/dev/sda", "model": "M", "serial": "S1", "status": "failing"}]
-        new = [{"disk": "Disk 1", "model": "N", "serial": "S2", "status": "healthy"}]
-        self.assertEqual([d["status"] for d in smart.keep_failures(prev, new, complete=False)], ["healthy", "failing"])
-        self.assertEqual([d["status"] for d in smart.keep_failures(prev, new, complete=True)], ["healthy"])
-        rechecked = new + [{"disk": "/dev/sda", "serial": "S1", "status": "healthy"}]
-        self.assertEqual(len(smart.keep_failures(prev, rechecked, complete=True)), 2)     # re-checked: not carried
-        self.assertEqual(len(smart.keep_failures(prev, rechecked, complete=False)), 3)    # an incomplete check never clears
-
-    def test_the_scan_says_when_it_couldnt_finish(self):
-        rep = {}
-        with mock.patch.object(smart, "_windows_disks", return_value=[]), \
-                mock.patch.object(smart, "_smartctl_disks", side_effect=OSError("smartctl went away")):
-            smart.scan("C:\\smartctl.exe", rep)
-        self.assertFalse(rep["complete"])
 
 
 @unittest.skipUnless(os.name == "nt", "Windows holds")

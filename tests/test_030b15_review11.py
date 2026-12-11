@@ -2,10 +2,10 @@
 
 Every path Radarr's two answers give for a file must agree; a Linux server's path is mapped by its own rules (a
 backslash is part of a name there); an arrival keeps the path as Sonarr/Radarr named it and is confirmed by that
-exact path; a malformed optional drive field never hides a failure counter; Save to Downloads writes a file of
+exact path; Save to Downloads writes a file of
 its own and never deletes another; saving an older portable version changes nothing here; Setup never starts a
 FrameMedic it refused to replace; the export's settings list is screened for keys; a stored arrival path is
-screened against short sign-in values too."""
+screened against short sign-in values too. (Drive health went back to 0.3.0-beta.14's code in the seventeenth round; its tests here went with it.)"""
 import os
 import sys
 import tempfile
@@ -66,13 +66,6 @@ class TestArrivalsAsNamed(_Home):
         settings.save(s)
         self.assertTrue(engine._shares_key(r"V:\Demo\q7K2x.mkv"))
         self.assertFalse(engine._shares_key(r"V:\Demo\Film.mkv"))
-
-
-class TestDriveFailureCountersFirst(unittest.TestCase):
-    def test_a_malformed_temperature_never_hides_reallocated_sectors(self):
-        d = smart.classify_smartctl("/dev/sda", {"smart_status": {"passed": True}, "temperature": "hot",
-                                                  "ata_smart_attributes": {"table": [{"id": 5, "raw": {"value": 101}}]}})
-        self.assertEqual(d["status"], "failing")
 
 
 class TestSaveToDownloads(_Home):
