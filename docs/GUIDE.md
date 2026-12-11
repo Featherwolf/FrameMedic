@@ -124,11 +124,13 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 
 | Result | When |
 |---|---|
-| **Corrupt** | ffprobe can't make sense of a file it can read; no video stream; no or too-short duration; zero-filled data; a sample decodes nothing (even after retrying with the decoder primed); the data stops well before its stated length; or the decode errors across all samples reach the corrupt threshold (default 20) |
-| **Suspect** | errors reach the suspect threshold (default 5); a sample decodes too few frames compared with the file's own norm; a decode timed out; no audio track; Plex couldn't analyse it; shorter than Sonarr/Radarr's runtime suggests (reported only); the audio stops well before the picture; black or frozen picture, or silent audio, in most samples; or its checksum changed although the file wasn't modified |
+| **Corrupt** | ffprobe can't make sense of a file it can read; no video stream; a duration that's too short; zero-filled data; a sample decodes nothing (even after retrying with the decoder primed); the data stops well before its stated length; or the picture's and container's decode errors across all samples reach the corrupt threshold (default 20) |
+| **Suspect** | errors reach the suspect threshold (default 5), including errors from the sound alone (sound errors never make a file corrupt on their own); a sample decodes too few frames compared with the file's own norm; a decode timed out or ffmpeg kept reporting errors; no audio track; the file doesn't record its length; DRM protection, or a video format or a sound track this ffmpeg can't decode (not damage, but not checked either); Plex couldn't analyse it; shorter than Sonarr/Radarr's runtime suggests (reported only); the audio stops well before the picture; black or frozen picture, or silent audio, in most samples; or its checksum changed although the file wasn't modified |
 | **OK** | none of the above |
 
-Every threshold can be changed in Settings. The deep check samples about a minute of each file;
+Messages about cover pictures and subtitles don't count, and what ffmpeg says while opening a file counts
+once, not once per sample. Every threshold can be changed in Settings. The deep check samples about a minute
+of each file;
 the checksums cover the whole file, so once a file's checksum is taken, any later change is caught.
 Not detected: audio slightly out of sync, poor-quality or fake (upscaled) releases, and wrong
 language tracks.
