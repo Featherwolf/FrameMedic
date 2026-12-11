@@ -91,18 +91,25 @@ class TestImportedRestore(_Rules):
         self.con.execute("UPDATE actions SET status='needs_attention', imported=1")
         self.con.commit()
         self.arr.rescan = lambda pid: None
-        msg = engine.restore_action(self.con, self.ctx, a["id"])
-        self.assertIn(".restored", msg)
+        with self.assertRaises(ValueError) as cm:         # restored by hand: FrameMedic can't vouch for that file
+            engine.restore_action(self.con, self.ctx, a["id"])
+        self.assertIn("by hand", str(cm.exception))
+        self.assertTrue(os.path.exists(a["quarantine_path"]))
 
 
 class TestSidecars(unittest.TestCase):
-    def test_only_the_note_for_that_item(self):
+    def test_only_the_exact_note_framemedic_wrote(self):
+        import hashlib
         q = os.path.join(tempfile.mkdtemp(), "x.mkv")
         with open(q + ".json", "w", encoding="utf-8") as fh:
-            json.dump({"original_path": r"D:\TV\other.mkv", "reason": "bad", "quarantined": "2026"}, fh)
-        engine._remove_sidecar(q, r"D:\TV\x.mkv")
+            json.dump({"original_path": r"D:\TV\x.mkv", "reason": "my own notes", "quarantined": True}, fh)
+        engine._remove_sidecar(q, {"note_hash": "something else"})       # not the note FrameMedic recorded
         self.assertTrue(os.path.exists(q + ".json"))
-        engine._remove_sidecar(q, r"D:\TV\other.mkv")
+        engine._remove_sidecar(q, {"note_hash": None})                   # an older note: left in place
+        self.assertTrue(os.path.exists(q + ".json"))
+        with open(q + ".json", "rb") as fh:
+            h = hashlib.sha256(fh.read()).hexdigest()
+        engine._remove_sidecar(q, {"note_hash": h})
         self.assertFalse(os.path.exists(q + ".json"))
 
 
@@ -165,3 +172,36 @@ class TestRestoreNote(_Rules):
         self.arr.rescan = lambda pid: None
         engine.restore_action(self.con, self.ctx, a["id"])
         self.assertTrue(os.path.exists(a["quarantine_path"] + ".json"))
+
+
+class TestBrakeNeverDropped(unittest.TestCase):
+    def test_written_even_without_the_lock(self):
+        home = tempfile.mkdtemp(prefix="fm-brk4-")
+        with mock.patch.dict(os.environ, {"FRAMEMEDIC_HOME": home}), \
+                mock.patch.object(engine.BrakeLock, "__enter__", side_effect=engine.SetupError("busy")):
+            engine.set_brake("a brake\n")
+            self.assertIn("a brake", engine.brake_text())
+
+    def test_a_brake_left_aside_by_beta8_is_on_again(self):
+        home = tempfile.mkdtemp(prefix="fm-brk5-")
+        with mock.patch.dict(os.environ, {"FRAMEMEDIC_HOME": home}):
+            with open(paths.brake_file() + ".releasing-1234", "w", encoding="utf-8") as fh:
+                fh.write("left aside\n")
+            self.assertIn("left aside", engine.brake_message())
+
+
+class TestUninstallLockFiles(unittest.TestCase):
+    def test_a_lock_file_with_content_isnt_ours(self):
+        import types
+        home = tempfile.mkdtemp(prefix="fm-unl-")
+        os.makedirs(os.path.join(home, "state"))
+        with open(os.path.join(home, "state", "brake.lock"), "w") as fh:
+            fh.write("someone else's")
+        open(os.path.join(home, "state", "run.lock"), "w").close()
+        from framemedic import cli, credstore, scheduler
+        with mock.patch.dict(os.environ, {"FRAMEMEDIC_HOME": home}), \
+                mock.patch.object(scheduler, "status", return_value={"installed": False}), \
+                mock.patch.object(credstore, "delete_secret"):
+            cli.cmd_uninstall_cleanup(types.SimpleNamespace(all=True))
+        self.assertTrue(os.path.exists(os.path.join(home, "state", "brake.lock")))
+        self.assertFalse(os.path.exists(os.path.join(home, "state", "run.lock")))

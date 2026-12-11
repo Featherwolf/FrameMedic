@@ -1049,7 +1049,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             os.remove(q)                      # the same check just proved this is FrameMedic's file
             log_deletion(q, f"original of {a['path']}; replaced by {good['new_path']}, which passed its check "
                             f"on {fmt_ts(good['verified_at'])}; kept {rc['quarantine_days']} days after that")
-            _remove_sidecar(q, a["path"])
+            _remove_sidecar(q, a)
             con.execute("UPDATE actions SET status='purged', updated=? WHERE id=?", (now(), a["id"]))
             out["purged"] += 1
         except OSError as e:
@@ -1072,17 +1072,33 @@ def _still_its_file(ctx, a, path: str) -> bool:
     return bool(cur) and key_of(cur) == key_of(path)
 
 
-def _remove_sidecar(q: str, original: str | None = None) -> None:
-    """Remove FrameMedic's .json note next to a quarantined file (only if it's the note for this item)."""
+def _write_note(con, aid: int, q: str, note: dict) -> None:
+    """Write FrameMedic's .json note next to a quarantined file and record its fingerprint."""
+    import hashlib
+    data = json.dumps(note, indent=2).encode("utf-8")
+    try:
+        with open(q + ".json", "xb") as fh:       # never over an existing file
+            fh.write(data)
+    except OSError:
+        return
+    con.execute("UPDATE actions SET note_hash=? WHERE id=?", (hashlib.sha256(data).hexdigest(), aid))
+
+
+def _remove_sidecar(q: str, a) -> None:
+    """Remove the .json note next to a quarantined file only if it's exactly the note FrameMedic wrote for
+    this item (its recorded fingerprint). Notes from older versions have none and are left in place."""
+    import hashlib
+    keys = a.keys() if hasattr(a, "keys") else a
+    want = a["note_hash"] if "note_hash" in keys else None
+    if not want:
+        return
     p = q + ".json"
     try:
-        with open(p, encoding="utf-8") as fh:
-            note = json.load(fh)
-        ours = isinstance(note, dict) and {"original_path", "reason", "quarantined"} <= set(note) and \
-            (original is None or key_of(note["original_path"]) == key_of(original))
-    except (OSError, ValueError, TypeError):
+        with open(p, "rb") as fh:
+            same = hashlib.sha256(fh.read()).hexdigest() == want
+    except OSError:
         return
-    if ours:
+    if same:
         try:
             os.remove(p)
         except OSError:
@@ -1220,10 +1236,24 @@ def prune_quarantine_dirs(cfg):
 
 def brake_message() -> str:
     p = paths.brake_file()
+    _recover_brake_leftovers(p)
     if not os.path.exists(p):
         return ""
     with open(p, encoding="utf-8") as fh:
         return fh.read().strip()
+
+
+def _recover_brake_leftovers(p: str) -> None:
+    """0.2.0-beta.8 moved a brake aside while releasing it; if that was interrupted, the brake is put back."""
+    import glob
+    for left in sorted(glob.glob(glob.escape(p) + ".releasing-*"), key=os.path.getmtime, reverse=True):
+        try:
+            if not os.path.exists(p):
+                os.replace(left, p)           # the newest leftover becomes the brake again
+            else:
+                os.remove(left)               # a brake is on already
+        except OSError:
+            pass
 
 
 class BrakeLock:
@@ -1264,10 +1294,19 @@ class BrakeLock:
 
 
 def set_brake(text: str) -> None:
-    """Put on the safety brake (under the brake lock)."""
-    with BrakeLock():
+    """Put on the safety brake. Taken under the brake lock when possible; if the lock can't be had, the
+    brake is written anyway (a brake is never harmful, losing one is)."""
+    try:
+        lock = BrakeLock(wait=60)
+        lock.__enter__()
+    except SetupError:
+        lock = None
+    try:
         with open(paths.brake_file(), "w", encoding="utf-8") as fh:
             fh.write(text)
+    finally:
+        if lock:
+            lock.__exit__(None, None, None)
 
 
 def release_brake(reviewed: str | None = None) -> bool:
@@ -1641,12 +1680,8 @@ def hold_one(con, ctx, f, reason, stamp, auto: bool = False) -> dict:
                     (f"could not move it to quarantine: {e}", now(), aid))
         con.commit()
         return {"outcome": "error", "note": f"could not move it to quarantine: {e}"}
-    try:
-        with open(qpath + ".json", "w", encoding="utf-8") as fh:
-            json.dump({"original_path": f["path"], "reason": reason, "held": True,
-                       "quarantined": dt.datetime.now().isoformat(timespec="seconds")}, fh, indent=2)
-    except OSError:
-        pass
+    _write_note(con, aid, qpath, {"original_path": f["path"], "reason": reason, "held": True,
+                                  "quarantined": dt.datetime.now().isoformat(timespec="seconds")})
     note = "held in quarantine: no Sonarr/Radarr to replace it. Restore it, or replace it yourself"
     con.execute("UPDATE actions SET status='held', stage='held', note=?, quarantine_qid=?, updated=? WHERE id=?",
                 (note, quick_id(qpath), now(), aid))
@@ -1746,12 +1781,9 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
             return {"outcome": "error", "note": f"{arr.name} didn't confirm the delete; original kept in quarantine"}
         note.append(f"{arr.name} deleted its record (its answer was lost)")
     set_stage("deleted")
-    try:
-        with open(qpath + ".json", "w", encoding="utf-8") as fh:
-            json.dump({"original_path": f["path"], "service": arr.name, "label": m["label"], "reason": reason,
-                       "quarantined": dt.datetime.now().isoformat(timespec="seconds"), "ids": m}, fh, indent=2)
-    except OSError:
-        pass
+    _write_note(con, aid, qpath, {"original_path": f["path"], "service": arr.name, "label": m["label"],
+                                  "reason": reason, "quarantined": dt.datetime.now().isoformat(timespec="seconds"),
+                                  "ids": m})
     status = "pending"
     try:
         arr.ensure_monitored(m["item_ids"])
@@ -1848,7 +1880,7 @@ def delete_requested(con, ctx: Context) -> dict:
                 os.remove(q)
                 log_deletion(q, f"you marked it Ready to delete; it was quarantined from {a['path']}"
                                 + (f" ({risk}; you confirmed)" if risk else ""))
-            _remove_sidecar(q, a["path"])
+            _remove_sidecar(q, a)
             con.execute("UPDATE actions SET status='purged', note=COALESCE(note,'')||?, updated=? WHERE id=?",
                         ("; deleted by you from quarantine", now(), a["id"]))
             out["deleted"] += 1
@@ -1876,6 +1908,9 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
         a = con.execute("SELECT * FROM actions WHERE id=?", (action_id,)).fetchone()     # as it is now
         if a["status"] == "purged":
             raise ValueError(f"#{action_id} was deleted meanwhile.")
+        if a["imported"]:
+            raise ValueError(f"#{action_id} was imported from another database, so FrameMedic can't be sure the "
+                             f"file at {a['quarantine_path']} is that item. Move it back by hand if you want it.")
         q, orig = a["quarantine_path"], a["path"]
         if not os.path.exists(q):
             raise ValueError(f"The quarantined file is gone: {q}")
@@ -1893,7 +1928,7 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
             if not e.identical:
                 raise ValueError(str(e)) from None
             log.warning("restored %s, but couldn't remove its copy in quarantine", dest)
-        _remove_sidecar(q, a["path"])
+        _remove_sidecar(q, a)
         con.execute("UPDATE actions SET status='restored', delete_requested=NULL, updated=?, "
                     "note=COALESCE(note,'')||'; restored by user' WHERE id=?", (now(), a["id"]))
         con.commit()
