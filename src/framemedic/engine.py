@@ -296,7 +296,7 @@ def apply_runtime_checks(con, ctx: Context) -> int:
     return flagged
 
 
-def sync_plex(con, ctx: Context) -> int:
+def sync_plex(con, ctx: Context, budget=None) -> int:
     """Ask each media server in use (Plex, Jellyfin, Emby) which library files it couldn't read; those are
     checked first. If a server can't be asked this time, earlier flags are kept rather than cleared."""
     servers = [(k, c) for k, c in getattr(ctx, "media_servers", [("plex", ctx.plex)] if ctx.plex else [])
@@ -313,7 +313,10 @@ def sync_plex(con, ctx: Context) -> int:
             if kind == "plex":
                 found = client.media_problems(roots)
             else:
-                found = client.media_problems(roots, stop=lambda: ctx.cancel.is_set() or ctx.stop_now.is_set())
+                found = client.media_problems(roots, stop=lambda: ctx.cancel.is_set() or ctx.stop_now.is_set()
+                                              or bool(budget and budget.expired()))
+                if not getattr(client, "last_complete", True):
+                    complete = False              # some items couldn't be read: keep earlier flags
         except Exception as e:
             log.warning("%s check skipped: %s", name, e)
             complete = False
@@ -393,6 +396,8 @@ class Budget:
                         busy_names.append(getattr(srv, "name", "Plex"))
                 except Exception:
                     pass
+            if self.expired():
+                return False
             if not busy_names:
                 if announced:
                     log.info("media server idle again, resuming")
@@ -2156,7 +2161,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             if sample is not None:
                 allk = [r[0] for r in con.execute("SELECT pkey FROM files")]
                 keys = random.sample(allk, min(sample, len(allk)))
-            stats["plex_flagged"] = sync_plex(con, ctx)
+            stats["plex_flagged"] = sync_plex(con, ctx, budget)
             try:
                 sync_runtimes(con, ctx)
                 apply_runtime_checks(con, ctx)
