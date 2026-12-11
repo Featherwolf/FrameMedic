@@ -129,5 +129,55 @@ class TestNoLockNoWrite(_Home):
         self.assertNotIn("auto_failed", st)
 
 
+class TestOnePortableUpdateAtATime(_Home):
+    def _files(self):
+        folder = tempfile.mkdtemp(prefix="fm-b12p-")
+        cur = os.path.join(folder, "FrameMedic-Portable.exe")
+        new = os.path.join(folder, "download.exe")
+        for p, data in ((cur, b"old version"), (new, b"new version")):
+            with open(p, "wb") as f:
+                f.write(data)
+        return folder, cur, new
+
+    def test_no_record_no_swap(self):
+        folder, cur, new = self._files()
+        real = updater._update_state
+
+        def no_save(change, strict=False):
+            if strict:
+                raise OSError("disk full")
+            return real(change, strict)
+        with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater, "_update_state", no_save):
+            with self.assertRaises(OSError):
+                updater.apply(new, cur)
+        with open(cur, "rb") as f:
+            self.assertEqual(f.read(), b"old version")
+        self.assertEqual(sorted(os.listdir(folder)), ["FrameMedic-Portable.exe"])   # staged copy removed
+
+    def test_another_update_that_finished_first_is_never_moved_aside(self):
+        folder, cur, new = self._files()
+        real_place = updater._place_new
+
+        def meanwhile(src, dest):
+            real_place(src, dest)
+            with open(cur, "wb") as f:                          # another update put its own exe in place
+                f.write(b"the other update")
+        with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater, "_place_new", meanwhile):
+            with self.assertRaises(OSError):
+                updater.apply(new, cur)
+        with open(cur, "rb") as f:
+            self.assertEqual(f.read(), b"the other update")
+        self.assertEqual(sorted(os.listdir(folder)), ["FrameMedic-Portable.exe"])
+
+    def test_only_one_update_at_a_time(self):
+        folder, cur, new = self._files()
+        with updater._UpdateLock():
+            with mock.patch.object(updater, "ensure_verified"):
+                with self.assertRaises(updater.UpdateError):
+                    updater.apply(new, cur)
+        with open(cur, "rb") as f:
+            self.assertEqual(f.read(), b"old version")
+
+
 if __name__ == "__main__":
     unittest.main()
