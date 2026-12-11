@@ -50,7 +50,7 @@ SPEC = {
          [("report", "Report only"), ("quarantine", "Hold in quarantine")]),
         ("report", "sites", "lines", "Your indexer and tracker sites",
          "One per line, e.g. https://indexer.example. Report broken download opens a site only if it's listed here.",
-         None),
+         {"height": 64, "placeholder": "https://indexer.example"}),
     ],
     "Silent corruption (checksums)": [
         ("fingerprint", "enabled", "bool", "Keep a checksum of every file that passed its checks",
@@ -327,7 +327,13 @@ class SettingsPage(QWidget):
             w.setMaximumWidth(100)
         else:
             w = QPlainTextEdit()
-            w.setMinimumHeight(120)
+            opts = extra if isinstance(extra, dict) else {}
+            if opts.get("height"):
+                w.setFixedHeight(opts["height"])
+            else:
+                w.setMinimumHeight(120)
+            if opts.get("placeholder"):
+                w.setPlaceholderText(opts["placeholder"])
         return w
 
     def _browse(self, name, edit):
