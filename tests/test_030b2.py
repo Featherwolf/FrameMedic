@@ -544,13 +544,12 @@ class TestPortableUpdateSafety(_Home):
         real_rename = updater.os.rename
         calls = []
 
-        def rename(a, b):                    # the first rename (setting the old exe aside) works; then power fails
+        def rename(a, b):                    # staging and setting the old exe aside work; then power fails
             calls.append(a)
-            if len(calls) > 1:
+            if len(calls) > 2:
                 raise OSError("still down")
             return real_rename(a, b)
         with mock.patch.object(updater, "ensure_verified"), \
-                mock.patch.object(updater, "_place_new", side_effect=OSError("power cut")), \
                 mock.patch.object(updater.os, "rename", side_effect=rename):
             with self.assertRaises(OSError):
                 updater.apply(new, cur)

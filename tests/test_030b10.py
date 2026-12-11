@@ -175,12 +175,15 @@ class TestPortableFilesAreOnlyEverTheUpdatersOwn(_Home):
 
     def test_a_failed_swap_never_puts_the_original_over_a_file_that_appeared(self):
         folder, cur, new = self._files()
+        real = os.rename
 
         def appeared(src, dest):
-            with open(dest, "wb") as f:
-                f.write(b"something new")
-            raise OSError("power cut")
-        with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater, "_place_new", appeared):
+            if dest == cur and os.path.basename(src).startswith("FrameMedic-Portable.update-"):
+                with open(dest, "wb") as f:                   # something new appears, then the power fails
+                    f.write(b"something new")
+                raise OSError("power cut")
+            return real(src, dest)
+        with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater.os, "rename", appeared):
             with self.assertRaises(OSError):
                 updater.apply(new, cur)
         with open(cur, "rb") as f:
