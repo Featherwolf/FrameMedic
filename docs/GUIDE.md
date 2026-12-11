@@ -68,8 +68,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   queued for them, and nothing can be queued twice.
 - **Report broken download.** If a replacement's new copy is bad too, select it on the Replacements page
   and press *Report broken download* to open the release's page on your indexer or tracker and report it
-  there. It opens only a link that is clearly a release page; otherwise it copies the release name for you
-  to search. Check the file yourself first: FrameMedic's checks can be wrong. It only reads Sonarr/Radarr's
+  there. It opens only a link that is clearly a release page, on a site you've allowed (it asks the first
+  time); otherwise it copies the release name for you to search. Check the file yourself first: FrameMedic's checks can be wrong. It only reads Sonarr/Radarr's
   history; the download link, which holds your indexer key, is never used.
 - **Light or dark.** Follows Windows, or pick one in Settings.
 - **Lives in the notification area.** Closing the window keeps FrameMedic running near the clock, so a
@@ -88,7 +88,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
     this PC's under Connections (*Read folders* fills the list).
   - Can import connections from a Kometa `config.yml`.
   - Each API key or token is only ever sent to the address it was saved for. Change a connection's address
-    and FrameMedic asks for the key again.
+    and FrameMedic asks for the key again. Keys saved before 0.3.0 wait until you confirm their address once
+    (*Confirm addresses* on the Connections page, or `FrameMedic.exe confirm-keys`).
 - **Gentle on your PC.** GPU decoding for HD/4K on the GPU you choose (handy when a PC has an
   onboard and a dedicated card), below-normal CPU priority, low-priority disk reads, and a
   configurable number of files at once.
@@ -223,6 +224,7 @@ FrameMedic.exe ignore|replace|unmark "<path>"
 FrameMedic.exe recheck suspect corrupt
 FrameMedic.exe schedule install|remove|status
 FrameMedic.exe set-key <connection name>|plex|jellyfin|emby
+FrameMedic.exe confirm-keys
 FrameMedic.exe tools [--set ffmpeg=C:\ffmpeg\bin] [--clear smartctl]
 FrameMedic.exe update [--install]
 ```

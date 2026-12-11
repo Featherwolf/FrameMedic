@@ -15,12 +15,19 @@
 - **Report broken download.** When a replacement's new copy is bad too, select it on the Replacements page
   and press *Report broken download*. FrameMedic looks up the release in Sonarr/Radarr's history and offers
   its page on the indexer or tracker, so you can report it there. It opens only a link that is clearly a
-  release page; otherwise it copies the release name for you to search. It only reads: nothing is
-  blocklisted, sent or changed, and the download link (which holds your indexer key) is never used.
+  release page, and only on a site you've allowed (it asks the first time); otherwise it copies the release
+  name for you to search. It only reads: nothing is blocklisted, sent or changed, and the download link
+  (which holds your indexer key) is never used.
 - **Keys stay with their address.** Every API key and token is only ever sent to the address it was saved
   for. If you change a connection's address, FrameMedic asks for its key again instead of sending the old
-  one to the new address. A key and its address are saved together. A redirect to another address is
-  refused, and versions and names a server sends back are checked before they're shown or saved.
+  one to the new address. A key and its address are saved together.
+  - **After updating, confirm your keys once.** Keys saved by an earlier version don't record their
+    address, so FrameMedic doesn't use them until you confirm it: press *Confirm addresses* on the
+    Connections page (or run `FrameMedic.exe confirm-keys`). Until then, replacements and media-server
+    checks for those connections wait; scans carry on.
+  - Going back to a version before 0.3.0 means entering your keys again there.
+  - A redirect to another address is refused, and versions, names and folders a server sends back are
+    checked before they're shown or saved.
 
 ## 0.2.1
 
