@@ -41,6 +41,7 @@ class TestSettingsPage(unittest.TestCase):
         page = page_settings.SettingsPage()
         spec_keys = {(sec, key) for fields in page_settings.SPEC.values() for sec, key, *_ in fields}
         spec_keys.add(("checks", "deep_order"))          # the reorderable list on the Checks tab
+        spec_keys |= {(sec, key) for sec, key, *_ in page_settings.EXTRA_FIELDS}   # inside the Quarantine section
         self.assertEqual(set(page.widgets), spec_keys)
         self.assertEqual(page.tabs.count(), 5)
         page.reload()
@@ -56,7 +57,7 @@ class TestSettingsPage(unittest.TestCase):
         from framemedic.gui import page_settings
         page = page_settings.SettingsPage()
         page.focus_tools()
-        self.assertEqual(page.tabs.tabText(page.tabs.currentIndex()), "Tools")
+        self.assertEqual(page.tabs.tabText(page.tabs.currentIndex()), "App")      # Tools is on the App tab
         self._done(page)
 
     @staticmethod
@@ -67,6 +68,44 @@ class TestSettingsPage(unittest.TestCase):
         for t in page.findChildren(QThread):
             t.wait(15000)
         _KEEP.append(page)
+
+
+class TestBrakeSwitchInSettings(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self._old = os.environ.get("FRAMEMEDIC_HOME")
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-brake-ui-")
+
+    def tearDown(self):
+        if self._old is None:
+            os.environ.pop("FRAMEMEDIC_HOME", None)
+        else:
+            os.environ["FRAMEMEDIC_HOME"] = self._old
+
+    def test_switching_it_off_asks_and_greys_the_thresholds(self):
+        from unittest import mock
+        from framemedic import settings
+        from framemedic.gui import page_settings
+        page = page_settings.SettingsPage()
+        page.reload()
+        sw = page.widgets[("replace", "brake_enabled")]
+        sw.setChecked(False)
+        self.assertFalse(page.widgets[("replace", "abort_if_new_corrupt_over")].isEnabled())
+        self.assertFalse(page.widgets[("replace", "brake_same_message_files")].isEnabled())
+        with mock.patch.object(page_settings, "confirm", return_value=False) as ask:
+            page.save()
+        self.assertTrue(ask.called)
+        self.assertTrue(settings.load()["replace"]["brake_enabled"])          # you said no: still on
+        with mock.patch.object(page_settings, "confirm", return_value=True), \
+                mock.patch.object(page_settings, "info"), mock.patch.object(page_settings, "error"):
+            page.save()
+        self.assertFalse(settings.load()["replace"]["brake_enabled"])
+        sw.setChecked(True)
+        self.assertTrue(page.widgets[("replace", "abort_if_new_corrupt_over")].isEnabled())
 
 
 if __name__ == "__main__":

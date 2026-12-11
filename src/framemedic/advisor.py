@@ -79,7 +79,7 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     hidden_tips = set(ui.get("dismissed_tips") or [])
 
     def add_tip(tip_id, text, page=None):
-        """Tips can be dismissed one by one, or turned off altogether (Settings > General)."""
+        """Tips can be dismissed one by one, or turned off altogether (Settings > App)."""
         if ui.get("show_tips", True) and tip_id not in hidden_tips:
             out.append({"level": "tip", "text": text, "page": page, "id": tip_id})
 
@@ -159,7 +159,7 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
         a, b = _major(tools["ffmpeg"].get("version", "")), _major(tools["ffprobe"].get("version", ""))
         if a and b and a != b:
             add("warning", f"ffmpeg (version {a}) and ffprobe (version {b}) are from different FFmpeg builds. Point both at "
-                           "the same folder in Settings > Tools.", "settings:tools")
+                           "the same folder in Settings > App > Tools.", "settings:tools")
     mins = active_hours.window_minutes(sch["start_at"], sch.get("end_at"))
     if mins is not None and mins < 60:
         add("warning", f"Active hours are only {mins} minutes a day; large libraries will take a long time.", "settings")
@@ -178,6 +178,9 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     if not s["checks"].get("hwaccel"):
         add_tip("gpu_off", "GPU decoding is off. Turning it on makes HD/4K checks several times faster and leaves the "
                    "CPU free for your media server.", "settings")
+    if s["mode"] == "replace" and not s["replace"].get("brake_enabled", True):
+        add("warning", "The safety brake is off: automatic replacement carries on even if a run finds unusually "
+            "many problems. Turn it back on in Settings > Replacement.", "settings")
     # --- replacement mode
     corrupt = (summary.get("counts") or {}).get("corrupt", 0)
     if s["mode"] != "replace" and corrupt and conns:

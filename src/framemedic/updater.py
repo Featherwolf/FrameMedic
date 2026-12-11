@@ -102,7 +102,7 @@ def parse_release(data: dict) -> dict:
 
 
 def latest(fetch=None, include_betas: bool | None = None) -> dict:
-    """The latest published release (raises UpdateError). With beta versions on (Settings > Updates),
+    """The latest published release (raises UpdateError). With beta versions on (Settings > App > Updates),
     the newest release including pre-releases."""
     if include_betas is None and fetch is None:
         try:

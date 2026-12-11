@@ -28,7 +28,7 @@ current = dict(LIGHT)
 
 
 def chosen_mode() -> str:
-    """'system' (follow Windows), 'light' or 'dark' (Settings > General > Appearance)."""
+    """'system' (follow Windows), 'light' or 'dark' (Settings > App > Appearance)."""
     try:
         from .. import settings as settings_mod
         m = settings_mod.load().get("ui", {}).get("theme", "system")

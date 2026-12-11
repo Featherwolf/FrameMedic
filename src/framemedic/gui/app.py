@@ -662,7 +662,7 @@ class MainWindow(QMainWindow):
                 day = "today" if days == 0 else "tomorrow" if days == 1 else nxt.strftime("%a")
                 rows.append(("item", f"Next run {day} {nxt:%H:%M}", "unknown", "Automatic runs are on", 0))
             else:
-                rows.append(("item", "Automatic runs off", "unknown", "Turn them on in Settings > General", 0))
+                rows.append(("item", "Automatic runs off", "unknown", "Turn them on in Settings > Schedule", 0))
 
         s = settings_mod.load()
         demo = getattr(self, "_demo", False)

@@ -272,5 +272,57 @@ class TestImportedVerdictsAreHistoryOnly(_HomeCase):
         con.close()
 
 
+class TestBrakeSwitchAndThresholds(_HomeCase):
+    def _set(self, **kw):
+        s = settings.load()
+        s["replace"].update(kw)
+        settings.save(s)
+        return engine.Context(settings.load())
+
+    def _clear(self):
+        if engine.brake_message():
+            engine.release_brake()
+
+    def test_switched_off_sets_no_new_brake(self):
+        self._clear()
+        ctx = self._set(brake_enabled=False, abort_if_new_corrupt_over=1)
+        self.assertFalse(engine.apply_brake(ctx, 50))
+        con = store.connect()
+        for i in range(5):
+            con.execute("INSERT INTO files(pkey, path, verdict, deep_status, deep_detail) VALUES(?,?,'corrupt','corrupt',?)",
+                        (f"k{i}", f"k{i}", "40 decode errors e.g. [hevc @ 0x1] same message"))
+        con.commit()
+        self.assertEqual(engine.signature_brake(con, ctx), "")
+        self.assertFalse(engine.brake_message())
+        ctx = self._set(brake_enabled=True)
+        self.assertTrue(engine.signature_brake(con, ctx))                 # back on: it brakes again
+        self._clear()
+        con.close()
+
+    def test_the_same_message_threshold_is_yours(self):
+        self._clear()
+        con = store.connect()
+        for i in range(4):
+            con.execute("INSERT INTO files(pkey, path, verdict, deep_status, deep_detail) VALUES(?,?,'corrupt','corrupt',?)",
+                        (f"m{i}", f"m{i}", "40 decode errors e.g. [h264 @ 0x1] another message"))
+        con.commit()
+        self.assertEqual(engine.signature_brake(con, self._set(brake_same_message_files=5)), "")
+        self.assertTrue(engine.signature_brake(con, self._set(brake_same_message_files=4)))
+        self._clear()
+        con.close()
+
+    def test_dashboard_warns_while_it_is_off(self):
+        from framemedic import advisor, reports
+        s = settings.load()
+        s["mode"] = "replace"
+        s["replace"]["brake_enabled"] = False
+        settings.save(s)
+        ctx = engine.Context(settings.load())
+        con = store.connect()
+        found = advisor.findings(settings.load(), ctx, reports.summary(con, ctx), check_task=False)
+        con.close()
+        self.assertTrue(any("safety brake is off" in f.get("text", "") for f in found))
+
+
 if __name__ == "__main__":
     unittest.main()
