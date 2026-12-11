@@ -154,12 +154,12 @@ def releases(fetch=None) -> list[dict]:
 
 
 def pending_update() -> dict | None:
-    """The newer release found by the last check, unless it was skipped or is already installed."""
+    """The newer release found by the last check, unless it was skipped, superseded or is already installed."""
     st = load_state()
     info = st.get("latest")
     if not isinstance(info, dict) or not info.get("version"):
         return None
-    if st.get("skipped") == info["version"] or not is_newer(info["version"]):
+    if st.get("skipped") == info["version"] or not is_newer(info["version"]) or info["version"] in SUPERSEDED:
         return None
     if info.get("prerelease"):
         try:
@@ -430,3 +430,85 @@ def skip_version(version: str) -> None:
 
 def due_for_check(hours: float = 20) -> bool:
     return time.time() - load_state().get("last_check", 0) > hours * 3600
+
+
+# ---- when to check, and whether to install by itself
+START_CHECK_MIN_GAP_HOURS = 1.0      # a start-up right after another doesn't ask GitHub again
+
+
+def check_due(at_start: bool, every_hours, last_check: float | None = None, now_ts: float | None = None) -> bool:
+    """Time for an update check: at start-up (unless one ran within the last hour), and then every
+    `every_hours` (24 by default, 1 at least) while FrameMedic runs."""
+    last = load_state().get("last_check", 0) if last_check is None else last_check
+    gap = (time.time() if now_ts is None else now_ts) - (last or 0)
+    if at_start:
+        return gap >= START_CHECK_MIN_GAP_HOURS * 3600
+    try:
+        hours = max(1.0, float(every_hours))
+    except (TypeError, ValueError):
+        hours = 24.0
+    return gap >= hours * 3600
+
+
+def install_mode() -> str:
+    """How this copy updates: "setup" (installed with the installer), "exe" (portable), "" (from source)."""
+    exe = current_exe()
+    if not exe:
+        return ""
+    return "setup" if install_dir() else "exe"
+
+
+def needs_admin(mode: str) -> bool:
+    """Installing would need Windows' admin approval: an installation for all users (a folder this user
+    can't write), or a portable copy in such a folder."""
+    exe = current_exe()
+    if not exe:
+        return False
+    return not folder_writable(os.path.dirname(exe))
+
+
+AUTO_FAILURE_WAIT_HOURS = 24
+
+
+def record_auto_failure(version: str, why: str) -> None:
+    _save_state(auto_failed={"version": version, "at": time.time(), "why": str(why)[:300]})
+
+
+def auto_failed_recently(version: str, now_ts: float | None = None) -> bool:
+    f = load_state().get("auto_failed")
+    if not isinstance(f, dict) or f.get("version") != version:
+        return False
+    return ((time.time() if now_ts is None else now_ts) - float(f.get("at") or 0)) < AUTO_FAILURE_WAIT_HOURS * 3600
+
+
+def auto_install_decision(s: dict, info: dict | None, *, scan_running: bool, mode: str, admin: bool,
+                          declined: str = "") -> tuple[str, str]:
+    """What automatic updating should do now: ("install", why), ("wait", why) to try again later,
+    ("notify", why) to only offer it, or ("none", why). Never a skipped, superseded, older or (with betas off)
+    beta version; never during a scan; never one that needs an admin prompt; never one you said Not now to
+    this session; and not again for a day after an automatic install of that version failed."""
+    up = (s or {}).get("updates") or {}
+    if not info or not info.get("version"):
+        return "none", "no update"
+    v = info["version"]
+    if not up.get("auto_install"):
+        return "none", "automatic install is off"
+    if v in SUPERSEDED or not is_newer(v):
+        return "none", "not a newer release"
+    if info.get("prerelease") and not up.get("include_betas"):
+        return "none", "a beta, and betas are off"
+    if load_state().get("skipped") == v:
+        return "none", "you skipped this version"
+    if declined == v:
+        return "none", "you chose Not now"
+    if auto_failed_recently(v):
+        return "notify", "an automatic install of this version failed recently"
+    if not mode:
+        return "none", "running from source"
+    if mode == "setup" and not info.get("setup_url"):
+        return "notify", "this release has no installer"
+    if admin:
+        return "notify", "installing needs admin approval"
+    if scan_running:
+        return "wait", "a scan is running"
+    return "install", mode
