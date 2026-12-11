@@ -112,9 +112,13 @@ if not getattr(tempfile, "_framemedic_tests_root", None):
 
 
 def mark_checked_here(con, qid=None) -> None:
-    """For tests: record that this PC deep-checked each file as it is now (what a real deep check records):
-    the fingerprint of the file (or qid, when the test fakes fingerprints) and the time of its deep check."""
+    """For tests: record that this PC deep-checked each file as it is now, after any replacement's arrival (what a
+    real deep check records): the file's fingerprint (or qid, when the test fakes fingerprints), the time, and a
+    place in the database's own order of events after every arrival."""
+    from framemedic import store
     from framemedic.util import quick_id
+    for r in con.execute("SELECT id FROM actions WHERE new_path IS NOT NULL AND arrival_seq IS NULL").fetchall():
+        con.execute("UPDATE actions SET arrival_seq=? WHERE id=?", (store.next_seq(con), r[0]))
     for r in con.execute("SELECT pkey, path FROM files").fetchall():
-        con.execute("UPDATE files SET local_deep_at=COALESCE(deep_at, ?), local_deep_qid=? WHERE pkey=?",
-                    (__import__("time").time(), qid or quick_id(r[1]), r[0]))
+        con.execute("UPDATE files SET local_deep_at=COALESCE(deep_at, ?), local_deep_qid=?, local_deep_seq=? "
+                    "WHERE pkey=?", (__import__("time").time(), qid or quick_id(r[1]), store.next_seq(con), r[0]))

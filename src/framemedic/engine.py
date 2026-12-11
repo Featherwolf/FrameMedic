@@ -758,8 +758,9 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     else:
                         t_here = now()
                         con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, imported=NULL, "
-                                    "local_deep_at=?, local_deep_qid=? WHERE pkey=?",
-                                    (t_here, res["status"], res["detail"], res.get("errors"), t_here, res.get("qid"), k))
+                                    "local_deep_at=?, local_deep_qid=?, local_deep_seq=? WHERE pkey=?",
+                                    (t_here, res["status"], res["detail"], res.get("errors"), t_here, res.get("qid"),
+                                     store.next_seq(con), k))
                         stats["deep_checked"] += 1
                     before = r["verdict"]
                     v = store.refresh_verdict(con, k)
@@ -1075,11 +1076,14 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             log.warning("action %d: cannot ask %s: %s", a["id"], arr.name, e)
             continue
         if p:
-            con.execute("UPDATE actions SET status='replaced', new_path=?, arrived_at=?, updated=? WHERE id=?",
-                        (p, now(), now(), a["id"]))
-            # a check made before it was noticed doesn't count: queue one of its own
+            con.execute("UPDATE actions SET status='replaced', new_path=?, arrived_at=?, arrival_seq=?, updated=? "
+                        "WHERE id=?", (p, now(), store.next_seq(con), now(), a["id"]))
+            # a check made before it was noticed doesn't count: queue one of its own; and a checksum taken of
+            # whatever was at this path before belongs to that file, not this one: a new baseline is taken
             con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
                         (now(), key_of(p)))
+            con.execute("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL WHERE pkey=?",
+                        (key_of(p),))
             out["replaced"] += 1
             log.info("action %d: replacement arrived: %s", a["id"], p)
         elif now() - a["created"] > 3600 * rc["replacement_timeout_hours"]:
@@ -1091,13 +1095,16 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                          "AND imported IS NULL").fetchall():
         con.commit()             # never hold the database while asking Sonarr/Radarr
         f = con.execute("SELECT verdict, deep_at, probe_at, hash_at, size, mtime, deep_detail, probe_detail, imported, "
-                        "local_deep_at, local_deep_qid FROM files WHERE pkey=?", (key_of(a["new_path"] or ""),)).fetchone()
+                        "local_deep_at, local_deep_qid, local_deep_seq FROM files WHERE pkey=?",
+                        (key_of(a["new_path"] or ""),)).fetchone()
         arrived = a["arrived_at"] or a["updated"] or 0
         # the verdict is about the new file, from a check made here (never one from an imported database)
         # only a deep check this PC made of this exact file counts (never an imported one, never one of another
         # file that was at this path): the check's fingerprint must be the file's fingerprint now
+        # and only one made after its arrival, in this database's own order of events (never a clock)
         checked_after = bool(f and not f["imported"] and f["local_deep_qid"]
-                             and f["local_deep_qid"] == quick_id(a["new_path"]))
+                             and f["local_deep_qid"] == quick_id(a["new_path"])
+                             and a["arrival_seq"] and (f["local_deep_seq"] or 0) > a["arrival_seq"])
         failed_here = f and f["imported"] == 2               # failed a quick check made here
         if f and not checked_after and not failed_here:
             con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
@@ -1160,8 +1167,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         fine, why = _replacement_still_fine(con, good)                  # then the files themselves, last
         if not fine and why in ("changed since its check", NOT_CHECKED_HERE) and a["status"] == "verified":
             # another file took its place: it has to pass its own check, and the period starts again
-            con.execute("UPDATE actions SET status='replaced', verified_at=NULL, arrived_at=?, updated=? WHERE id=?",
-                        (now(), now(), a["id"]))
+            con.execute("UPDATE actions SET status='replaced', verified_at=NULL, arrived_at=?, arrival_seq=?, "
+                        "updated=? WHERE id=?", (now(), store.next_seq(con), now(), a["id"]))
             con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
                         (now(), key_of(good["new_path"] or "")))
         if not fine:                          # it must still be there, unchanged and good, right now
@@ -1273,14 +1280,44 @@ def _replacement_still_fine(con, a) -> tuple[bool, str]:
 NOT_CHECKED_HERE = "not deep-checked on this PC as it is now"
 
 
+def _hold_unchanged(path):
+    """Open path so that, until closed, nothing can write to, rename, replace or delete it (others can still
+    read it, as the decoder does). None if that isn't possible (for example it's being written right now)."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    import ctypes.wintypes as W
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, ctypes.c_void_p, W.DWORD, W.DWORD, W.HANDLE]
+    k32.CreateFileW.restype = W.HANDLE
+    h = k32.CreateFileW(path, 0x80000000, 0x1, None, 3, 0, None)   # GENERIC_READ, share READ only, OPEN_EXISTING
+    if not h or h == W.HANDLE(-1).value:
+        return None
+    return h
+
+
+def _release(h) -> None:
+    if h:
+        import ctypes
+        import ctypes.wintypes as W
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CloseHandle.argtypes = [W.HANDLE]
+        k32.CloseHandle(h)
+
+
 def _deep_check_of_this_file(cfg, path, duration, info, is_new):
-    """The deep check, with the fingerprint of the file it read: taken before and after, and kept only if they
-    match (the file didn't change while it was checked)."""
-    before = quick_id(path)
-    res = checks.deep_check(cfg, path, duration, info, is_new)
-    after = quick_id(path)
+    """The deep check, with the fingerprint of the file it read. The file is held open the whole time so nothing
+    can change, rename or replace it (the decoder only reads); the fingerprint is taken before and after and kept
+    only if the file was held and both match."""
+    held = _hold_unchanged(path)
+    try:
+        before = quick_id(path)
+        res = checks.deep_check(cfg, path, duration, info, is_new)
+        after = quick_id(path)
+    finally:
+        _release(held)
     res = dict(res)
-    res["qid"] = before if before and before == after else None
+    res["qid"] = before if held and before and before == after else None
     return res
 
 

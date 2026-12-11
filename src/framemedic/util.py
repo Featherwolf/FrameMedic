@@ -40,15 +40,18 @@ def compact(n: float) -> str:
 
 
 def quick_id(path: str) -> str | None:
-    """A cheap fingerprint of a file: its size plus the first and last megabyte. Tells one file from
-    another at the same path (two different video files essentially never match). None if unreadable."""
+    """A cheap fingerprint of a file: its size plus the first and last megabyte (all of it up to 2 MB). Tells
+    one file from another at the same path (two different video files essentially never match). None if
+    unreadable."""
     import hashlib
     try:
         size = os.path.getsize(path)
         h = hashlib.sha256(str(size).encode())
         with open(path, "rb") as f:
-            h.update(f.read(1 << 20))
-            if size > 2 << 20:
+            if size <= 2 << 20:
+                h.update(f.read())               # small: every byte
+            else:
+                h.update(f.read(1 << 20))
                 f.seek(-(1 << 20), 2)
                 h.update(f.read(1 << 20))
         return h.hexdigest()[:32]
