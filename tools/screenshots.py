@@ -122,7 +122,7 @@ def main():
         state["i"] += 1
         QTimer.singleShot(1500, step)
 
-    QTimer.singleShot(1200, step)
+    QTimer.singleShot(5000, step)       # let the dashboard notices (worked out in the background) arrive
     app.exec()
 
 
