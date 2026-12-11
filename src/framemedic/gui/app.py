@@ -228,6 +228,9 @@ class MainWindow(QMainWindow):
 
     def settings_changed(self):
         self._ctx = None
+        from .. import updater
+        if self._update_info and self._update_info.get("prerelease"):
+            self.set_update_available(updater.pending_update())       # betas may have been switched off
         self.refresh_current()
         self.update_badges()
 

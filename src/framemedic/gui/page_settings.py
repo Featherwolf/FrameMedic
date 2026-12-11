@@ -36,6 +36,8 @@ SPEC = {
     ],
     "Replacement": [
         ("replace", "max_per_run", "int", "Files replaced per run", "The rest wait for the next run. 0 = none.", (0, 1000)),
+        ("replace", "max_per_day", "int", "Files replaced per day, at most",
+         "Across all runs in any 24 hours. Limits the damage if a check ever goes wrong.", (0, 10000)),
         ("replace", "abort_if_new_corrupt_over", "int", "Safety brake: new corrupt files in one run", "More usually means a drive problem. Replacements pause until you release the brake.", (1, 100000)),
         ("replace", "min_age_hours", "int", "Don't replace files changed in the last (hours)", "Gives a fresh download time to settle before it can be replaced.", (0, 720)),
         ("replace", "max_strikes", "int", "Give up after this many bad copies", "The bad release is blocklisted after the first repeat.", (1, 10)),

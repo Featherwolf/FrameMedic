@@ -2,7 +2,7 @@
 
 ## 0.2.0
 
-A safety release, after three rounds of independent adversarial review of the code. Out of the box
+A safety release, after four rounds of independent adversarial review of the code. Out of the box
 nothing has changed: FrameMedic only reads your files until you turn on Auto-replace.
 
 **Replacing files: stricter rules**
@@ -10,7 +10,10 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
   paused with both copies kept, and nothing about it is replaced or blocklisted again until you decide.
   If 3 or more files are flagged only for the same kind of error message, the safety brake goes on
   before anything is replaced (releasing it accepts that kind of message). And a file judged only on
-  the number of error messages must also fail a second, plain CPU decode before it's moved.
+  the number of error messages must also fail a second, plain CPU decode before it's moved (if that
+  decode can't read the file, nothing moves).
+- **A daily limit.** At most 10 automatic replacements in any 24 hours, across runs (Settings >
+  Replacement), whatever the reason, so even a kind of mistake nobody foresaw can't run far.
 - **A file can't be read? That's not damage.** A locked or busy file, a permission error or a share
   that dropped is now "couldn't read, will try again", never "corrupt". The same goes for a check of
   the end of a file that timed out.
@@ -35,8 +38,9 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
   happened (a gateway timeout counts as "not sure"); if it can't tell, the file stays in quarantine and
   is flagged. Putting a file back never overwrites a newer copy.
 - **Before the delete,** if a file appeared at the original path meanwhile, nothing is deleted; and if
-  Sonarr/Radarr don't confirm a delete but still list the file, the original stays in quarantine rather
-  than being put back where an unfinished delete could reach it.
+  Sonarr/Radarr don't confirm a delete but still list the file (also after a crash), the original stays
+  in quarantine rather than being put back where an unfinished delete could reach it. Restoring such a
+  file uses a side name.
 - **Moving to another drive is safe.** The copy never overwrites anything, a copy that's cut off (a full
   disk, a crash) is cleaned up, and the original is removed only if it's unchanged; otherwise both are
   kept and listed. Holding a file in quarantine is recorded before it moves, so it can't get lost.
@@ -46,8 +50,11 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
   passed: if another file takes its place, it has to pass its own check and the period starts again).
   Never while the safety brake is on.
 - **Ready to delete.** On the Replacements page, tick quarantined files (or Select all) and press *Ready
-  to delete* to remove them for good now instead of after the quarantine period, after a confirmation
-  that warns about any without a checked replacement. Each deletion goes in the deletion log. Every deletion is written to a new **deletion log** (Replacements >
+  to delete* to remove them for good now instead of after the quarantine period. Whether each has a good
+  replacement in the library is checked at that moment; any that don't need a separate confirmation,
+  and are checked again when they're actually deleted. Each deletion goes in the deletion log.
+- **Several episodes in one file.** A replacement counts as arrived only when every episode the old
+  file held has a file, and such originals are never deleted automatically. Every deletion is written to a new **deletion log** (Replacements >
   Deletion log).
 - **Limits hold.** Every attempt (also held files and failed tries) counts towards the per-run limit,
   and restoring a file can't happen while a run is deleting files.

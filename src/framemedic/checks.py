@@ -470,18 +470,24 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
     return {"status": "ok", "detail": f"{len(results)} segments clean", "errors": total_err}
 
 
-def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: int = 4) -> int:
+def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: int = 4,
+                   deadline_s: float = 240.0) -> int | None:
     """A second, independent count for a file judged on error messages alone: CPU decoding (no GPU),
-    plain "-v error" output (no level tags), at fixed points. Returns the number of error lines."""
+    plain "-v error" output (no level tags), at distinct fixed points, within an overall time limit.
+    Returns the number of error lines, or None when it couldn't tell (a read failed or took too long)."""
+    import time as _time
     c, seg = cfg["checks"], float(cfg["checks"]["segment_seconds"])
-    total = 0
-    for i in range(samples):
-        start = max(0.0, (duration - seg) * (i + 1) / (samples + 1))
+    starts = sorted({round(max(0.0, (duration - seg) * (i + 1) / (samples + 1)), 1) for i in range(samples)})
+    t0, total = _time.monotonic(), 0
+    for start in starts:
+        left = deadline_s - (_time.monotonic() - t0)
+        if left <= 5:
+            return None
         cmd = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-v", "error", "-threads",
                str(c["decode_threads"]), "-ss", f"{start:.2f}", "-i", path, "-t", f"{seg:.2f}",
                "-map", f"0:{vidx}", "-map", "0:a?", "-f", "null", "-"]
-        rc, out, err, to = run_tool(cmd, c["segment_timeout"])
-        if to:
-            continue
+        rc, out, err, to = run_tool(cmd, min(c["segment_timeout"], left))
+        if to or access_problem(err) or (rc != 0 and readable(path)):
+            return None                       # a read that failed says nothing either way
         total += len(count_errors(err, cfg))
     return total
