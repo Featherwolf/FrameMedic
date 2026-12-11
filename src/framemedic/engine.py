@@ -166,7 +166,7 @@ def sync_inventory(con, ctx: Context) -> dict:
         why = settings_mod.folder_overlap({"connections": [], "folders": [], "replace": cfg["replace"]}, root)
         if why:
             offline.append(root)
-            log.warning("library folder %s isn't scanned: %s", root, why)
+            log.warning("library folder %s isn't scanned: %s", _root_label(root), why)
             continue
         try:
             with os.scandir(root) as it:
@@ -1138,6 +1138,11 @@ def _in_library(ctx, p) -> bool:
     return any(k.startswith(key_of(r) + os.sep) for r in ctx.cfg["general"]["roots"])
 
 
+def _shares_key(text: str) -> bool:
+    from .clients import shares_saved_key
+    return shares_saved_key(text)
+
+
 def _root_label(root: str) -> str:
     """A library folder as written in messages: its path, unless it looks like it holds part of a saved key."""
     from .clients import shares_saved_key
@@ -1162,10 +1167,14 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         except ApiError as e:
             log.warning("action %d: cannot ask %s: %s", a["id"], arr.name, e)
             continue
-        if p and not _in_library(ctx, p):     # only a file that's really there, in one of your library folders
+        if p and (not _in_library(ctx, p) or _shares_key(p)):   # a file that's really there, in your library
             log.info("action %d: %s names a new file that isn't in your library folders yet; waiting", a["id"],
                      arr.name)
             continue
+        if p:                                 # its canonical path, as your inventory has it if it's listed there
+            p = os.path.normpath(os.path.abspath(p))
+            row = con.execute("SELECT path FROM files WHERE pkey=?", (key_of(p),)).fetchone()
+            p = row[0] if row and row[0] else p
         if p:
             con.execute("UPDATE actions SET status='replaced', new_path=?, arrived_at=?, arrival_seq=?, updated=? "
                         "WHERE id=?", (p, now(), store.next_seq(con), now(), a["id"]))
@@ -1176,7 +1185,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             con.execute("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL WHERE pkey=?",
                         (key_of(p),))
             out["replaced"] += 1
-            log.info("action %d: replacement arrived: %s", a["id"], p)
+            log.info("action %d: replacement arrived (%s)", a["id"], os.path.basename(p))
         elif now() - a["created"] > 3600 * rc["replacement_timeout_hours"]:
             con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
                         (f"no replacement downloaded within {rc['replacement_timeout_hours']}h", now(), a["id"]))

@@ -72,6 +72,13 @@ def explain(app: str, url: str, err: str) -> tuple[str, str]:
             f"Check the {app} settings under Connections and that {app} is running, then try again.")
 
 
+def _version(v) -> str:
+    """A version from a reply, kept only if it shares nothing with any saved key or saved address."""
+    from .clients import shares_saved_key
+    v = v if isinstance(v, str) else ""
+    return "" if not v or shares_saved_key(v) else v
+
+
 def check_connection(conn: dict) -> dict:
     app = conn["kind"].capitalize()
     res = {"id": conn["id"], "name": conn.get("name") or app, "kind": conn["kind"], "url_id": url_id(conn.get("url", "")),
@@ -91,11 +98,10 @@ def check_connection(conn: dict) -> dict:
         st = st if isinstance(st, dict) else {}
         app_name = st.get("appName")
         if app_name and str(app_name).lower() != conn["kind"]:
-            other = safe_field(app_name, key)
-            res["problem"] = f"that address is {other}, not {app}" if other else f"that address isn't {app}"
+            res["problem"] = f"that address isn't {app}"          # a fixed message: never a name from the reply
             res["advice"] = "Check the URL under Connections and try again."
             return res
-        res["ok"], res["version"] = True, safe_field(st.get("version"), key, VERSION_RE, 40)
+        res["ok"], res["version"] = True, _version(safe_field(st.get("version"), key, VERSION_RE, 40))
     except (ApiError, ValueError, OSError) as e:
         res["problem"], res["advice"] = explain(app, "", scrub(str(e), key))
     return res
@@ -118,7 +124,7 @@ def check_plex(plex: dict) -> dict:
         return res
     try:
         ident = Plex(url, tok).identity(timeout=TIMEOUT)
-        res["version"] = safe_field((ident if isinstance(ident, dict) else {}).get("version"), tok, VERSION_RE, 40)
+        res["version"] = _version(safe_field((ident if isinstance(ident, dict) else {}).get("version"), tok, VERSION_RE, 40))
         res["ok"] = True
     except (ApiError, ValueError, OSError, KeyError, TypeError) as e:
         res["problem"], res["advice"] = explain("Plex", url, scrub(str(e), tok))
@@ -143,7 +149,7 @@ def check_media_server(kind: str, conf: dict) -> dict:
         return res
     try:
         ident = MediaBrowser(kind, url, key).identity(timeout=TIMEOUT)
-        res["version"], res["ok"] = ident.get("version", ""), True
+        res["version"], res["ok"] = _version(ident.get("version", "")), True
     except (ApiError, ValueError, OSError, KeyError, TypeError, AttributeError) as e:
         res["problem"], res["advice"] = explain(name, url, scrub(str(e), key))
     return res

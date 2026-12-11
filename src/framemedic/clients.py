@@ -69,15 +69,31 @@ def shares_saved_key(text: str) -> bool:
     try:
         from . import credstore, settings as settings_mod
         s = settings_mod.load(filtered=False)
-        names = [n for n, _l, _u in credstore.key_names(s)]
+        names = credstore.key_names(s)
+        for n, _label, _url in names:
+            for target in (credstore._v2(n), n):
+                raw = credstore.get_secret(target, strict=True)     # an unreadable entry: treated as shared
+                if raw and has_key_run(text, credstore._unpack(raw)[0]):
+                    return True
+        urls = [u for _n, _l, u in names] + [c.get("url", "") for c in s.get("connections", []) if isinstance(c, dict)]
     except Exception:                                      # noqa: BLE001 - can't tell: treat as shared
         return True
-    for n in names:
-        for target in (credstore._v2(n), n):
-            raw = credstore.get_secret(target)
-            if raw and has_key_run(text, credstore._unpack(raw)[0]):
-                return True
-    return False
+    return any(has_key_run(text, v) for u in urls for v in url_secrets(u))
+
+
+def url_secrets(url: str) -> list[str]:
+    """The parts of a saved address that can be a sign-in value: a user name and password, query values, and
+    path segments that look like a token (long, or letters and digits mixed)."""
+    out = []
+    try:
+        u = urllib.parse.urlsplit(url or "")
+        out += [x for x in (u.username, u.password) if x]
+        out += [v for _k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=False) if v]
+        out += [seg for seg in u.path.split("/")
+                if len(seg) >= 20 or (len(seg) >= 8 and re.search(r"\d", seg) and re.search(r"[A-Za-z]", seg))]
+    except ValueError:
+        pass
+    return [x for x in out if len(x) >= 6]
 
 
 def has_key_run(text: str, secret: str) -> bool:
@@ -269,7 +285,7 @@ def release_title(title) -> str:
     characters; "" when it doesn't look like a release name."""
     t = str(title or "").strip()
     if not t or len(t) > 300 or any(ord(ch) < 32 for ch in t) or "://" in t or "www." in t.lower() or \
-            re.search(r"(apikey|passkey|token|[?&](r|i)=)", t, re.I):
+            re.search(r"(apikey|passkey|token|passw|pwd|secret|[?&](r|i)=)", t, re.I) or scrub_credentials(t) != t:
         return ""
     # a release name has words: letters and separators. A single long run of letters and digits (a key, a
     # passkey, a hash) isn't one
@@ -669,8 +685,9 @@ class MediaBrowser:
     def identity(self, timeout: float = 120) -> dict:
         info = self.get("/System/Info", timeout=timeout)
         info = info if isinstance(info, dict) else {}
-        return {"version": safe_field(info.get("Version"), self._key, VERSION_RE, 40),
-                "name": safe_field(info.get("ServerName"), self._key)}
+        ver = safe_field(info.get("Version"), self._key, VERSION_RE, 40)
+        name = safe_field(info.get("ServerName"), self._key)
+        return {"version": "" if shares_saved_key(ver) else ver, "name": "" if shares_saved_key(name) else name}
 
     def library_folders(self) -> list[str]:
         """The server's own paths of its movie and TV library folders (plain strings, at most 200)."""

@@ -60,7 +60,7 @@ class TestHealth(unittest.TestCase):
         self.assertIn("nothing answered", r["problem"])
         self.assertIn("running", r["advice"])
         FakeArr.error, FakeArr.result = None, {"appName": "Sonarr"}
-        self.assertIn("not Radarr", health.check_connection(CONN)["problem"])
+        self.assertIn("isn't Radarr", health.check_connection(CONN)["problem"])
         self.assertIn("no API key", health.check_connection({**CONN, "id": "nokey"})["problem"])
 
     def test_check_all_saves_and_failing_ignores_removed_or_disabled(self):
