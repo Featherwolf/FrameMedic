@@ -123,3 +123,21 @@ def mark_checked_here(con, qid=None) -> None:
     for r in con.execute("SELECT pkey, path FROM files").fetchall():
         con.execute("UPDATE files SET local_deep_at=COALESCE(deep_at, ?), local_deep_qid=?, local_deep_seq=? "
                     "WHERE pkey=?", (__import__("time").time(), qid or quick_id(r[1]), store.next_seq(con), r[0]))
+
+
+def prove_verified(con) -> None:
+    """For tests that set a replacement as verified directly: record it the way this version verifies one (an
+    arrival, then a deep check of the file made here, and the proof only this version writes)."""
+    from framemedic import store
+    from framemedic.util import key_of, quick_id
+    for a in con.execute("SELECT * FROM actions WHERE status='verified' AND new_path IS NOT NULL").fetchall():
+        arrival = a["arrival_seq"] or store.next_seq(con)
+        con.execute("UPDATE actions SET arrival_seq=? WHERE id=?", (arrival, a["id"]))
+        f = con.execute("SELECT * FROM files WHERE pkey=?", (key_of(a["new_path"]),)).fetchone()
+        if not f:
+            continue
+        qid = f["local_deep_qid"] or quick_id(a["new_path"])
+        seq = f["local_deep_seq"] if (f["local_deep_seq"] or 0) > arrival else store.next_seq(con)
+        con.execute("UPDATE files SET local_deep_qid=?, local_deep_seq=? WHERE pkey=?", (qid, seq, f["pkey"]))
+        con.execute("UPDATE actions SET verified_proof=? WHERE id=?",
+                    (store.verification_proof(a["id"], arrival, seq, qid), a["id"]))
