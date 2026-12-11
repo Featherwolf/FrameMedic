@@ -471,7 +471,8 @@ def check_unbraked_runs(con, ctx: Context, current_id: int | None = None) -> int
             nxt = con.execute("SELECT MIN(started) FROM runs WHERE started > ? AND imported IS NULL",
                               (r["started"],)).fetchone()[0]
             end = nxt or now()
-            n = max(n, con.execute("SELECT COUNT(*) FROM files WHERE verdict='corrupt' AND imported IS NULL AND "
+            n = max(n, con.execute("SELECT COUNT(*) FROM files WHERE verdict='corrupt' AND "
+                                   "(imported IS NULL OR imported=2) AND "
                                    "(verdict_at BETWEEN ? AND ? "
                                    "OR deep_at BETWEEN ? AND ? OR probe_at BETWEEN ? AND ? OR hash_at BETWEEN ? AND ?)",
                                    (r["started"], end) * 4).fetchone()[0])
@@ -747,9 +748,12 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     elif task in ("hash", "verify"):
                         pass     # read error: try again next run
                     elif task == "probe":
-                        con.execute("UPDATE files SET probe_at=?, probe_status=?, probe_detail=?, duration=?, info=? "
+                        # an imported row that fails a quick check here has a result of its own (2): it's not
+                        # queued again; only a deep check made here clears the mark completely
+                        con.execute("UPDATE files SET probe_at=?, probe_status=?, probe_detail=?, duration=?, info=?, "
+                                    "imported=CASE WHEN imported=1 AND ?='corrupt' THEN 2 ELSE imported END "
                                     "WHERE pkey=?", (now(), res["status"], res["detail"], res.get("duration"),
-                                                     json.dumps(res.get("info") or {}), k))
+                                                     json.dumps(res.get("info") or {}), res["status"], k))
                         stats["probed"] += 1
                     else:
                         con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, imported=NULL "
@@ -1090,7 +1094,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         arrived = a["arrived_at"] or a["updated"] or 0
         # the verdict is about the new file, from a check made here (never one from an imported database)
         checked_after = f and not f["imported"] and (f["deep_at"] or 0) >= arrived
-        if f and not checked_after:
+        failed_here = f and f["imported"] == 2               # failed a quick check made here
+        if f and not checked_after and not failed_here:
             con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
                         (now(), key_of(a["new_path"])))
         if f and checked_after and f["verdict"] == "ok" and not _still_its_file(ctx, a, a["new_path"]):
@@ -1742,7 +1747,8 @@ def signature_brake(con, ctx: Context) -> str:
         return ""
     need = max(2, int(ctx.cfg["replace"].get("brake_same_message_files", 3) or 3))
     rows = con.execute("SELECT pkey, deep_detail FROM files WHERE verdict='corrupt' AND deep_status='corrupt' "
-                       "AND deep_detail GLOB '[0-9]* decode errors*' AND user_override IS NULL").fetchall()
+                       "AND deep_detail GLOB '[0-9]* decode errors*' AND user_override IS NULL "
+                       "AND imported IS NULL").fetchall()
     groups: dict[str, int] = {}
     for r in rows:
         sig = signature(r["deep_detail"])

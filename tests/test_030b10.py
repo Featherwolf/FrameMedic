@@ -119,7 +119,7 @@ class TestImportedProblemsAreCheckedHereFirst(_Home):
 
     def test_the_brake_never_counts_imported_rows(self):
         src = open(engine.__file__, encoding="utf-8").read()
-        self.assertIn("verdict='corrupt' AND imported IS NULL AND", src)
+        self.assertIn('"(imported IS NULL OR imported=2) AND "', src)
 
 
 class TestPortableFilesAreOnlyEverTheUpdatersOwn(_Home):
