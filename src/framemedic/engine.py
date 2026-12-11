@@ -23,7 +23,9 @@ def setup_logging(console: bool = False, level=logging.INFO) -> None:
     if getattr(log, "_configured", False):
         return
     log.setLevel(level)
-    fh = logging.handlers.TimedRotatingFileHandler(os.path.join(paths.log_dir(), "framemedic.log"),
+    # activity.log (0.3.0-beta.15 on): written only by versions that never put a server's text or a key in a
+    # message, so it's the one exports include; earlier versions wrote framemedic.log
+    fh = logging.handlers.TimedRotatingFileHandler(os.path.join(paths.log_dir(), "activity.log"),
                                                    when="midnight", backupCount=30, encoding="utf-8")
     fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s"))
     log.addHandler(fh)
@@ -34,11 +36,6 @@ def setup_logging(console: bool = False, level=logging.INFO) -> None:
             sh.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
             log.addHandler(sh)
     log._configured = True
-    try:
-        from . import diagnostics
-        diagnostics.clean_since()               # remembers when this version first started (for exports)
-    except Exception:                           # noqa: BLE001
-        pass
 
 
 class SetupError(RuntimeError):
@@ -249,9 +246,10 @@ def classify_runtime(duration_s: float | None, expected_min: float | None, rc: d
     return "ok", ""
 
 
-def _number(v) -> float | None:
-    """A number Sonarr/Radarr sent, or None (never converted from text, whose error would quote it)."""
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
+def _number(v, most: float = 1440) -> float | None:
+    """A runtime (minutes) Sonarr/Radarr sent, or None: never converted from text (whose error would quote it),
+    and only a plausible one (at most a day)."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= most else None
 
 
 def sync_runtimes(con, ctx: Context) -> int:

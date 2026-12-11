@@ -179,16 +179,14 @@ class TestWhatIsWrittenOut(_Home):
         self.assertNotIn("abc123secret", out)
         self.assertNotIn("def456secret", out)
 
-    def test_exports_need_the_saved_keys_and_leave_out_older_lines(self):
+    def test_exports_need_the_saved_keys_and_leave_out_older_versions_logs(self):
         from framemedic import paths
         os.makedirs(paths.log_dir(), exist_ok=True)
-        old = (datetime.datetime.now() - datetime.timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")
-        new = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with open(os.path.join(paths.log_dir(), "framemedic.log"), "w", encoding="utf-8") as f:
-            f.write(f"{old} INFO an older line\n{new} INFO a line from now\n")
-        os.makedirs(paths.sub("state"), exist_ok=True)
-        with open(os.path.join(paths.sub("state"), "logs_clean_since"), "w", encoding="utf-8") as f:
-            f.write(str(time.time() - 3600))
+            f.write(f"{now} INFO a line an earlier version wrote\n")       # its own file: never exported
+        with open(os.path.join(paths.log_dir(), "activity.log"), "w", encoding="utf-8") as f:
+            f.write(f"{now} INFO a line from this version\n")
         out = tempfile.mkdtemp(prefix="fm-b15r2-e-")
         with mock.patch("framemedic.credstore._key_only", side_effect=OSError("vault unavailable")):
             s = settings.load()
@@ -199,9 +197,10 @@ class TestWhatIsWrittenOut(_Home):
         self.assertEqual(os.listdir(out), [])                       # nothing written, nothing left behind
         p = diagnostics.export(out)
         with zipfile.ZipFile(p) as z:
-            log = z.read("logs/framemedic.log").decode("utf-8")
-        self.assertIn("a line from now", log)
-        self.assertNotIn("an older line", log)
+            names = z.namelist()
+            log = z.read("logs/activity.log").decode("utf-8")
+        self.assertIn("a line from this version", log)
+        self.assertNotIn("logs/framemedic.log", names)
 
     def test_the_export_never_replaces_a_file(self):
         out = tempfile.mkdtemp(prefix="fm-b15r2-n-")
@@ -219,7 +218,7 @@ class TestWhatIsWrittenOut(_Home):
         with open(target, "rb") as f:
             self.assertEqual(f.read(), b"theirs")
         self.assertTrue(p.endswith("(2).zip"))
-        self.assertFalse([n for n in os.listdir(out) if n.endswith(".partial")])
+        self.assertEqual(sorted(os.listdir(out)), sorted(["FrameMedic-logs-x-deidentified.zip", os.path.basename(p)]))
 
 
 if __name__ == "__main__":

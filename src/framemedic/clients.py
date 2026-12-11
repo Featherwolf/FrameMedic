@@ -90,9 +90,9 @@ def safe_field(value, secret: str = "", pattern: str = NAME_RE, limit: int = 60)
 
 _CREDENTIAL_PATTERNS = (
     # a whole cookie header: every name=value in it
-    (re.compile(r"(?i)\b(set-cookie|cookie)(\s*[:=]\s*)(?!\*\*\*)[^\r\n]+"), lambda m: m.group(1) + m.group(2) + "***"),
+    (re.compile(r"(?i)\b(set-cookie|cookie)(\s*[:=]\s*)[^\r\n]+"), lambda m: m.group(1) + m.group(2) + "***"),
     # a whole Authorization header value, whatever its scheme
-    (re.compile(r"(?i)\b((?:proxy-)?authorization)(\s*[:=]\s*)(?!\*\*\*)[^\r\n;]+"),
+    (re.compile(r"(?i)\b((?:proxy-)?authorization)(\s*[:=]\s*)[^\r\n;]+"),
      lambda m: m.group(1) + m.group(2) + "***"),
     # an Authorization-style value: Bearer/Basic/Digest/MediaBrowser ... token
     (re.compile(r"(?i)\b(bearer|basic|digest|token|mediabrowser|negotiate|ntlm|kerberos|hawk|hoba|mutual|"
@@ -420,7 +420,7 @@ class Arr:
                 and m["item_ids"] and all(ok_id(i) for i in m["item_ids"])):
             raise ApiError(f"{self.name} described this file with IDs FrameMedic can't use, so nothing was done")
         m["label"] = self._safe_title(m.get("label"))
-        if not isinstance(m.get("size"), int) or isinstance(m.get("size"), bool):
+        if not isinstance(m.get("size"), int) or isinstance(m.get("size"), bool) or not 0 <= m["size"] < 2 ** 50:
             m["size"] = None
         if not isinstance(m.get("remote_path"), str) or has_key_run(m["remote_path"], self._key):
             m["remote_path"] = None
@@ -429,8 +429,14 @@ class Arr:
     def _safe_title(self, title) -> str:
         """A series or movie title as Sonarr/Radarr sent it, made fit to store and log: text only, no control
         characters, at most 120 characters, and withheld if it carries part of this connection's key."""
-        t = re.sub(r"[\x00-\x1f\x7f]", " ", str(title or "")).strip()[:120]
-        return "(title withheld)" if not t or has_key_run(t, self._key) else t
+        if not isinstance(title, str):
+            return "(title withheld)"
+        t = re.sub(r"[\x00-\x1f\x7f]", " ", title).strip()
+        # never stored: an address, anything that looks like a sign-in value or a long code, part of this key
+        if (not t or scrub_credentials(t) != t or re.search(r"(?i)[a-z][a-z0-9+.-]*://|[A-Za-z0-9_-]{24,}", t)
+                or has_key_run(t, self._key)):
+            return "(title withheld)"
+        return t[:120]
 
     def blocklist_release_of(self, path: str, parent_id: int, item_ids: list[int]) -> str:
         """Mark the download that produced local `path` as failed, which blocklists it."""

@@ -35,7 +35,7 @@ _KEEP = {"users", "public", "appdata", "local", "roaming", "temp", "program file
          "ffmpeg", "smartmontools", "recycle.bin", "$recycle.bin"}
 # file names that are FrameMedic's or its tools', not yours
 _KEEP_FILES = {"ffmpeg.exe", "ffprobe.exe", "smartctl.exe", "framemedic.exe", "framemedic-portable.exe",
-               "framemedic-setup.exe", "framemedic.log", "library.db", "settings.json", "update.json"}
+               "framemedic-setup.exe", "framemedic.log", "activity.log", "library.db", "settings.json", "update.json"}
 _SEASON = re.compile(r"(?i)^(season|series|staffel|saison|temporada|seizoen)[ ._-]*\d{1,4}$|^s\d{1,3}$")
 # extensions FrameMedic deals with; a known one ends a file name inside a log line
 _EXTS = ("mkv", "mp4", "m4v", "avi", "ts", "m2ts", "mts", "wmv", "mov", "webm", "mpg", "mpeg", "flv", "vob",
@@ -325,6 +325,7 @@ def _secrets(s: dict) -> list[str]:
     out = []
     try:
         for name, _label, _url in credstore.key_names(s):
+            credstore.check_readable(name)       # a vault that can't be read stops the export
             out.append(credstore._key_only(name))
     except Exception as e:                       # noqa: BLE001
         raise ExportError(f"the saved keys couldn't be read ({type(e).__name__}), so nothing was exported") from None
@@ -426,7 +427,7 @@ README = """FrameMedic logs, exported {when} from FrameMedic {version}.
 Inside:
   summary.txt     version, Windows, tools, counts and the last runs
   settings.json   your settings{settings_note}
-  logs/           FrameMedic's activity logs (the last 30 days, from when this version was first started){deletions}
+  logs/           FrameMedic's activity log (the last 30 days, written by this version and later){deletions}
 
 API keys and tokens were removed from everything. Nothing was sent anywhere: share this file only if you
 want to, for example by attaching it to a GitHub issue.
@@ -465,16 +466,20 @@ def export(folder: str | None = None, deidentified: bool = True) -> str:
         d = deidentifier_for(s, con)
         clean = d.text if deidentified else d.secrets_only
         logs = []
-        since = clean_since()
         log_dir = paths.log_dir()
         for n in sorted(os.listdir(log_dir)) if os.path.isdir(log_dir) else []:
             p = os.path.join(log_dir, n)
-            if (n.startswith("framemedic.log") or (n.startswith("deletions.log") and not deidentified)) \
+            # only this version's own log (activity.log): an earlier version's could hold a server's text
+            if (n.startswith("activity.log") or (n.startswith("deletions.log") and not deidentified)) \
                     and os.path.isfile(p):
                 with open(p, encoding="utf-8", errors="replace") as f:
-                    logs.append((n, clean(_lines_since(f.read(), since))))
-        settings_text = (json.dumps(d.value(s), indent=1) if deidentified
-                         else d.secrets_only(json.dumps(_keys_removed(s), indent=1)))
+                    logs.append((n, clean(f.read())))
+        shown = json.loads(json.dumps(s))
+        if isinstance(shown.get("report"), dict):        # your sites: only how many (they're yours, and an address
+            n_sites = len(shown["report"].get("my_sites") or [])     # pasted there could have held a passkey)
+            shown["report"]["my_sites"] = f"{n_sites} site(s)"
+        settings_text = (json.dumps(d.value(shown), indent=1) if deidentified
+                         else d.secrets_only(json.dumps(_keys_removed(shown), indent=1)))
         summary = _summary(s, con, d, deidentified)
     finally:
         if con is not None:
@@ -485,10 +490,13 @@ def export(folder: str | None = None, deidentified: bool = True) -> str:
                            deletions="" if deidentified else " and its deletion log")
     # written to a file of its own first (a new, unique name in the same folder), then given its final name in one
     # step that never replaces a file; if anything fails, only that file of its own is removed
-    import secrets as _secrets_mod
-    staging = os.path.join(folder, f".FrameMedic-logs-{_secrets_mod.token_hex(8)}.partial")
+    import tempfile as _tempfile
+    private = _tempfile.mkdtemp(prefix=".FrameMedic-logs-", dir=folder)    # a new folder of its own
+    staging = os.path.join(private, "export.zip")
+    created = False
     try:
         with open(staging, "xb") as fh, zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as z:
+            created = True
             z.writestr("README.txt", readme)
             z.writestr("summary.txt", summary)
             z.writestr("settings.json", settings_text)
@@ -505,44 +513,18 @@ def export(folder: str | None = None, deidentified: bool = True) -> str:
                 continue
         raise ExportError("no free file name in that folder")
     except BaseException:
-        try:
-            os.remove(staging)                 # only the file of its own
-        except OSError:
-            pass
-        raise
-
-
-def clean_since() -> float:
-    """When this version first started: log lines from before it were written by versions that could quote a
-    server's answer in a message, so they're left out of exports."""
-    import time
-    p = os.path.join(paths.sub("state"), "logs_clean_since")
-    try:
-        with open(p, encoding="utf-8") as f:
-            return float(f.read().strip() or 0)
-    except (OSError, ValueError):
-        t = time.time()
-        try:
-            with open(p, "w", encoding="utf-8") as f:
-                f.write(str(t))
-        except OSError:
-            pass
-        return t
-
-
-def _lines_since(text: str, since: float) -> str:
-    """Only the log lines written at or after since (each starts with its date and time)."""
-    out, keep = [], False
-    for line in text.split("\n"):
-        m = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", line)
-        if m:
+        if created:
             try:
-                keep = datetime.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp() >= since
-            except ValueError:
-                keep = False
-        if keep:
-            out.append(line)
-    return "\n".join(out)
+                os.remove(staging)             # only the file it created, in its own folder
+            except OSError:
+                pass
+        raise
+    finally:
+        try:
+            os.rmdir(private)                  # its own folder, only if empty
+        except OSError:
+            pass
+
 
 
 def _keys_removed(v):

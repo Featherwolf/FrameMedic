@@ -103,6 +103,26 @@ def get_secret(name: str) -> str:
         _adv.CredFree(p)
 
 
+class VaultError(OSError):
+    pass
+
+
+def check_readable(name: str) -> None:
+    """Raises VaultError if Credential Manager can't be read for this entry (as opposed to there being none)."""
+    if _memory_only():
+        return
+    for target in (_target(name), _target(_v2(name)) if "_v2" in globals() else None):
+        if not target:
+            continue
+        p = ctypes.POINTER(CREDENTIALW)()
+        if _adv.CredReadW(target, CRED_TYPE_GENERIC, 0, ctypes.byref(p)):
+            _adv.CredFree(p)
+            continue
+        err = ctypes.get_last_error() if hasattr(ctypes, "get_last_error") else 0
+        if err not in (0, 1168):                 # 1168: there's no such entry
+            raise VaultError(f"Credential Manager couldn't be read (error {err})")
+
+
 def delete_secret(name: str) -> None:
     """Remove a key: the current record and anything an older version kept."""
     for n in (name, "v2:" + name):

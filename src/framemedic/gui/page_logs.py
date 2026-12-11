@@ -40,7 +40,9 @@ class LogsPage(QWidget):
         ExportLogsDialog(self).exec()
 
     def reload(self):
-        p = os.path.join(paths.log_dir(), "framemedic.log")
+        p = os.path.join(paths.log_dir(), "activity.log")
+        if not os.path.exists(p):                                    # before 0.3.0-beta.15
+            p = os.path.join(paths.log_dir(), "framemedic.log")
         if not os.path.exists(p):
             self.t.setPlainText("No log yet.")
             return
