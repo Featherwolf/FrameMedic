@@ -229,5 +229,21 @@ class TestTheCommandLineNeverGoesBack(_Home):
         self.assertTrue(held.get("lock"))
 
 
+_FAKE_EXE_VERSION = None
+
+
+def setUpModule():
+    """The tests' exe files are stand-ins without Windows version information: they count as this version."""
+    global _FAKE_EXE_VERSION
+    from unittest import mock as _mock
+    from framemedic import updater as _u
+    _FAKE_EXE_VERSION = _mock.patch.object(_u, "_installed_version", return_value=_u.__version__)
+    _FAKE_EXE_VERSION.start()
+
+
+def tearDownModule():
+    _FAKE_EXE_VERSION.stop()
+
+
 if __name__ == "__main__":
     unittest.main()
