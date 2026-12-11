@@ -58,8 +58,10 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   - a scheduled task that's missing or points at an old copy
   - a slow backlog, or GPU decoding switched off
   - low disk space or a drive warning
-- **At a glance.** The sidebar lists, one per row with a coloured dot: the current or next run; each
-  connection with its library folders under it; and each drive.
+- **At a glance.** The sidebar shows the current or next run, then a coloured bubble for each connection
+  and each drive: green is fine, yellow needs a look, red is a problem, grey is not checked yet. Point at
+  a bubble for its name and details, or press the arrow to see the full list, with each connection's
+  library folders.
 - **Run what you need.** Run now offers a full run, quick checks only, deep checks only, checksums
   only, or a sample of random files.
 - **Act on many files at once.** Tick files on the Files page; a *Scheduled* column shows what's
@@ -135,17 +137,19 @@ language tracks.
 
 ## What gets checked first
 
-Every file gets the quick check before any deep check starts, and new or changed files always go
-first. The deep checks are then ordered by risk, using what the quick checks already found:
+Every file gets the quick check before any deep check starts. Files you asked to re-check, then new or
+changed files, always go first. The deep checks then follow the warning signs the quick checks found, in
+the order set in **Settings > Checks > Deep-check order** (top first; drag to reorder). A file with a
+higher sign always comes before one without it. The default order:
 
 | Warning sign | Why it matters |
 |---|---|
-| Plex couldn't analyse it | Plex already struggled to read it |
+| Your media server couldn't read it | Plex already struggled to read it |
 | The quick check found something odd | e.g. a zero-filled block or no audio track |
 | Shorter than its expected runtime | per Sonarr/Radarr |
 | Another file in the same folder is corrupt | damage tends to cluster by season or download |
 | Much lower bitrate than the rest of its folder | a common sign of a cut-off or broken copy |
-| ffprobe printed warnings | the file's structure isn't quite right |
+| Its structure has warnings | ffprobe printed warnings: the file isn't quite right |
 | The same show has corrupt files | a small nudge, after the signs above |
 
 Everything else follows, newest first. Only the order changes, not the amount of work. The dashboard

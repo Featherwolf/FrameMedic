@@ -52,6 +52,23 @@ class TestRiskOrder(unittest.TestCase):
         self.assertIn("corrupt_neighbour", sc[neighbour][1])
         self.assertIn("corrupt_in_show", sc[same_show][1])
 
+    def test_the_order_is_strict_and_yours(self):
+        c = self.con
+        both_low = _row(c, r"Other\Season 1\x.mkv", meta="suspect", info={"probe_warnings": ["x"]})
+        plex = _row(c, r"Other\Season 1\y.mkv", plex="no streams")
+        c.commit()
+        # default: the media-server sign outranks two lower signs together
+        self.assertEqual(engine.risk_order(c, [both_low, plex]), [plex, both_low])
+        # your order: short runtime first
+        mine = ["runtime", "plex"]
+        self.assertEqual(engine.risk_order(c, [plex, both_low], order=mine), [both_low, plex])
+        self.assertEqual(engine.deep_order(mine)[:2], mine)
+        self.assertEqual(sorted(engine.deep_order(mine)), sorted(engine.RISK_DEFAULT_ORDER))
+        self.assertEqual(engine.deep_order(["nonsense", "plex", "plex"])[0], "plex")
+        self.assertEqual(engine.deep_order(None), engine.RISK_DEFAULT_ORDER)
+        w = engine.risk_weights(mine)
+        self.assertGreater(w["requested"], sum(v for k, v in w.items() if k != "requested"))
+
     def test_movies_dont_taint_the_whole_library(self):
         c = self.con
         _row(c, r"Broken (2001)\Broken (2001).mkv", probe="corrupt", verdict="corrupt")

@@ -3,9 +3,10 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QTime, Signal, Qt
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout,
-                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QRadioButton,
-                               QSpinBox, QTabWidget, QTimeEdit, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
+                               QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QPlainTextEdit, QPushButton, QRadioButton, QSpinBox, QTabWidget, QTimeEdit, QVBoxLayout,
+                               QWidget)
 
 from .. import proc, scheduler, settings as settings_mod
 from . import theme
@@ -205,6 +206,7 @@ class SettingsPage(QWidget):
                     g.add(label, w, help_, expand=(kind == "lines"), top=(kind == "lines"))
             pages[tab_of.get(title, "General")].addWidget(g)
 
+        pages["Checks"].insertWidget(1, self._order_section())
         self.widgets[("ui", "theme")].currentIndexChanged.connect(self._theme_picked)
         self.restore_tips = QPushButton("Show dismissed tips again")
         self.restore_tips.clicked.connect(self._restore_tips)
@@ -355,6 +357,69 @@ class SettingsPage(QWidget):
         self.tabs.setCurrentIndex(self.tabs.count() - 1)
         self.tool_edits["ffmpeg"][0].setFocus()
 
+    def _order_section(self) -> QWidget:
+        """Deep-check order: the warning signs as a list you drag (or move with the buttons); top goes first."""
+        g = Section("Deep-check order")
+        lw = QListWidget()
+        lw.setObjectName("deepOrder")
+        lw.setDragDropMode(QAbstractItemView.InternalMove)
+        lw.setDefaultDropAction(Qt.MoveAction)
+        lw.setSelectionMode(QAbstractItemView.SingleSelection)
+        lw.setFixedWidth(400)
+        lw.setSpacing(1)
+        lw.model().rowsMoved.connect(lambda *_: self._number_order())
+        self.widgets[("checks", "deep_order")] = lw
+        up, down, reset = QPushButton("Move up"), QPushButton("Move down"), QPushButton("Reset to default")
+
+        def move(step):
+            r = lw.currentRow()
+            if r < 0 or not 0 <= r + step < lw.count():
+                return
+            it = lw.takeItem(r)
+            lw.insertItem(r + step, it)
+            lw.setCurrentRow(r + step)
+            self._number_order()
+
+        up.clicked.connect(lambda: move(-1))
+        down.clicked.connect(lambda: move(1))
+        reset.clicked.connect(lambda: self._fill_order(None))
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(lw)
+        row = QHBoxLayout()
+        for b in (up, down, reset):
+            row.addWidget(b)
+        row.addStretch(1)
+        v.addLayout(row)
+        g.add("Check files with these signs first", box,
+              "Top first; drag to reorder. Files you asked to re-check and new or changed files always go first. "
+              "Files with none of these signs come last, newest first.", top=True)
+        return g
+
+    ORDER_LABELS = {"plex": "Your media server couldn't read it", "probe_suspect": "The quick check found something odd",
+                    "runtime": "Shorter than its expected runtime", "corrupt_neighbour": "Another file in its folder is corrupt",
+                    "low_bitrate": "Much lower bitrate than its folder", "probe_warnings": "Its structure has warnings",
+                    "corrupt_in_show": "The same show has corrupt files"}
+
+    def _number_order(self):
+        lw = self.widgets[("checks", "deep_order")]
+        for i in range(lw.count()):
+            it = lw.item(i)
+            it.setText(f"{i + 1}.  {self.ORDER_LABELS.get(it.data(Qt.UserRole), it.data(Qt.UserRole))}")
+
+    def _fill_order(self, order):
+        from ..engine import deep_order
+        lw = self.widgets[("checks", "deep_order")]
+        lw.clear()
+        for k in deep_order(order):
+            it = QListWidgetItem()
+            it.setData(Qt.UserRole, k)
+            lw.addItem(it)
+        self._number_order()
+        h = sum(lw.sizeHintForRow(i) + 2 * lw.spacing() for i in range(lw.count()))
+        lw.setFixedHeight(h + 2 * lw.frameWidth() + 4)
+
     def reload(self):
         self._loading = True
         try:
@@ -375,6 +440,9 @@ class SettingsPage(QWidget):
         self._update_desc()
         for (sec, key), w in self.widgets.items():
             v = s[sec].get(key)
+            if isinstance(w, QListWidget):
+                self._fill_order(v)
+                continue
             if (sec, key) == ("checks", "hwaccel"):          # method and adapter in one choice
                 v = f"{v or ''}|{s['checks'].get('hwaccel_device') or ''}" if v else "|"
                 if w.findData(v) < 0:                         # a GPU that isn't in this PC (any more)
@@ -512,7 +580,9 @@ class SettingsPage(QWidget):
         s = settings_mod.load()
         s["mode"] = "replace" if self.r_replace.isChecked() else "report"
         for (sec, key), w in self.widgets.items():
-            if isinstance(w, QSpinBox):
+            if isinstance(w, QListWidget):
+                s[sec][key] = [w.item(i).data(Qt.UserRole) for i in range(w.count())]
+            elif isinstance(w, QSpinBox):
                 s[sec][key] = w.value()
             elif isinstance(w, QDoubleSpinBox):
                 s[sec][key] = round(w.value(), 2)

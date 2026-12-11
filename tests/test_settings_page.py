@@ -39,6 +39,7 @@ class TestSettingsPage(unittest.TestCase):
         from framemedic.gui import page_settings
         page = page_settings.SettingsPage()
         spec_keys = {(sec, key) for fields in page_settings.SPEC.values() for sec, key, *_ in fields}
+        spec_keys.add(("checks", "deep_order"))          # the reorderable list on the Checks tab
         self.assertEqual(set(page.widgets), spec_keys)
         self.assertEqual(page.tabs.count(), 5)
         page.reload()

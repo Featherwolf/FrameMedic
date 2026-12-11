@@ -136,6 +136,23 @@ class TestWindowClose(unittest.TestCase):
         w.side_status.toggle("Connections")
         w.quit_app(force=True)
 
+    def test_deep_check_order_in_settings(self):
+        from framemedic import settings
+        from framemedic.engine import RISK_DEFAULT_ORDER
+        w = self.gapp.MainWindow()
+        self.addCleanup(self._done, w)
+        page = w.pages["settings"]
+        page.reload()
+        lw = page.widgets[("checks", "deep_order")]
+        self.assertEqual([lw.item(i).data(0x0100) for i in range(lw.count())], RISK_DEFAULT_ORDER)
+        it = lw.takeItem(2)                          # move "shorter than its expected runtime" to the top
+        lw.insertItem(0, it)
+        settings.save(page.collect())                # what Save writes (without its "Saved." message box)
+        self.assertEqual(settings.load()["checks"]["deep_order"][0], "runtime")
+        page.reload()
+        self.assertEqual(lw.item(0).data(0x0100), "runtime")
+        w.quit_app(force=True)
+
     def test_sidebar_bubble_for_a_connection_and_its_folders(self):
         from framemedic.gui import sidebar
         self.assertEqual(sidebar.summary_level("bad", ["ok"]), "bad")

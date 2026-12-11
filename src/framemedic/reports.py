@@ -34,7 +34,7 @@ def _risky_next(con) -> int:
     """Files still waiting for a deep check that show clear warning signs; they're checked first. (Being in
     the same show as a corrupt file only nudges the order, so it isn't counted here.) Cached for a minute:
     the dashboard refreshes often during a run."""
-    from .engine import risk_scores
+    from .engine import RISK_STRONG, risk_scores
     keys = [r[0] for r in con.execute("SELECT pkey FROM files WHERE probe_status IN ('ok','suspect') "
                                       "AND deep_status IS NULL")]
     if not keys:
@@ -44,7 +44,7 @@ def _risky_next(con) -> int:
     hit = _risky_cache.get(ck)
     if hit and now_t - hit[0] < 60:
         return hit[1]
-    n = sum(1 for sc, why in risk_scores(con, keys).values() if sc - (1000 if 'requested' in why else 0) >= 30)
+    n = sum(1 for _sc, why in risk_scores(con, keys).values() if RISK_STRONG & set(why))
     _risky_cache.clear()
     _risky_cache[ck] = (now_t, n)
     return n

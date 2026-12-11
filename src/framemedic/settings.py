@@ -63,6 +63,9 @@ DEFAULTS: dict = {
         "hwaccel": "d3d11va",
         "hwaccel_device": "",          # a GPU's name from gpu.adapters(); "" = the Windows default
         "hwaccel_min_height": 1080,
+        # the order of the warning signs for deep checks, most important first (engine.RISK_TEXT has the keys)
+        "deep_order": ["plex", "probe_suspect", "runtime", "corrupt_neighbour", "low_bitrate", "probe_warnings",
+                       "corrupt_in_show"],
         "hw_segment_timeout": 60,
         "segment_timeout": 300,
         "zero_blocks_sampled": 16,   # quick check: 64 KB blocks read to spot zero-filled (unwritten) data
