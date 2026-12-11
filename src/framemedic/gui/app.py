@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, Q
                                QDialog, QDialogButtonBox, QPlainTextEdit)
 
 from .. import APP_ID, APP_NAME, __version__, credstore, engine, paths, reports, settings as settings_mod, store
+from .. import health as health_mod
 from . import icon, theme
 from .page_connections import ConnectionsPage
 from .page_dashboard import DashboardPage
@@ -678,7 +679,7 @@ class MainWindow(QMainWindow):
         groups = []
         for c in conns:
             if settings_mod.connected(c):
-                h = {"ok": True} if demo else self.health.get(c["id"])
+                h = {"ok": True} if demo else health_mod.result_for(self.health, c["id"], c.get("url", ""))
                 level = health_level(h)
                 tip = "not checked yet" if h is None else "connected" if h.get("ok") else h.get("problem", "can't connect")
             else:
@@ -703,7 +704,7 @@ class MainWindow(QMainWindow):
         for kind, label in (("plex", "Plex"), ("jellyfin", "Jellyfin"), ("emby", "Emby")):
             if not s.get(kind, {}).get("enabled"):
                 continue
-            h = {"ok": True} if demo else self.health.get(kind)
+            h = {"ok": True} if demo else health_mod.result_for(self.health, kind, s[kind].get("url", ""))
             rows.append(("item", label, health_level(h), f"{label}: " + ("not checked yet" if h is None else "connected"
                                                                         if h.get("ok") else h.get("problem", "can't connect")), 0))
 

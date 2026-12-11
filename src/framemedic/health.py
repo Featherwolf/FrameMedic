@@ -169,5 +169,11 @@ def failing(s: dict, results: dict | None = None, arr_only: bool = False) -> lis
     return [r for k, r in results.items() if k in live and not r.get("ok") and r.get("url", "") == live[k]]
 
 
+def result_for(results: dict, key: str, url: str) -> dict | None:
+    """The saved check of one connection, only if it checked the address in use now."""
+    r = (results or {}).get(key)
+    return r if isinstance(r, dict) and r.get("url", "") == (url or "") else None
+
+
 def message(r: dict) -> str:
     return f"Can't reach {r['name']}: {r['problem']}. {r['advice']}"
