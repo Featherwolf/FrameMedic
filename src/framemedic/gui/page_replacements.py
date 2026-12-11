@@ -316,9 +316,14 @@ class ReplacementsPage(QWidget):
             return
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices, QGuiApplication
+        import urllib.parse
         text = f"Release: {r['title'] or '(no usable name recorded)'}\nFrom: {r['indexer'] or '(not recorded)'}\n\n"
-        text += (r["url"] if r["url"] else "There's no release page FrameMedic can safely open. Search for the release "
-                 "name on the indexer or tracker to report it.")
+        if r["url"]:
+            u = urllib.parse.urlsplit(r["url"])
+            text += f"Opens the release's page on {u.scheme}://{u.netloc}"     # the site, not the full link
+        else:
+            text += ("There's no release page FrameMedic can safely open. Search for the release name on the "
+                     "indexer or tracker to report it.")
         options = (["Open release page"] if r["url"] else []) + (["Copy release name"] if r["title"] else [])
         pick = choose(self, "Report broken download", text, options, plain=True)
         if pick is not None and options[pick] == "Open release page":
