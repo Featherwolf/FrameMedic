@@ -211,7 +211,7 @@ class TestADownloadIsOnlyReusedForTheSameUpdate(unittest.TestCase):
         setup = os.path.join(os.environ["FRAMEMEDIC_HOME"], "FrameMedic-Setup.exe")
         open(setup, "wb").close()
         exe = r"C:\Apps\FrameMedic\FrameMedic.exe"
-        w._auto_path = ("99.0.0", "setup", exe, setup)          # staged while it was an installation
+        w._auto_path = ("99.0.0", "setup", exe, setup, "x")     # staged while it was an installation
         with mock.patch.object(updater, "pending_update", return_value=found), \
                 mock.patch.object(updater, "install_mode", return_value="exe"), \
                 mock.patch.object(updater, "needs_admin", return_value=False), \
@@ -228,7 +228,7 @@ class TestADownloadIsOnlyReusedForTheSameUpdate(unittest.TestCase):
                 mock.patch.object(updater, "current_exe", return_value=exe), \
                 mock.patch.object(w, "_scan_running", return_value=False), \
                 mock.patch.object(updater, "apply") as apply, mock.patch.object(w, "restart_into"):
-            w._auto_path = ("99.0.0", "setup", exe, setup)
+            w._auto_path = ("99.0.0", "setup", exe, setup, "x")
             w._auto_install(found, "exe", setup)               # a countdown started for the old download
         apply.assert_not_called()
         self.gapp.shutdown_window(w)

@@ -881,7 +881,7 @@ class MainWindow(QMainWindow):
             return
         target = updater.current_exe()
         if self._auto_path and self._auto_path[:3] == (info["version"], mode, target) \
-                and os.path.exists(self._auto_path[3]):
+                and self._auto_path[4:] == (self._asset(info, mode),) and os.path.exists(self._auto_path[3]):
             self._auto_ready(info, mode, self._auto_path[3])          # downloaded earlier, waited for a scan
             return
         self._auto_path = None                   # another version, kind of update or exe: download again
@@ -895,6 +895,11 @@ class MainWindow(QMainWindow):
         run_job(self, lambda: updater.download(info, None, threading.Event(), kind=mode), key="auto-update",
                 on_done=lambda p: self._auto_ready(info, mode, p), on_fail=failed)
 
+    @staticmethod
+    def _asset(info: dict, mode: str) -> str:
+        """Which published file a download is (a re-run of the release workflow can replace it)."""
+        return str((info or {}).get("setup_url" if mode == "setup" else "exe_url") or "")
+
     def _scan_running(self) -> bool:
         if getattr(self, "worker", None) is not None:
             return True
@@ -907,7 +912,7 @@ class MainWindow(QMainWindow):
         """Downloaded and verified: a minute's notice, then install (unless a scan started meanwhile)."""
         from PySide6.QtWidgets import QMessageBox
         from .. import updater as _u
-        self._auto_path = (info["version"], mode, _u.current_exe(), path)
+        self._auto_path = (info["version"], mode, _u.current_exe(), path, self._asset(info, mode))
         box = QMessageBox(QMessageBox.Information, APP_NAME, "", parent=self)
         box.setModal(False)
         now_btn = box.addButton("Install now", QMessageBox.AcceptRole)
@@ -948,7 +953,8 @@ class MainWindow(QMainWindow):
         # have turned automatic install or betas off, skipped this version, or a newer one may be out
         now_info = updater.pending_update()
         now_mode = updater.install_mode()
-        if not self._auto_path or self._auto_path[1:] != (mode, updater.current_exe(), path):
+        if not self._auto_path or self._auto_path[1:4] != (mode, updater.current_exe(), path) \
+                or self._auto_path[4:] != (self._asset(now_info or info, mode),):
             engine.log.info("automatic update to %s not installed: the download was for another kind of update",
                             info["version"])
             return
