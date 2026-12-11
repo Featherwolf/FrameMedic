@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.2.1
+
+Fixes for good files being judged corrupt or suspect, found by testing every video, audio and HDR
+format in a real library (Dolby Vision 5/7/8, HDR10, HDR10+, HLG, VC-1, MPEG-2/4, AV1, VP9, TrueHD and
+E-AC3 Atmos, DTS-HD MA and more) with ffmpeg 8 on GPU and CPU.
+
+- **Dolby Vision profile 7 remuxes** (the two-layer kind on UHD Blu-rays) made ffmpeg 7 and 8 print
+  "PPS changed between slices" while decoding. FrameMedic counted those messages as damage, so good films
+  were judged corrupt. They're now ignored, like the related "First slice in a frame missing" already was.
+  Real damage still shows up through other messages.
+- **HEVC TV recordings and other open-GOP files:** "Error constructing the frame RPS" right after a jump
+  into the file is now ignored. It always comes with "Could not find ref with POC", which already was.
+- **DVD-era AVI and MPEG files:** ffmpeg 7 and 8 report audio decoder hiccups after a jump in a new
+  format, which FrameMedic didn't recognise as audio, so the usual small allowance didn't apply. It
+  does now.
+- **DRM-protected files** (for example iTunes purchases) are reported as DRM-protected, never as
+  corrupt, and are never replaced automatically. So is a file whose video format this ffmpeg can't
+  decode.
+- **Your saved list of ignored messages** gets the new entry once. A built-in entry you removed yourself
+  stays removed.
+- **After updating,** every file judged only on the number of error messages is checked again, and
+  replacements whose new copy was judged that way go back to waiting for its check. Nothing is moved or
+  deleted by this.
+- **If the safety brake mentions "PPS changed between slices",** that was this false alarm. Once you've
+  updated, it's safe to release.
+
 ## 0.2.0
 
 A safety release, after twelve rounds of independent adversarial review of the code. Out of the box

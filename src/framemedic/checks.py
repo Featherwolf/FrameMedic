@@ -24,7 +24,12 @@ import threading
 from . import paths, proc
 from .proc import run_tool
 
-AUDIO_DECODER_LINE = re.compile(r"^\[(eac3|ac3|aac|aac_latm|dca|truehd|mlp|opus|flac|vorbis|mp3\w*|mp2\w*) @")
+# an audio decoder's own message, or (ffmpeg 7+) the message an audio input stream adds about it:
+# "[aist#0:1/ac3 @ ...] [dec:ac3 @ ...] Error submitting packet to decoder: ..."
+AUDIO_DECODER_LINE = re.compile(r"^\[(?:(?:eac3|ac3|aac|aac_latm|dca|truehd|mlp|opus|flac|vorbis|mp3\w*|mp2\w*)"
+                                r"|aist#[\d:]+(?:/\w+)?) @")
+# stream tags of DRM-protected media: iTunes FairPlay (drms/drmi/drac) and encrypted MP4 (encv/enca)
+DRM_TAGS = {"drms", "drmi", "drac", "encv", "enca"}
 LEVEL_TAG = re.compile(r"\[(trace|debug|verbose|info|warning|error|fatal|panic)\] ")
 HW_FAILURES = ("failed setup for format", "hwaccel initialisation returned error", "avhwframescontext",
                "staging texture", "failed to create direct3d", "device removed", "no device available",
@@ -55,8 +60,9 @@ def probe(cfg: dict, path: str) -> dict:
     th = cfg["thresholds"]
     cmd = [cfg["general"]["ffprobe"], "-hide_banner", "-v", "error",
            "-show_entries",
-           "format=format_name,duration,size,bit_rate:stream=index,codec_type,codec_name,width,height,"
-           "channels,avg_frame_rate,r_frame_rate,duration:stream_disposition=attached_pic:stream_tags=DURATION",
+           "format=format_name,duration,size,bit_rate:stream=index,codec_type,codec_name,codec_tag_string,width,"
+           "height,channels,avg_frame_rate,r_frame_rate,duration:stream_disposition=attached_pic:"
+           "stream_tags=DURATION",
            "-of", "json", path]
     rc, out, err, to = run_tool(cmd, 120)
     errs = [ln for ln in err.splitlines() if ln.strip()]
@@ -92,6 +98,11 @@ def probe(cfg: dict, path: str) -> dict:
             "audio_duration": max((d for d in (stream_duration(s) for s in audio) if d), default=None),
             "probe_warnings": errs[:5]}
     res = {"duration": duration, "info": info}
+    if any((s.get("codec_tag_string") or "").lower() in DRM_TAGS for s in streams):
+        info["drm"] = True
+        return {**res, "status": "suspect",
+                "detail": "DRM-protected (for example an iTunes purchase): most players can't play it and it can't "
+                          "be checked. This isn't damage"}
     if not video:
         return {**res, "status": "corrupt", "detail": "no video stream"}
     if duration < th["min_duration_seconds"]:
@@ -379,6 +390,12 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
         duration = vd
     if vidx is None:
         return {"status": "corrupt", "detail": "no video stream", "errors": 0}
+    vcodec = ((info.get("video") or [""])[0].split() or [""])[0].lower()
+    if info.get("drm") or vcodec in ("none", "unknown", ""):
+        # nothing ffmpeg can decode: report it, never call it damage
+        return {"status": "suspect", "errors": 0,
+                "detail": "DRM-protected, so it can't be checked" if info.get("drm") else
+                          "its video format isn't one this ffmpeg can decode, so it can't be checked"}
     tail = max(0.0, duration - float(c["tail_offset_seconds"]))
     if duration <= seg * (n + 1) * 1.5:
         segs = [(0.0, duration + 5, False)]
