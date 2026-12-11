@@ -276,7 +276,10 @@ def old_names() -> list[str]:
     count = wintypes.DWORD()
     creds = ctypes.POINTER(ctypes.POINTER(CREDENTIALW))()
     if not _adv.CredEnumerateW(prefix + "*", 0, ctypes.byref(count), ctypes.byref(creds)):
-        return []
+        err = ctypes.get_last_error()
+        if err == ERROR_NOT_FOUND:
+            return []                                # none at all
+        raise OSError(err, "couldn't list FrameMedic's saved keys in Windows Credential Manager")
     try:
         names = [creds[i].contents.TargetName for i in range(count.value)]
     finally:
@@ -286,7 +289,8 @@ def old_names() -> list[str]:
 
 def clear_old_names() -> list[str]:
     """Before going back to a version before 0.3.0: remove every key it could read, so it can't misuse one
-    (it asks for keys again). Returns the names that couldn't be removed (then don't go back)."""
+    (it asks for keys again). Returns the names that couldn't be removed (then don't go back); raises OSError
+    if the saved keys can't even be listed (then don't go back either)."""
     failed = [n for n in old_names() if not delete_old(n)]
     return failed + [n for n in old_names() if n not in failed]
 

@@ -390,10 +390,10 @@ def main(argv: list[str]) -> int:
     attach_console()
     a = build_parser().parse_args(argv)
     engine.setup_logging(console=a.cmd in ("run",))
-    try:                                   # 0.3.0-beta.3's key records: move them where older versions can't read them
+    try:                                   # finish key clean-ups; drop saved folders that share a key
         credstore.start_up(settings_mod)
-    except Exception:
-        pass
+    except Exception as e:
+        engine.log.warning("start-up key clean-up: %s", e)
     if a.cmd != "update":
         try:
             from . import updater

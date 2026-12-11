@@ -105,6 +105,28 @@ class TestKeysStayWithTheirAddress(_Home):
         libs = settings.load()["connections"][-1]["libraries"]
         self.assertEqual([lib["path"] for lib in libs], ["/data/movies"])
 
+    def test_going_back_stops_if_the_keys_cant_be_listed(self):
+        with mock.patch.object(credstore, "_memory_only", return_value=False), \
+                mock.patch.object(credstore, "_adv", create=True) as adv, \
+                mock.patch.object(credstore.ctypes, "get_last_error", return_value=5, create=True):
+            adv.CredEnumerateW.return_value = 0
+            with self.assertRaises(OSError):
+                credstore.clear_old_names()
+
+    def test_folders_sharing_the_key_never_leave_settings_load(self):
+        s = settings.load()
+        conn = settings.new_connection("sonarr", url="http://192.0.2.29:8989")
+        conn["libraries"] = [{"path": f"/tv/{KEY[3:15]}", "local": "", "enabled": True},
+                             {"path": "/tv", "local": r"D:\TV", "enabled": True}]
+        s["connections"].append(conn)
+        settings.save(s)
+        credstore.set_connection_key(conn["id"], KEY, conn["url"])
+        with mock.patch.object(settings, "save", side_effect=OSError("disk full")):
+            pass                                                      # even if the clean-up couldn't save
+        libs = settings.load()["connections"][-1]["libraries"]
+        self.assertEqual([lib["path"] for lib in libs], ["/tv"])
+        self.assertIn(r"D:\TV", settings.library_roots(settings.load()))
+
     def test_startup_finishes_an_earlier_clean_up(self):
         credstore.set_media_key("emby", KEY, "http://192.0.2.24:8096")
         credstore.set_secret("emby", KEY)                    # a copy left where older versions look
@@ -370,6 +392,11 @@ class TestBadServerReplies(unittest.TestCase):
         with mock.patch.object(c, "get", return_value=[]):
             with self.assertRaises(clients.ApiError):
                 c.media_problems([r"D:\TV"], stop=lambda: True)
+
+    def test_arr_paths_sharing_the_key_are_dropped(self):
+        arr = clients.Arr("sonarr", "http://127.0.0.1:1", KEY, [("/tv", r"D:\TV")], "Sonarr", "c1")
+        self.assertEqual(arr.to_local(f"/tv/Show/{KEY[2:14]}.mkv"), "")
+        self.assertEqual(arr.to_local("/tv/Show/a.mkv"), os.path.join(r"D:\TV", "Show", "a.mkv"))
 
     def test_a_user_id_like_the_key_is_refused(self):
         c = clients.MediaBrowser("jellyfin", "http://127.0.0.1:1", KEY)

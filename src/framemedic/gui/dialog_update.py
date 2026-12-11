@@ -14,6 +14,12 @@ from .. import __version__, updater
 from .worker import run_job
 
 
+def separate_data_folder() -> bool:
+    """This copy keeps its data in its own folder (FRAMEMEDIC_HOME): its keys are kept apart from the copy you
+    use every day, so going back to a version before 0.3.0 (which reads those) isn't offered from it."""
+    return bool(os.environ.get("FRAMEMEDIC_HOME"))
+
+
 class UpdateDialog(QDialog):
     restart_requested = Signal(str)        # path of the exe to start after quitting
     quit_requested = Signal()              # the installer takes over: just close the app
@@ -183,7 +189,14 @@ class UpdateDialog(QDialog):
             # version being left isn't offered straight back as an update
             from .. import credstore, settings as settings_mod
             if updater.parse_version(self.info["version"]) < updater.parse_version("0.3.0"):
-                left = credstore.clear_old_names()     # versions before 0.3.0 must find no key they could misuse
+                if separate_data_folder():
+                    self._error("This copy uses its own data folder, so it can't go back to a version before 0.3.0 "
+                                "(that version would read the keys of the copy you use every day).")
+                    return
+                try:
+                    left = credstore.clear_old_names()  # versions before 0.3.0 must find no key they could misuse
+                except OSError as e:
+                    left = [str(e)]
                 if left:
                     self._error("Couldn't remove saved keys that an older version could read, so FrameMedic "
                                 "isn't going back. Try again, or remove FrameMedic's entries in Windows Credential "

@@ -1028,11 +1028,11 @@ def main() -> int:
         updater.cleanup_after_update()
     except Exception:
         pass
-    try:                                   # 0.3.0-beta.3's key records: move them where older versions can't read them
+    try:                                   # finish key clean-ups; drop saved folders that share a key
         from .. import credstore
         credstore.start_up(settings_mod)
-    except Exception:
-        pass
+    except Exception as e:
+        engine.log.warning("start-up key clean-up: %s", e)
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     # one window per user and data folder: starting FrameMedic again brings the open one (perhaps hidden
