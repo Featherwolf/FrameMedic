@@ -52,7 +52,7 @@ _MIGRATIONS = {
 }
 
 
-SCHEMA_VERSION = 8          # the last one-off repair below
+SCHEMA_VERSION = 9          # the last one-off repair below
 
 
 def _up_to_date(con) -> bool:
@@ -101,6 +101,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         _repair_v7(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 8:
         _repair_v8(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 9:
+        _repair_v9(con)
     con.commit()
     return con
 
@@ -136,6 +138,24 @@ def _repair_v8(con) -> None:
             st.pop("brake_checked")
             con.execute("UPDATE runs SET stats=? WHERE id=?", (json.dumps(st, default=str), r[0]))
     con.execute("PRAGMA user_version=8")
+
+
+def _repair_v9(con) -> None:
+    """Once: before 0.3.0-beta.9 an imported database's results looked like checks made here, so a
+    replacement verified then may rest on one. Every replacement verified but not yet cleared goes back to
+    waiting for a fresh deep check made here (its new copy is queued), and its quarantine period starts again
+    from that check. Nothing is deleted or moved by this."""
+    rows = con.execute("SELECT id, new_path FROM actions WHERE status='verified' AND imported IS NULL").fetchall()
+    for r in rows:
+        con.execute("UPDATE actions SET status='replaced', verified_at=NULL, verified_size=NULL, verified_mtime=NULL, "
+                    "verified_qid=NULL, note=COALESCE(note,'')||? WHERE id=?",
+                    ("; checked again after an update (an earlier version could count an imported result)", r[0]))
+        if r[1]:
+            # its result can't be told apart from an imported one, so it waits for a deep check made here
+            con.execute("UPDATE files SET imported=1 WHERE pkey=?", (key_of(r[1]),))
+            con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
+                        (now(), key_of(r[1])))
+    con.execute("PRAGMA user_version=9")
 
 
 FALSE_ALARM = "%Consider increasing the value for the 'analyzeduration'%"
@@ -373,6 +393,9 @@ def import_database(con, other_path: str) -> dict:
         con.execute("UPDATE files SET user_override=NULL WHERE pkey=? AND user_override='replace'", (k,))
         if "imported" in live_files:
             con.execute("UPDATE files SET imported=1 WHERE pkey=?", (k,))
+            # a problem found elsewhere is checked here first (it can't start a replacement until then)
+            con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL "
+                        "AND verdict IN ('corrupt','suspect')", (now(), k))
     con.commit()
     src.close()
     return counts

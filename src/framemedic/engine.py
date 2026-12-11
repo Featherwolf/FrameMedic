@@ -471,7 +471,8 @@ def check_unbraked_runs(con, ctx: Context, current_id: int | None = None) -> int
             nxt = con.execute("SELECT MIN(started) FROM runs WHERE started > ? AND imported IS NULL",
                               (r["started"],)).fetchone()[0]
             end = nxt or now()
-            n = max(n, con.execute("SELECT COUNT(*) FROM files WHERE verdict='corrupt' AND (verdict_at BETWEEN ? AND ? "
+            n = max(n, con.execute("SELECT COUNT(*) FROM files WHERE verdict='corrupt' AND imported IS NULL AND "
+                                   "(verdict_at BETWEEN ? AND ? "
                                    "OR deep_at BETWEEN ? AND ? OR probe_at BETWEEN ? AND ? OR hash_at BETWEEN ? AND ?)",
                                    (r["started"], end) * 4).fetchone()[0])
         total += n
@@ -1533,7 +1534,7 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         "SELECT pkey FROM actions WHERE status IN ('pending','failed','in_progress','held')")}
     paused_keys = {r[0] for r in con.execute("SELECT pkey FROM actions WHERE status='needs_attention'")}
     cands = [r for r in con.execute(
-        "SELECT * FROM files WHERE verdict='corrupt' AND mtime < ? AND queued IS NULL "
+        "SELECT * FROM files WHERE verdict='corrupt' AND mtime < ? AND queued IS NULL AND imported IS NULL "
         "ORDER BY (user_override IS NULL), mtime DESC", (agecut,))
         if r["pkey"] not in open_keys and (r["pkey"] not in paused_keys or r["user_override"] == "replace")]
     per_day = int(rc.get("max_per_day", 10))
