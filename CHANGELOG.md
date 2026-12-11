@@ -2,7 +2,7 @@
 
 ## 0.2.0
 
-A safety release, after four rounds of independent adversarial review of the code. Out of the box
+A safety release, after five rounds of independent adversarial review of the code. Out of the box
 nothing has changed: FrameMedic only reads your files until you turn on Auto-replace.
 
 **Replacing files: stricter rules**
@@ -13,7 +13,12 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
   the number of error messages must also fail a second, plain CPU decode before it's moved (if that
   decode can't read the file, nothing moves).
 - **A daily limit.** At most 10 automatic replacements in any 24 hours, across runs (Settings >
-  Replacement), whatever the reason, so even a kind of mistake nobody foresaw can't run far.
+  Replacement), whatever the reason, so even a kind of mistake nobody foresaw can't run far. Every
+  automatic attempt counts, also ones that were undone; files you mark yourself don't.
+- **A new copy is judged before anything else moves.** What a run's checks find about newly arrived
+  copies is recorded before its second round of replacements, and a copy still waiting for its check is
+  never picked for replacing. When you ask for another try, the exact download that brought the bad copy
+  is identified before anything moves, and only that one is blocklisted.
 - **A file can't be read? That's not damage.** A locked or busy file, a permission error or a share
   that dropped is now "couldn't read, will try again", never "corrupt". The same goes for a check of
   the end of a file that timed out.
@@ -47,12 +52,14 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
 - **Deleting old copies.** A quarantined original is deleted only once its replacement arrived,
   passed a check made *after* it arrived, and the quarantine period has passed since then, and only if
   the replacement is still in the library, unchanged and good at that moment (the exact file that
-  passed: if another file takes its place, it has to pass its own check and the period starts again).
+  passed, by a fingerprint of its first and last megabyte: if another file takes its place, it has to
+  pass its own check and the period starts again). The quarantined copy must also still be the one
+  FrameMedic put there.
   Never while the safety brake is on.
 - **Ready to delete.** On the Replacements page, tick quarantined files (or Select all) and press *Ready
   to delete* to remove them for good now instead of after the quarantine period. Whether each has a good
-  replacement in the library is checked at that moment; any that don't need a separate confirmation,
-  and are checked again when they're actually deleted. Each deletion goes in the deletion log.
+  replacement in the library is checked at that moment; for any that don't, you choose: delete all,
+  only those with a good replacement, or cancel. They're checked again when they're actually deleted. Each deletion goes in the deletion log.
 - **Several episodes in one file.** A replacement counts as arrived only when every episode the old
   file held has a file, and such originals are never deleted automatically. Every deletion is written to a new **deletion log** (Replacements >
   Deletion log).
@@ -100,7 +107,7 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
 - Junk files can be moved to a quarantine folder on another drive; tidying quarantine only removes
   empty folders FrameMedic made, and never follows links.
 - What's new shows the notes when moving between betas and to the final release.
-- Old update downloads are cleaned up.
+- Old update downloads are cleaned up (only FrameMedic's own files, never links).
 - A stop request sent just as a run started could be lost.
 - Paths with curly apostrophes (’) could break setting up the scheduled task.
 - A scan in another Windows session is now seen by the installer and uninstaller.

@@ -181,11 +181,35 @@ class TestNewWindows(unittest.TestCase):
         self.assertEqual(len(page.ticked), 1)
         asked = []
         with mock.patch("framemedic.gui.page_replacements.confirm", lambda *a: asked.append(a[2]) or True), \
+                mock.patch("framemedic.gui.page_replacements.choose", lambda *a: 0), \
                 mock.patch("framemedic.gui.page_replacements.info"):
             page.ready_to_delete()
         self.assertIn("can't be undone", asked[0])
         self.assertEqual(con.execute("SELECT COUNT(*) FROM actions WHERE status='purged'").fetchone()[0], 1)
         self.assertEqual(page.q.rowCount(), 2)
+
+    def test_cancel_in_the_second_question_deletes_nothing(self):
+        import time as _t
+        from framemedic import engine, settings, store
+        from framemedic.gui import page_replacements
+        con = store.connect()
+        _KEEP.append(con)
+        q = os.path.join(tempfile.mkdtemp(prefix="fm-q2-"), "f.mkv")
+        with open(q, "wb") as fh:
+            fh.write(b"x" * 100)
+        con.execute("INSERT INTO actions(pkey, path, label, status, quarantine_path, created, updated) "
+                    "VALUES('f', 'f', 'F', 'pending', ?, ?, ?)", (q, _t.time(), _t.time()))
+        con.commit()
+        page = page_replacements.ReplacementsPage(lambda: con, lambda: engine.Context(settings.load()))
+        _KEEP.append(page)
+        page.reload()
+        page._q_select_all(True)
+        with mock.patch("framemedic.gui.page_replacements.confirm", lambda *a: True), \
+                mock.patch("framemedic.gui.page_replacements.choose", lambda *a: None), \
+                mock.patch("framemedic.gui.page_replacements.info"):
+            page.ready_to_delete()
+        self.assertTrue(os.path.exists(q))
+        self.assertIsNone(con.execute("SELECT delete_requested FROM actions").fetchone()[0])
 
     def test_deletion_log_opens(self):
         from framemedic import engine, paths, settings, store

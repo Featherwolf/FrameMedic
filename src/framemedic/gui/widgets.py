@@ -323,6 +323,21 @@ def confirm(parent, title: str, text: str, ok: str = "Continue") -> bool:
     return box.clickedButton() is b_ok
 
 
+def choose(parent, title: str, text: str, options: list[str]) -> int | None:
+    """Ask with several answers; returns the index of the one picked, or None for Cancel / closing the box."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Warning)
+    box.setWindowTitle(title)
+    box.setText(text)
+    buttons = [box.addButton(o, QMessageBox.AcceptRole) for o in options]
+    cancel = box.addButton("Cancel", QMessageBox.RejectRole)
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    box.exec()
+    clicked = box.clickedButton()
+    return buttons.index(clicked) if clicked in buttons else None
+
+
 def info(parent, title: str, text: str):
     QMessageBox.information(parent, title, text)
 

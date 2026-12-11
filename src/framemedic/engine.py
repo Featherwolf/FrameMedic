@@ -14,7 +14,7 @@ import time
 
 from . import APP_ID, active_hours, checks, credstore, paths, proc, settings as settings_mod, smart, store
 from .clients import ApiError, Arr, Plex
-from .util import fmt_ts, key_of, now
+from .util import fmt_ts, key_of, now, quick_id
 
 log = logging.getLogger("framemedic")
 
@@ -145,6 +145,10 @@ def sync_inventory(con, ctx: Context) -> dict:
     t0 = now()
     offline = []
     for root in cfg["general"]["roots"]:
+        if settings_mod.folder_overlap({"connections": [], "folders": [], "replace": cfg["replace"]}, root):
+            offline.append(root)
+            log.warning("library folder %s is inside a quarantine folder - not scanning it", root)
+            continue
         try:
             with os.scandir(root) as it:
                 empty = not any(True for _ in it)
@@ -816,10 +820,16 @@ def _put_back(con, a, note_ok: str) -> str:
     (a new copy arrived), keep the original in quarantine, visible and restorable."""
     q, orig = a["quarantine_path"], a["path"]
     if q and os.path.exists(orig):
-        import glob
-        for part in glob.glob(glob.escape(q) + ".*partial"):     # a copy cut off part-way; the original is in place
+        import re
+        folder, base = os.path.split(q)
+        own = re.compile(re.escape(base) + r"(\.\d+)?\.partial")       # FrameMedic's exact temporary names
+        try:
+            leftovers = [n for n in os.listdir(folder) if own.fullmatch(n)]
+        except OSError:
+            leftovers = []
+        for n in leftovers:                   # a copy cut off part-way; the original is still in place
             try:
-                os.remove(part)
+                os.remove(os.path.join(folder, n))
             except OSError:
                 pass
     if not q or not os.path.exists(q):
@@ -957,7 +967,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         checked_after = f and (f["deep_at"] or 0) >= arrived      # the verdict is about the new file
         if f and checked_after and f["verdict"] == "ok":
             con.execute("UPDATE actions SET status='verified', verified_at=?, verified_size=?, verified_mtime=?, "
-                        "updated=? WHERE id=?", (now(), f["size"], f["mtime"], now(), a["id"]))
+                        "verified_qid=?, updated=? WHERE id=?",
+                        (now(), f["size"], f["mtime"], quick_id(a["new_path"]), now(), a["id"]))
             log.info("action %d: the new copy passed its check: %s", a["id"], a["new_path"])
         elif f and max(f["probe_at"] or 0, f["deep_at"] or 0, f["hash_at"] or 0) >= arrived and \
                 f["verdict"] == "corrupt":
@@ -1007,6 +1018,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             # another file took its place: it has to pass its own check, and the period starts again
             con.execute("UPDATE actions SET status='replaced', verified_at=NULL, arrived_at=?, updated=? WHERE id=?",
                         (now(), now(), a["id"]))
+            con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
+                        (now(), key_of(good["new_path"] or "")))
         if not fine:                          # it must still be there, unchanged and good, right now
             if why == "gone" and a["status"] == "verified":
                 con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? "
@@ -1015,6 +1028,11 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             log.info("action %d: not deleting the original yet: the replacement is %s", a["id"], why)
             continue
         q = a["quarantine_path"]
+        if os.path.exists(q) and not _quarantine_unchanged(con, a):
+            con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? WHERE id=?",
+                        ("; the file in quarantine isn't the one FrameMedic put there, so it wasn't deleted",
+                         now(), a["id"]))
+            continue
         try:
             if os.path.exists(q):
                 log.info("deleting %s (quarantine period over)", q)
@@ -1052,7 +1070,23 @@ def _replacement_still_fine(con, a) -> tuple[bool, str]:
             return False, "changed since its check"       # checked before 0.2: it has to pass again
         if st.st_size != a["verified_size"] or abs(st.st_mtime - (a["verified_mtime"] or 0)) > 1:
             return False, "changed since its check"       # not the exact file that passed
+    if "verified_qid" in keys and a["verified_qid"] and quick_id(p) != a["verified_qid"]:
+        return False, "changed since its check"           # same size and time, but a different file
     return True, ""
+
+
+def _quarantine_unchanged(con, a) -> bool:
+    """Is the file in quarantine still the one FrameMedic put there? (Recorded when it was moved; for
+    older entries, recorded the first time it's seen.)"""
+    q = a["quarantine_path"]
+    qid = quick_id(q)
+    if qid is None:
+        return False
+    keys = a.keys() if hasattr(a, "keys") else a
+    if "quarantine_qid" in keys and a["quarantine_qid"]:
+        return qid == a["quarantine_qid"]
+    con.execute("UPDATE actions SET quarantine_qid=? WHERE id=?", (qid, a["id"]))
+    return True
 
 
 def deletion_risk(con, a) -> str:
@@ -1069,6 +1103,8 @@ def deletion_risk(con, a) -> str:
         if not fine:
             return f"its replacement is {why}"
         return "it held several episodes; check each has a new copy" if multi else ""
+    if multi:
+        return "it held several episodes; check each one has a new copy"
     if a["status"] == "superseded":
         good = next((g for g in con.execute(
             "SELECT * FROM actions WHERE item_key=? AND id>? AND status IN ('verified','purged') "
@@ -1153,12 +1189,14 @@ def release_brake() -> bool:
         with open(p, encoding="utf-8") as fh:
             sigs = [ln[len("signature: "):].strip() for ln in fh if ln.startswith("signature: ")]
         if sigs:
-            acc = {sig: now() for sig in brake_acknowledged()}
-            acc.update({sig: now() for sig in sigs})
-            tmp = os.path.join(paths.sub("state"), "brake-accepted.json.tmp")
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(acc, fh, indent=1)
-            os.replace(tmp, os.path.join(paths.sub("state"), "brake-accepted.json"))
+            brake_acknowledged()                  # converts an old list once
+            try:
+                with open(os.path.join(paths.sub("state"), "brake-accepted.json"), encoding="utf-8") as fh:
+                    acc = dict(json.load(fh))
+            except (OSError, ValueError, TypeError):
+                acc = {}
+            acc.update({sig: now() for sig in sigs if sig not in acc})    # others keep their own time
+            _write_accepted(acc)
     except OSError:
         pass
     os.remove(p)
@@ -1212,8 +1250,11 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         "ORDER BY (user_override IS NULL), mtime DESC", (agecut,))
         if r["pkey"] not in open_keys and (r["pkey"] not in paused_keys or r["user_override"] == "replace")]
     per_day = int(rc.get("max_per_day", 10))
-    today = con.execute("SELECT COUNT(*) FROM actions WHERE created > ? AND status NOT IN ('rolled_back') "
-                        "AND (stage IS NULL OR stage <> 'start')", (now() - 86400,)).fetchone()[0]
+    today = con.execute("SELECT COUNT(*) FROM actions WHERE auto_attempt > ?", (now() - 86400,)).fetchone()[0]
+    # new copies still waiting for their own check are never picked (they're judged by the follow-up)
+    awaiting = {key_of(r[0]) for r in con.execute("SELECT new_path FROM actions WHERE status='replaced' "
+                                                   "AND new_path IS NOT NULL")}
+    cands = [r for r in cands if r["pkey"] not in awaiting or r["user_override"] == "replace"]
     stamp = dt.date.today().isoformat()
     outcomes: list[dict] = []
     done = 0
@@ -1245,7 +1286,8 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                     continue
                 done += 1
                 today += 1
-                outcomes.append({**o, **hold_one(con, ctx, f, reason, stamp), "attempted": True})
+                outcomes.append({**o, **hold_one(con, ctx, f, reason, stamp, auto=f["user_override"] != "replace"),
+                                 "attempted": True})
             else:
                 outcomes.append({**o, "outcome": "reported",
                                  "note": "not replaced: no Sonarr/Radarr connection for this folder (report only)"})
@@ -1315,7 +1357,8 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             continue
         done += 1                       # the attempt counts against the limit whatever happens next
         today += 1
-        res = replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp)
+        res = replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp,
+                          auto=f["user_override"] != "replace")
         outcomes.append({**o, **res, "attempted": True})
     return outcomes
 
@@ -1432,9 +1475,19 @@ def brake_acknowledged() -> list[str]:
             data = json.load(fh)
     except (OSError, ValueError):
         return []
-    if isinstance(data, list):                # beta.3 kept a plain list
-        return list(data)
+    if isinstance(data, list):                # beta.3 kept a plain list: those count from today
+        data = {sig: now() for sig in data}
+        _write_accepted(data)
     return [sig for sig, t in data.items() if now() - float(t) < 30 * 86400]
+
+
+def _write_accepted(data: dict) -> None:
+    import tempfile
+    d = paths.sub("state")
+    fd, tmp = tempfile.mkstemp(prefix="brake-accepted-", suffix=".tmp", dir=d)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=1)
+    os.replace(tmp, os.path.join(d, "brake-accepted.json"))
 
 
 def _arr_changed(arr, m, f) -> str:
@@ -1457,11 +1510,14 @@ def _arr_changed(arr, m, f) -> str:
     return ""
 
 
-def hold_one(con, ctx, f, reason, stamp) -> dict:
+def hold_one(con, ctx, f, reason, stamp, auto: bool = False) -> dict:
     """No Sonarr/Radarr to replace it: move the file into quarantine and leave it there (never deleted)."""
     qpath = unique_path(quarantine_path_for(ctx.cfg, f["path"], stamp))
     # recorded before the move, so an interruption can always be finished or undone
     aid = _record(con, f, None, "", reason, qpath, "in_progress", 1, "", f"hold:{f['pkey']}", stage="quarantining")
+    if auto:
+        con.execute("UPDATE actions SET auto_attempt=? WHERE id=?", (now(), aid))
+        con.commit()
     try:
         mark_quarantine_dir(ctx.cfg, qpath)
         safe_move(f["path"], qpath)
@@ -1479,19 +1535,29 @@ def hold_one(con, ctx, f, reason, stamp) -> dict:
     except OSError:
         pass
     note = "held in quarantine: no Sonarr/Radarr to replace it. Restore it, or replace it yourself"
-    con.execute("UPDATE actions SET status='held', stage='held', note=?, updated=? WHERE id=?", (note, now(), aid))
+    con.execute("UPDATE actions SET status='held', stage='held', note=?, quarantine_qid=?, updated=? WHERE id=?",
+                (note, quick_id(qpath), now(), aid))
     con.execute("DELETE FROM files WHERE pkey=?", (f["pkey"],))
     con.commit()
     log.warning("HELD in quarantine %s -> %s (%s)", f["path"], qpath, reason)
     return {"outcome": "held", "note": note}
 
 
-def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp) -> dict:
+def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, auto: bool = False) -> dict:
     """One replacement as a journaled sequence: quarantine -> (blocklist) -> delete in Sonarr/Radarr ->
     search. The stage is saved before each step so an interruption can be rolled back or finished.
     Sonarr/Radarr is only ever asked to delete a record whose file is already safely in quarantine."""
     qpath = unique_path(quarantine_path_for(ctx.cfg, f["path"], stamp))
+    grab = None
+    if strikes:                         # which download is it? looked up while the file is still in place
+        try:
+            grab = arr.find_grab(f["path"], m["parent_id"], m["item_ids"]) if hasattr(arr, "find_grab") else "legacy"
+        except ApiError as e:
+            grab = f"couldn't look up its download ({e}), so nothing was blocklisted"
     aid = _record(con, f, m, conn_id, reason, qpath, "in_progress", strikes + 1, "", item_key, stage="start")
+    if auto:
+        con.execute("UPDATE actions SET auto_attempt=? WHERE id=?", (now(), aid))
+        con.commit()
 
     def set_stage(s):
         con.execute("UPDATE actions SET stage=?, updated=? WHERE id=?", (s, now(), aid))
@@ -1508,6 +1574,8 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp) 
         mark_quarantine_dir(ctx.cfg, qpath)
         safe_move(f["path"], qpath)
         set_stage("quarantined")
+        con.execute("UPDATE actions SET quarantine_qid=? WHERE id=?", (quick_id(qpath), aid))
+        con.commit()
     except SourceNotRemoved as e:
         return _move_incomplete(con, aid, qpath, e)
     except OSError as e:
@@ -1517,9 +1585,14 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp) 
         _put_back(con, a, "the move to quarantine didn't complete; nothing was deleted")
         con.commit()
         return {"outcome": "error", "note": "the move to quarantine didn't complete; nothing was deleted"}
-    if strikes:                         # you asked for another try: the bad release is blocklisted first
+    if strikes:                         # you asked for another try: the exact bad download is blocklisted
         try:
-            note.append(arr.blocklist_release_of(f["path"], m["parent_id"], m["item_ids"]))
+            if grab == "legacy":
+                note.append(arr.blocklist_release_of(f["path"], m["parent_id"], m["item_ids"]))
+            elif isinstance(grab, dict):
+                note.append(arr.mark_failed(grab))
+            else:
+                note.append(grab or "couldn't identify its download, so nothing was blocklisted")
         except ApiError as e:
             note.append(f"blocklisting failed: {e}")
     # right before the delete: the record must still be this file, nothing may have started downloading,
@@ -1615,8 +1688,8 @@ def request_deletion(con, ctx: Context, ids: list[int], risky_ok: list[int] | No
         return {"deleted": 0, "waiting": 0, "failed": []}
     con.execute(f"UPDATE actions SET delete_requested=?, delete_risk_ok=NULL WHERE id IN ({','.join('?' * len(marks))}) "
                 f"AND quarantine_path IS NOT NULL AND status NOT IN {QUARANTINE_OPEN}", (now(), *marks))
-    for i in risky_ok or []:              # you confirmed these even without a good replacement
-        con.execute("UPDATE actions SET delete_risk_ok=1 WHERE id=?", (int(i),))
+    for i in set(int(x) for x in risky_ok or []) & set(marks):     # consent only for what you ticked
+        con.execute("UPDATE actions SET delete_risk_ok=1 WHERE id=?", (i,))
     con.commit()
     try:
         lock = RunLock(wait=2)
@@ -1647,6 +1720,11 @@ def delete_requested(con, ctx: Context) -> dict:
             if not os.path.exists(q):
                 con.execute("UPDATE actions SET status='purged', note=COALESCE(note,'')||?, updated=? WHERE id=?",
                             ("; was already gone from quarantine", now(), a["id"]))
+                continue
+            if not _quarantine_unchanged(con, a):
+                con.execute("UPDATE actions SET delete_requested=NULL, note=COALESCE(note,'')||?, updated=? WHERE id=?",
+                            ("; not deleted: the file in quarantine isn't the one FrameMedic put there", now(), a["id"]))
+                out["kept"].append(a["id"])
                 continue
             if os.path.exists(q):
                 os.remove(q)
@@ -1685,7 +1763,7 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
         if not os.path.exists(q):
             raise ValueError(f"The quarantined file is gone: {q}")
         dest = orig
-        unsettled = a["stage"] == "deleting" and a["status"] == "needs_attention"
+        unsettled = a["stage"] == "deleting"      # the delete's outcome was never settled
         if os.path.exists(dest) or unsettled:     # never where an unfinished delete could still reach it
             base, ext = os.path.splitext(orig)
             dest, n = f"{base}.restored{ext}", 2
@@ -1878,6 +1956,9 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             if mode == "replace":
                 apply_brake(ctx, len(stats["new_corrupt"]))
             used = sum(1 for o in outcomes if o.get("attempted"))
+            if mode == "replace" and not budget.expired():
+                # what this run's checks found about new copies is recorded before anything else moves
+                follow_up_actions(con, ctx, purge=False)
             if not budget.expired():
                 try:
                     ctx.progress("replace", 0, 0, "Planning replacements")
