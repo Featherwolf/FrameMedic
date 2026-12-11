@@ -60,7 +60,7 @@ class _Rules(_HomeCase):
         engine.sync_inventory(self.con, self.ctx)
         self.con.execute("UPDATE files SET probe_status='ok', probe_at=?, deep_status='corrupt', deep_at=?, "
                          "deep_detail='decode errors'", (time.time(), time.time()))
-        self.con.execute("UPDATE files SET local_deep_at=deep_at")   # a check made on this PC
+        _testenv.mark_checked_here(self.con)                 # a deep check made on this PC
         for r in self.con.execute("SELECT * FROM files").fetchall():
             store.refresh_verdict(self.con, r["pkey"])
         self.con.commit()
@@ -177,18 +177,18 @@ class TestDeletion(_Rules):
         engine.follow_up_actions(self.con, self.ctx)                # arrived
         return a, new
 
-    def test_only_after_the_new_copy_passed_a_check_made_after_it_arrived(self):
+    def test_only_after_the_new_copy_passed_a_deep_check_of_that_exact_file(self):
         a, new = self._replaced()
         self.assertEqual(self.con.execute("SELECT status FROM actions").fetchone()[0], "replaced")
-        # an old "ok" verdict from before the arrival doesn't count
+        # an "ok" from a check of another file that was at this path doesn't count
         self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
                          "VALUES(?,?,?,?,?,'ok','ok',1,'ok')", (key_of(new), new, self.lib, 2000, time.time()))
-        self.con.execute("UPDATE files SET local_deep_at=deep_at")   # a check made on this PC
+        _testenv.mark_checked_here(self.con, qid="another file")
         self.con.commit()
         engine.follow_up_actions(self.con, self.ctx)
         self.assertEqual(self.con.execute("SELECT status FROM actions").fetchone()[0], "replaced")
         self.con.execute("UPDATE files SET deep_at=? WHERE pkey=?", (time.time() + 1, key_of(new)))
-        self.con.execute("UPDATE files SET local_deep_at=deep_at")   # a check made on this PC
+        _testenv.mark_checked_here(self.con)                 # a deep check of this file, made on this PC
         self.con.commit()
         engine.follow_up_actions(self.con, self.ctx)
         row = self.con.execute("SELECT status, verified_at FROM actions").fetchone()
