@@ -88,6 +88,15 @@
   it was being prepared. *Ready to delete* asks Sonarr/Radarr again, at the moment of deleting, that the
   replacement is still the item's file. A file held in quarantine after an interruption can be restored.
 - **An unreadable record from Sonarr/Radarr** skips that item instead of stopping the run.
+- **Ready to delete** holds the replacement and checks it once more at the moment of deleting; Sonarr/Radarr
+  must name exactly the episode or movie asked for before anything changes there; a rollback moves back
+  only the exact file FrameMedic moved; and *Move to quarantine* for junk moves only the file as it was listed.
+- **Tools are programs.** ffmpeg, ffprobe and smartctl must be the `.exe` itself: a `.cmd` or `.bat` wrapper
+  is no longer used (a file name with `&` in it could have been read as a command).
+- **The installer's own files** are named `FrameMedic-LICENSE.txt` and `FrameMedic-THIRD_PARTY_NOTICES.md`,
+  so it never replaces another program's `LICENSE` in a folder you chose.
+- **Connection checks never show or keep your server's address** in their messages (it can hold a sign-in
+  value); folder and release names a server sends are checked against every key you've saved.
 - **A failing drive is never hidden:** when Windows and smartctl disagree about a disk, the worse report
   counts, and one of them failing to answer never hides what the other found.
 - **Opening FrameMedic while a scan runs.** The window no longer fails with "database is locked" when a
