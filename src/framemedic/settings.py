@@ -106,7 +106,10 @@ DEFAULTS: dict = {
         "max_per_run": 5,
         # automatic replacements in any 24 hours, across runs (files you mark yourself don't count)
         "max_per_day": 10,
-        "abort_if_new_corrupt_over": 25,
+        # the safety brake: on unless you switch it off (Settings > Replacement)
+        "brake_enabled": True,
+        "abort_if_new_corrupt_over": 25,         # a run finds more new corrupt files than this
+        "brake_same_message_files": 3,           # this many files flagged only for the same kind of message
         "min_age_hours": 6,
         "max_strikes": 2,
         "replacement_timeout_hours": 96,

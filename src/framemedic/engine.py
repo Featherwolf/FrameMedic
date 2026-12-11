@@ -90,7 +90,7 @@ class Context:
     def validate(self) -> None:
         if not self.tools["ffprobe"] or not self.tools["ffmpeg"]:
             raise SetupError("ffmpeg and ffprobe were not found. Install FFmpeg (for example "
-                             "'winget install Gyan.FFmpeg') or set their location in Settings > Tools.")
+                             "'winget install Gyan.FFmpeg') or set their location in Settings > App > Tools.")
         if not self.cfg["general"]["roots"]:
             raise SetupError("No library folders yet. Add a Sonarr or Radarr connection, or a folder, in "
                              "Connections.")
@@ -1483,8 +1483,16 @@ def brake_text() -> str:
         return ""
 
 
+def brake_on(ctx: Context) -> bool:
+    """The safety brake is in use (Settings > Replacement). Switched off, no new brake is set; a brake that's
+    already on stays on until you release it, and every other protection still applies."""
+    return bool(ctx.cfg["replace"].get("brake_enabled", True))
+
+
 def apply_brake(ctx: Context, new_corrupt: int) -> bool:
     """Set the safety brake if this run found suspiciously many new corrupt files."""
+    if not brake_on(ctx):
+        return False
     limit = ctx.cfg["replace"]["abort_if_new_corrupt_over"]
     if new_corrupt <= limit:
         return False
@@ -1726,9 +1734,12 @@ def signature(detail: str | None) -> str:
 
 
 def signature_brake(con, ctx: Context) -> str:
-    """Before anything is replaced: if 3 or more files are flagged only for error messages and the messages
-    are the same kind, that's far more likely a checking problem than damage. Put on the safety brake
+    """Before anything is replaced: if enough files (3 by default) are flagged only for error messages and the
+    messages are the same kind, that's far more likely a checking problem than damage. Put on the safety brake
     (once per kind of message: releasing the brake accepts that kind)."""
+    if not brake_on(ctx):
+        return ""
+    need = max(2, int(ctx.cfg["replace"].get("brake_same_message_files", 3) or 3))
     rows = con.execute("SELECT pkey, deep_detail FROM files WHERE verdict='corrupt' AND deep_status='corrupt' "
                        "AND deep_detail GLOB '[0-9]* decode errors*' AND user_override IS NULL").fetchall()
     groups: dict[str, int] = {}
@@ -1738,7 +1749,7 @@ def signature_brake(con, ctx: Context) -> str:
             groups[sig] = groups.get(sig, 0) + 1
     ack = set(brake_acknowledged())
     for sig, n in sorted(groups.items(), key=lambda kv: -kv[1]):
-        if n >= 3 and sig not in ack:
+        if n >= need and sig not in ack:
             msg = (f"Safety brake: {n} files are flagged only for the same kind of error message (\"{sig[:90]}\"). "
                    "That's more likely a checking problem than damage, so nothing is replaced until you've looked "
                    "at a few of them and released the brake.")
@@ -2323,7 +2334,7 @@ def quarantine_junk(cfg, path: str) -> str:
 def check_one(ctx: Context, path: str, dense: bool = False) -> dict:
     """Check a single file (not stored). For the 'Check a file' tool."""
     if not ctx.tools["ffprobe"] or not ctx.tools["ffmpeg"]:
-        raise SetupError("ffmpeg and ffprobe were not found; set their location in Settings > Tools.")
+        raise SetupError("ffmpeg and ffprobe were not found; set their location in Settings > App > Tools.")
     p = checks.probe(ctx.cfg, path)
     out = {"probe": p}
     if p["status"] in ("ok", "suspect"):

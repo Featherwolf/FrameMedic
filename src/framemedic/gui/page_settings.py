@@ -14,52 +14,8 @@ from .widgets import FormCard, confirm, error, info, page_header, page_scroll
 from .worker import run_job
 
 # (section, key, kind, label, help, extra)
-SPEC = {
-    "Checks": [
-        ("checks", "deep_segments", "int", "Samples per file", "Short segments decoded across each file, plus one near the end.", (1, 60)),
-        ("checks", "deep_segments_new", "int", "Samples per new file", "Recently added files get a closer look.", (1, 120)),
-        ("checks", "segment_seconds", "int", "Seconds per sample", "How long each decoded sample is.", (2, 60)),
-        ("checks", "new_file_days", "int", "A file counts as new for (days)", "New files are checked first.", (0, 365)),
-        ("checks", "min_file_age_minutes", "int", "Skip files changed in the last (minutes)", "They may still be importing.", (0, 1440)),
-        ("checks", "hwaccel", "device", "Decode video on", "A GPU uses much less CPU. Falls back to the CPU "
-         "automatically if it can't decode a file.", None),
-        ("checks", "hwaccel_min_height", "int", "Use the GPU from this video height", "Smaller video is faster on the CPU.", (0, 4320)),
-        ("checks", "decode_threads", "int", "CPU threads per check", "Only used when a file is decoded on the CPU.", (1, 16)),
-    ],
-    "Tolerances": [
-        ("thresholds", "deep_errors_corrupt", "int", "Decode errors that mean corrupt", "Across all samples of a file. Clean files score 0-6.", (1, 10000)),
-        ("thresholds", "deep_errors_suspect", "int", "Decode errors that mean suspect", "Suspect files are reported, never replaced automatically.", (1, 10000)),
-        ("thresholds", "min_frame_ratio", "float", "Minimum share of frames per sample", "Below this, a sample counts as damaged.", (0.05, 1.0)),
-        ("thresholds", "audio_errors_forgiven_per_segment", "int", "Audio errors forgiven per sample", "Audio decoders complain once or twice right after a jump.", (0, 20)),
-        ("thresholds", "min_duration_seconds", "int", "Minimum duration (seconds)", "Shorter (or no duration) means corrupt.", (0, 3600)),
-        ("thresholds", "require_audio", "bool", "A file without audio is corrupt", "Otherwise it's only suspect.", None),
-        ("thresholds", "ignore_patterns", "lines", "Ignore these ffmpeg messages", "One per line; harmless messages that aren't counted.", None),
-    ],
-    "Replacement": [
-        ("replace", "max_per_run", "int", "Files replaced per run", "The rest wait for the next run. 0 = none.", (0, 1000)),
-        ("replace", "max_per_day", "int", "Files replaced per day, at most",
-         "Across all runs in any 24 hours. Limits the damage if a check ever goes wrong.", (0, 10000)),
-        ("replace", "abort_if_new_corrupt_over", "int", "Safety brake: new corrupt files in one run", "More usually means a drive problem. Replacements pause until you release the brake.", (1, 100000)),
-        ("replace", "min_age_hours", "int", "Don't replace files changed in the last (hours)", "Gives a fresh download time to settle before it can be replaced.", (0, 720)),
-        ("replace", "max_strikes", "int", "Give up after this many bad copies", "The bad release is blocklisted after the first repeat.", (1, 10)),
-        ("replace", "replacement_timeout_hours", "int", "Flag if no replacement arrives within (hours)", "The replacement is then listed under Needs attention.", (1, 2000)),
-        ("replace", "quarantine_days", "int", "Keep quarantined files for (days)", "Counted from when the new copy passed its own check.", (0, 3650)),
-        ("replace", "without_arr", "combo", "Broken files in folders without Sonarr/Radarr",
-         "They can't be replaced. Held files are never deleted.",
-         [("report", "Report only"), ("quarantine", "Hold in quarantine")]),
-        ("report", "my_sites", "lines", "Your indexer and tracker sites",
-         "One per line, e.g. https://indexer.example. Report broken download opens a site only if it's listed here.",
-         {"height": 64, "placeholder": "https://indexer.example"}),
-    ],
-    "Silent corruption (checksums)": [
-        ("fingerprint", "enabled", "bool", "Keep a checksum of every file that passed its checks",
-         "Detects silent corruption later. Reads each file once, at low priority.", None),
-        ("fingerprint", "verify_days", "int", "Re-verify checksums every (days)", "0 = never re-verify.", (0, 3650)),
-        ("fingerprint", "changed_verdict", "combo", "A changed checksum on an unmodified file is",
-         "The content changed although nothing modified the file (bitrot).",
-         [("suspect", "Suspect (report only)"), ("corrupt", "Corrupt (replace automatically)")]),
-    ],
-    "Content checks": [
+PRIORITIES = [("below_normal", "Below normal (recommended)"), ("idle", "Idle (slowest)")]
+CONTENT = [
         ("content", "detect_black", "bool", "Flag a black picture", "When the picture is black in most samples.", None),
         ("content", "detect_frozen", "bool", "Flag a frozen picture", "When the picture doesn't change in most samples.", None),
         ("content", "detect_silence", "bool", "Flag silent audio", "When the audio is silent in most samples.", None),
@@ -68,46 +24,114 @@ SPEC = {
         ("runtime", "suspect_below", "float", "Suspect below this share of the runtime", "0.50 = shorter than half the expected runtime.", (0.05, 1.0)),
         ("runtime", "corrupt_below", "float", "Corrupt below this share of the runtime", "0.25 = shorter than a quarter of the expected runtime.", (0.0, 1.0)),
         ("checks", "zero_blocks_sampled", "int", "Blocks read to spot zero-filled data", "Finds unwritten data from incomplete downloads. 0 = off.", (0, 256)),
-    ],
-    "Junk & leftovers": [
+]
+TOLERANCES = [
+        ("thresholds", "deep_errors_corrupt", "int", "Decode errors that mean corrupt", "Across all samples of a file. Clean files score 0-6.", (1, 10000)),
+        ("thresholds", "deep_errors_suspect", "int", "Decode errors that mean suspect", "Suspect files are reported, never replaced automatically.", (1, 10000)),
+        ("thresholds", "min_frame_ratio", "float", "Minimum share of frames per sample", "Below this, a sample counts as damaged.", (0.05, 1.0)),
+        ("thresholds", "audio_errors_forgiven_per_segment", "int", "Audio errors forgiven per sample", "Audio decoders complain once or twice right after a jump.", (0, 20)),
+        ("thresholds", "min_duration_seconds", "int", "Minimum duration (seconds)", "Shorter (or no duration) means corrupt.", (0, 3600)),
+        ("thresholds", "require_audio", "bool", "A file without audio is corrupt", "Otherwise it's only suspect.", None),
+        ("thresholds", "ignore_patterns", "lines", "Ignore these ffmpeg messages", "One per line; harmless messages that aren't counted.", None),
+]
+CHECKSUMS = [
+        ("fingerprint", "enabled", "bool", "Keep a checksum of every file that passed its checks",
+         "Detects silent corruption later. Reads each file once, at low priority.", None),
+        ("fingerprint", "verify_days", "int", "Re-verify checksums every (days)", "0 = never re-verify.", (0, 3650)),
+        ("fingerprint", "changed_verdict", "combo", "A changed checksum on an unmodified file is",
+         "The content changed although nothing modified the file (bitrot).",
+         [("suspect", "Suspect (report only)"), ("corrupt", "Corrupt (replace automatically)")]),
+]
+JUNK = [
         ("junk", "enabled", "bool", "Look for junk and leftovers in library folders",
          "Programs, shortcuts and partial downloads. Nothing is moved automatically.", None),
-    ],
-    "Window & tips": [
+]
+WINDOW = [
         ("ui", "close_to_tray", "bool", "Keep running in the notification area when the window is closed",
          "Scans keep going. Right-click the icon near the clock to open or quit.", None),
         ("ui", "theme", "combo", "Appearance", "Switches straight away.",
          [("system", "Follow Windows"), ("light", "Light"), ("dark", "Dark")]),
         ("ui", "show_tips", "bool", "Show tips in the Setup check",
          "Problems and warnings always show.", None),
-    ],
-    "Updates": [
+]
+UPDATES = [
         ("updates", "check_on_start", "bool", "Check for new versions at start-up",
          "Once a day at most. Nothing installs without asking.", None),
         ("updates", "include_betas", "bool", "Include beta versions",
          "Get test versions before their final release. They may have rough edges.", None),
+]
+SPEC = {
+    # --- Schedule: when FrameMedic works, and how hard
+    "Speed and load": [
+        ("schedule", "workers", "int", "Files checked at once", "2 is gentle on spinning disks.", (1, 16)),
+        ("schedule", "priority", "combo", "Priority", "Windows priority of the checks, so the PC stays responsive.", PRIORITIES),
+        ("checks", "hwaccel", "device", "Decode video on", "A GPU uses much less CPU. Falls back to the CPU "
+         "automatically if it can't decode a file.", None),
+        ("checks", "hwaccel_min_height", "int", "Use the GPU from this video height", "Smaller video is faster on the CPU.", (0, 4320)),
+        ("checks", "decode_threads", "int", "CPU threads per check", "Only used when a file is decoded on the CPU.", (1, 16)),
+        ("schedule", "pause_while_plex_transcoding", "bool", "Pause while a media server is transcoding", "Plex, Jellyfin or Emby, when connected.", None),
     ],
     "Re-checking": [
         ("recheck", "suspect_days", "int", "Re-check suspect files every (days)", "0 = never.", (0, 3650)),
         ("recheck", "ok_days", "int", "Re-check OK files every (days)", "New random sample points each time. 0 = never.", (0, 3650)),
     ],
-    "Performance": [
-        ("schedule", "workers", "int", "Files checked at once", "2 is gentle on spinning disks.", (1, 16)),
-        ("schedule", "priority", "combo", "Priority", "Windows priority of the checks, so the PC stays responsive.", [("below_normal", "Below normal (recommended)"), ("idle", "Idle (slowest)")]),
-        ("schedule", "pause_while_plex_transcoding", "bool", "Pause while a media server is transcoding", "Plex, Jellyfin or Emby, when connected.", None),
+    # --- Checks: what is looked at
+    "What's checked": [
+        ("checks", "deep_segments", "int", "Samples per file", "Short segments decoded across each file, plus one near the end.", (1, 60)),
+        ("checks", "deep_segments_new", "int", "Samples per new file", "Recently added files get a closer look.", (1, 120)),
+        ("checks", "segment_seconds", "int", "Seconds per sample", "How long each decoded sample is.", (2, 60)),
+        ("checks", "new_file_days", "int", "A file counts as new for (days)", "New files are checked first.", (0, 365)),
+        ("checks", "min_file_age_minutes", "int", "Skip files changed in the last (minutes)", "They may still be importing.", (0, 1440)),
     ],
+    "Content checks": CONTENT,
+    "Tolerances (advanced)": TOLERANCES,
+    # --- Replacement: what happens to a broken file
+    "Replacement limits": [
+        ("replace", "max_per_run", "int", "Files replaced per run", "The rest wait for the next run. 0 = none.", (0, 1000)),
+        ("replace", "max_per_day", "int", "Files replaced per day, at most",
+         "Across all runs in any 24 hours. Limits the damage if a check ever goes wrong.", (0, 10000)),
+        ("replace", "min_age_hours", "int", "Don't replace files changed in the last (hours)", "Gives a fresh download time to settle before it can be replaced.", (0, 720)),
+        ("replace", "max_strikes", "int", "Give up after this many bad copies", "The bad release is blocklisted after the first repeat.", (1, 10)),
+        ("replace", "replacement_timeout_hours", "int", "Flag if no replacement arrives within (hours)", "The replacement is then listed under Needs attention.", (1, 2000)),
+    ],
+    "Safety brake": [
+        ("replace", "brake_enabled", "bool", "Use the safety brake",
+         "Pauses automatic replacement when a run finds unusually many problems, or many files fail the same way, "
+         "until you've looked and released it. Recommended.", None),
+        ("replace", "abort_if_new_corrupt_over", "int", "New corrupt files in one run", "More usually means a drive problem. Replacements pause until you release the brake.", (1, 100000)),
+        ("replace", "brake_same_message_files", "int", "Files failing the same way",
+         "This many files flagged only for the same kind of error message is more likely a checking problem than "
+         "damage.", (2, 100000)),
+        ("smart", "pause_replacements_if_failing", "bool", "Pause replacements while a disk reports failing", "A failing disk can make good files look corrupt.", None),
+    ],
+    "Report broken download": [
+        ("report", "my_sites", "lines", "Your indexer and tracker sites",
+         "One per line, e.g. https://indexer.example. Report broken download opens a site only if it's listed here.",
+         {"height": 64, "placeholder": "https://indexer.example"}),
+    ],
+    # --- Integrity: the library and the drives over time
+    "Silent corruption (checksums)": CHECKSUMS,
     "Drive health": [
         ("smart", "enabled", "bool", "Check drive health at the start of each run", "Uses smartctl, or Windows' own disk health without it.", None),
-        ("smart", "pause_replacements_if_failing", "bool", "Pause replacements if a disk reports failing", "A failing disk can make good files look corrupt.", None),
     ],
+    "Junk & leftovers": JUNK,
+    # --- App: the window, updates and tools
+    "Window & tips": WINDOW,
+    "Updates": UPDATES,
 }
-
-
+# fields placed by hand inside the Quarantine section (with its folder choice), not a section of their own
+EXTRA_FIELDS = [
+    ("replace", "quarantine_days", "int", "Keep quarantined files for (days)", "Counted from when the new copy passed its own check.", (0, 3650)),
+    ("replace", "without_arr", "combo", "Broken files in folders without Sonarr/Radarr",
+     "They can't be replaced. Held files are never deleted.",
+     [("report", "Report only"), ("quarantine", "Hold in quarantine")]),
+]
 TABS = [
-    ("General", ["Window & tips", "Performance", "Updates"]),
-    ("Checks", ["Checks", "Content checks", "Tolerances", "Re-checking"]),
-    ("Replacement", ["Replacement", "Junk & leftovers"]),
-    ("Integrity", ["Silent corruption (checksums)", "Drive health"]),
+    ("Schedule", ["Speed and load", "Re-checking"]),
+    ("Checks", ["What's checked", "Content checks", "Tolerances (advanced)"]),
+    ("Replacement", ["Replacement limits", "Safety brake", "Report broken download"]),
+    ("Integrity", ["Silent corruption (checksums)", "Drive health", "Junk & leftovers"]),
+    ("App", ["Window & tips", "Updates"]),
 ]
 LABEL_W = 280
 FIELD_W = 110          # number fields all the same width          # one label column for every section, so fields line up
@@ -138,7 +162,7 @@ class SettingsPage(QWidget):
         self.tabs.tabBar().setDrawBase(False)       # the theme draws one full-width line instead
         lay.addWidget(self.tabs, 1)
         pages = {}
-        for name in ("General", "Checks", "Replacement", "Integrity", "Tools"):
+        for name, _ in TABS:
             inner_tab = QWidget()
             tl = QVBoxLayout(inner_tab)
             tl.setContentsMargins(0, 12, 8, 12)
@@ -146,7 +170,7 @@ class SettingsPage(QWidget):
             pages[name] = tl
             self.tabs.addTab(page_scroll(inner_tab), name)
 
-        # --- General: mode and active hours first
+        # --- Replacement starts with the mode; Schedule with the active hours
         g = Section("Mode")
         self.r_report = QRadioButton("Report only")
         self.r_replace = QRadioButton("Auto-replace")
@@ -156,7 +180,7 @@ class SettingsPage(QWidget):
         g.add_choices("When a file is corrupt", [
             (self.r_report, "Find and list problems; change nothing."),
             (self.r_replace, "Quarantine corrupt files and have Sonarr/Radarr download new copies.")])
-        pages["General"].addWidget(g)
+        pages["Replacement"].addWidget(g)
 
         g = Section("FrameMedic active hours")
         self.sched_on = QCheckBox()
@@ -192,7 +216,7 @@ class SettingsPage(QWidget):
         for w in (self.start_at, self.end_at):
             w.timeChanged.connect(self._update_desc)
         self.end_on.toggled.connect(self._update_desc)
-        pages["General"].addWidget(g)
+        pages["Schedule"].addWidget(g)
 
         # --- the sections from SPEC, on their tabs
         tab_of = {sec: tab for tab, secs in TABS for sec in secs}
@@ -207,9 +231,12 @@ class SettingsPage(QWidget):
                     g.add_check(label, w, help_)
                 else:
                     g.add(label, w, help_, expand=(kind == "lines"), top=(kind == "lines"))
-            pages[tab_of.get(title, "General")].addWidget(g)
+            pages[tab_of[title]].addWidget(g)
 
         pages["Checks"].insertWidget(1, self._order_section())
+        brake = self.widgets[("replace", "brake_enabled")]
+        for key in ("abort_if_new_corrupt_over", "brake_same_message_files"):
+            brake.toggled.connect(self.widgets[("replace", key)].setEnabled)
         self.widgets[("ui", "theme")].currentIndexChanged.connect(self._theme_picked)
         self.restore_tips = QPushButton("Show dismissed tips again")
         self.restore_tips.clicked.connect(self._restore_tips)
@@ -237,7 +264,11 @@ class SettingsPage(QWidget):
         qrow.addWidget(self.q_browse)
         g.add("Folder", qrow, expand=True)
         self.q_folder.toggled.connect(self._q_mode)
-        pages["Replacement"].insertWidget(1, g)
+        for sec, key, kind, label, help_, extra in EXTRA_FIELDS:
+            w = self._make(kind, extra)
+            self.widgets[(sec, key)] = w
+            g.add(label, w, help_)
+        pages["Replacement"].insertWidget(3, g)          # Mode, limits, brake, then quarantine
 
         # --- Tools
         g = Section("Tools")
@@ -276,7 +307,7 @@ class SettingsPage(QWidget):
         rc.setToolTip("Save these locations and check that each tool runs")
         rc.clicked.connect(self.recheck_tools)
         g.add("", rc)
-        pages["Tools"].addWidget(g)
+        pages["App"].addWidget(g)
         for tl in pages.values():
             tl.addStretch(1)
 
@@ -363,7 +394,10 @@ class SettingsPage(QWidget):
 
     def focus_tools(self):
         """Open the Tools tab (from the dashboard's missing-tool error)."""
-        self.tabs.setCurrentIndex(self.tabs.count() - 1)
+        self.tabs.setCurrentIndex([n for n, _ in TABS].index("App"))
+        sa = self.tabs.currentWidget()
+        if hasattr(sa, "ensureWidgetVisible"):
+            sa.ensureWidgetVisible(self.tools_group)
         self.tool_edits["ffmpeg"][0].setFocus()
 
     def _order_section(self) -> QWidget:
@@ -624,8 +658,17 @@ class SettingsPage(QWidget):
         if s["replace"]["quarantine_location"] == "folder":
             why = settings_mod.quarantine_folder_problem(s, s["replace"]["quarantine_folder"])
             if why:
-                self.tabs.setCurrentIndex(2)
+                self.tabs.setCurrentIndex([n for n, _ in TABS].index("Replacement"))
                 error(self, "Quarantine folder", why)
+                return
+        if not s["replace"].get("brake_enabled", True) and old["replace"].get("brake_enabled", True):
+            if not confirm(self, "Turn off the safety brake",
+                           "Without the safety brake, automatic replacement carries on even when a run finds "
+                           "unusually many problems or many files fail the same way (often a drive or checking "
+                           "problem, not damage).\n\nStill in place: the per-run and per-day limits, a fresh check "
+                           "before any file moves, quarantine before anything is deleted, and the pause while a "
+                           "drive reports failing. A brake that's on now stays on until you release it.\n\n"
+                           "Turn off the safety brake?", "Turn off"):
                 return
         if s["mode"] == "replace" and old["mode"] != "replace":
             if not confirm(self, "Turn on auto-replace",

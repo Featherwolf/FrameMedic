@@ -1,6 +1,6 @@
 """First-time setup: libraries, what happens to broken files, quarantine, schedule, decoding device, tools.
 
-Shown once on a fresh install (no library folders yet); it can be run again from Settings > General.
+Shown once on a fresh install (no library folders yet); it can be run again from Settings > App.
 Nothing here changes a file: the defaults are report-only, and a scheduled run only checks."""
 from __future__ import annotations
 
@@ -346,7 +346,7 @@ class ToolsPage(_Page):
             "Get <a href='https://ffmpeg.org/download.html'>FFmpeg</a> and "
             "<a href='https://www.smartmontools.org/wiki/Download'>smartmontools</a>, or with winget: "
             "<b>winget install Gyan.FFmpeg</b> and <b>winget install smartmontools.smartmontools</b>. If they're "
-            "installed somewhere unusual, set their location in Settings > Tools.", rich=True))
+            "installed somewhere unusual, set their location in Settings > App > Tools.", rich=True))
         self.again = QPushButton("Check again")
         self.again.clicked.connect(self.check)
         row = QHBoxLayout()
