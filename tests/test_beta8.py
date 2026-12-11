@@ -1,0 +1,112 @@
+"""0.2.0-beta.8: the focused check's remaining blockers."""
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+sys.path.insert(0, os.path.dirname(__file__))
+
+from framemedic import engine, paths, updater  # noqa: E402
+from framemedic.util import key_of, quick_id  # noqa: E402
+from test_replace_rules import CORRUPT, _Rules  # noqa: E402
+
+
+class TestPurgeOrder(_Rules):
+    def test_a_replacement_that_vanishes_during_the_service_call_stops_the_delete(self):
+        self.confirm(CORRUPT)
+        self.plan()
+        a = self.con.execute("SELECT * FROM actions").fetchone()
+        new = a["path"].replace(".mkv", " new.mkv")
+        with open(new, "wb") as fh:
+            fh.write(b"y" * 2000)
+        st = os.stat(new)
+        self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
+                         "VALUES(?,?,?,?,?,'ok','ok',9,'ok')", (key_of(new), new, self.lib, st.st_size, st.st_mtime))
+        self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=?, verified_size=?, "
+                         "verified_mtime=?, verified_qid=?", (new, time.time() - 60 * 86400, st.st_size, st.st_mtime,
+                                                              quick_id(new)))
+        self.con.commit()
+
+        def vanish(pid, ids):
+            os.remove(new)                         # an import removes it while the request is in flight
+            return new                             # ...and the service still answers with the old path
+        self.arr.current_file = vanish
+        engine.follow_up_actions(self.con, self.ctx)
+        self.assertTrue(os.path.exists(a["quarantine_path"]))
+
+
+class TestRollbackNeverDeletes(_Rules):
+    def test_both_copies_kept(self):
+        q = os.path.join(tempfile.mkdtemp(), "x.mkv")
+        orig = self.files[0]
+        with open(q, "wb") as fh, open(orig, "rb") as src:
+            fh.write(src.read())                      # an exact copy
+        st = os.stat(orig)
+        os.utime(q, (st.st_atime, st.st_mtime))
+        r = engine._put_back(self.con, {"quarantine_path": q, "path": orig, "id": 0, "stage": "quarantining"}, "x")
+        self.assertEqual(r, "kept")
+        self.assertTrue(os.path.exists(q) and os.path.exists(orig))
+
+
+class TestBrakeAside(unittest.TestCase):
+    def test_a_brake_written_during_release_survives(self):
+        home = tempfile.mkdtemp(prefix="fm-brk2-")
+        with mock.patch.dict(os.environ, {"FRAMEMEDIC_HOME": home}):
+            with open(paths.brake_file(), "w", encoding="utf-8") as fh:
+                fh.write("old brake\nsignature: a\n")
+            shown = engine.brake_text()
+            real = engine._write_accepted
+
+            def meanwhile(data):
+                with open(paths.brake_file(), "w", encoding="utf-8") as fh:   # a scan sets a new brake now
+                    fh.write("new brake\nsignature: b\n")
+                real(data)
+            with mock.patch.object(engine, "_write_accepted", meanwhile):
+                self.assertTrue(engine.release_brake(reviewed=shown))
+            self.assertIn("new brake", engine.brake_text())
+
+
+class TestImportedRestore(_Rules):
+    def test_imported_items_restore_to_a_side_name(self):
+        self.confirm(CORRUPT)
+        self.plan()
+        a = self.con.execute("SELECT * FROM actions").fetchone()
+        self.con.execute("UPDATE actions SET status='needs_attention', imported=1")
+        self.con.commit()
+        self.arr.rescan = lambda pid: None
+        msg = engine.restore_action(self.con, self.ctx, a["id"])
+        self.assertIn(".restored", msg)
+
+
+class TestSidecars(unittest.TestCase):
+    def test_only_the_note_for_that_item(self):
+        q = os.path.join(tempfile.mkdtemp(), "x.mkv")
+        with open(q + ".json", "w", encoding="utf-8") as fh:
+            json.dump({"original_path": r"D:\TV\other.mkv", "quarantined": "2026"}, fh)
+        engine._remove_sidecar(q, r"D:\TV\x.mkv")
+        self.assertTrue(os.path.exists(q + ".json"))
+        engine._remove_sidecar(q, r"D:\TV\other.mkv")
+        self.assertFalse(os.path.exists(q + ".json"))
+
+
+class TestMixedUpdateFolders(unittest.TestCase):
+    def test_a_folder_with_anything_else_in_it_is_left_alone(self):
+        home = tempfile.mkdtemp(prefix="fm-upd2-")
+        d = os.path.join(home, "updates", "update-backup")
+        os.makedirs(d)
+        for n in ("FrameMedic-Setup-0.2.0.exe", "notes.txt"):
+            open(os.path.join(d, n), "w").close()
+        old = time.time() - 7200
+        os.utime(d, (old, old))
+        with mock.patch.dict(os.environ, {"FRAMEMEDIC_HOME": home}), \
+                mock.patch.object(updater, "current_exe", return_value=None):
+            updater.cleanup_after_update()
+        self.assertEqual(sorted(os.listdir(d)), ["FrameMedic-Setup-0.2.0.exe", "notes.txt"])
+
+
+if __name__ == "__main__":
+    unittest.main()

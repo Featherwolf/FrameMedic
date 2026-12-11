@@ -838,21 +838,12 @@ def _put_back(con, a, note_ok: str) -> str:
                     (note_ok, now(), a["id"]))
         return "rolled_back"
     if os.path.exists(orig) and (a["stage"] or "") in ("start", "quarantining"):
-        try:
-            sq, so = os.stat(q), os.stat(orig)
-            dup = sq.st_size == so.st_size and abs(sq.st_mtime - so.st_mtime) <= 1
-        except OSError:
-            dup = False
-        if dup:
-            dup = quick_id(q) is not None and quick_id(q) == quick_id(orig)    # same content, not just size/time
-        if dup:                               # the move was cut off after copying: ours is the duplicate
-            try:
-                os.remove(q)
-                con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?",
-                            (note_ok + "; nothing was moved", now(), a["id"]))
-                return "rolled_back"
-            except OSError:
-                pass
+        # the move was cut off after copying: the copy in quarantine is probably a duplicate, but a rollback
+        # never deletes anything; both are kept and listed, and Ready to delete is yours
+        con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
+                    (note_ok + "; the original is still in the library and a copy is in quarantine (probably a "
+                     "duplicate): check it, then use Ready to delete", now(), a["id"]))
+        return "kept"
     if os.path.exists(orig):
         con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
                     (note_ok + "; a file already exists at the original path, so the original copy stays in "
@@ -1027,7 +1018,10 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             multi = False
         if multi:                             # several episodes in one file: deleting it is your call
             continue
-        fine, why = _replacement_still_fine(con, good)
+        if not _still_its_file(ctx, good, good["new_path"]):          # asked first: it can take a moment
+            log.info("action %d: not deleting the original: Sonarr/Radarr can't confirm its replacement", a["id"])
+            continue
+        fine, why = _replacement_still_fine(con, good)                  # then the files themselves, last
         if not fine and why == "changed since its check" and a["status"] == "verified":
             # another file took its place: it has to pass its own check, and the period starts again
             con.execute("UPDATE actions SET status='replaced', verified_at=NULL, arrived_at=?, updated=? WHERE id=?",
@@ -1040,9 +1034,6 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                             "WHERE id=?", ("; the replacement has gone from the library, so the original stays "
                                            "in quarantine", now(), a["id"]))
             log.info("action %d: not deleting the original yet: the replacement is %s", a["id"], why)
-            continue
-        if not _still_its_file(ctx, good, good["new_path"]):
-            log.info("action %d: not deleting the original: Sonarr/Radarr can't confirm its replacement", a["id"])
             continue
         q = a["quarantine_path"]
         if not os.path.exists(q):
@@ -1058,7 +1049,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             os.remove(q)                      # the same check just proved this is FrameMedic's file
             log_deletion(q, f"original of {a['path']}; replaced by {good['new_path']}, which passed its check "
                             f"on {fmt_ts(good['verified_at'])}; kept {rc['quarantine_days']} days after that")
-            _remove_sidecar(q)
+            _remove_sidecar(q, a["path"])
             con.execute("UPDATE actions SET status='purged', updated=? WHERE id=?", (now(), a["id"]))
             out["purged"] += 1
         except OSError as e:
@@ -1081,12 +1072,14 @@ def _still_its_file(ctx, a, path: str) -> bool:
     return bool(cur) and key_of(cur) == key_of(path)
 
 
-def _remove_sidecar(q: str) -> None:
-    """Remove FrameMedic's .json note next to a quarantined file (only if it is one)."""
+def _remove_sidecar(q: str, original: str | None = None) -> None:
+    """Remove FrameMedic's .json note next to a quarantined file (only if it's the note for this item)."""
     p = q + ".json"
     try:
         with open(p, encoding="utf-8") as fh:
-            ours = "original_path" in json.load(fh)
+            note = json.load(fh)
+        ours = isinstance(note, dict) and "original_path" in note and "quarantined" in note and \
+            (original is None or key_of(note["original_path"]) == key_of(original))
     except (OSError, ValueError, TypeError):
         return
     if ours:
@@ -1233,14 +1226,21 @@ def release_brake(reviewed: str | None = None) -> bool:
     """Release the safety brake. A brake set for one kind of error message won't come back for that kind.
     reviewed: the brake text you looked at; if a newer brake was set meanwhile, it stays on."""
     p = paths.brake_file()
-    if not os.path.exists(p):
-        return False
+    aside = p + f".releasing-{os.getpid()}"
     try:
-        with open(p, encoding="utf-8") as fh:
-            text = fh.read()
+        os.replace(p, aside)              # atomic: a brake written from now on is a new file at p
     except OSError:
         return False
+    try:
+        with open(aside, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        text = ""
     if reviewed is not None and text.strip() != reviewed.strip():
+        if not os.path.exists(p):         # not the one you reviewed: put it back (unless a newer one exists)
+            os.replace(aside, p)
+        else:
+            os.remove(aside)
         return False
     try:
         sigs = [ln[len("signature: "):].strip() for ln in text.splitlines() if ln.startswith("signature: ")]
@@ -1254,8 +1254,10 @@ def release_brake(reviewed: str | None = None) -> bool:
             acc.update({sig: now() for sig in sigs})          # this brake's kinds are renewed; others keep their time
             _write_accepted(acc)
     except OSError:
-        return False                          # couldn't save your acceptance: the brake stays on
-    os.remove(p)
+        if not os.path.exists(p):
+            os.replace(aside, p)              # couldn't save your acceptance: the brake stays on
+        return False
+    os.remove(aside)
     return True
 
 
@@ -1802,7 +1804,7 @@ def delete_requested(con, ctx: Context) -> dict:
                 os.remove(q)
                 log_deletion(q, f"you marked it Ready to delete; it was quarantined from {a['path']}"
                                 + (f" ({risk}; you confirmed)" if risk else ""))
-            _remove_sidecar(q)
+            _remove_sidecar(q, a["path"])
             con.execute("UPDATE actions SET status='purged', note=COALESCE(note,'')||?, updated=? WHERE id=?",
                         ("; deleted by you from quarantine", now(), a["id"]))
             out["deleted"] += 1
@@ -1834,7 +1836,8 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
         if not os.path.exists(q):
             raise ValueError(f"The quarantined file is gone: {q}")
         dest = orig
-        unsettled = a["stage"] == "deleting"      # the delete's outcome was never settled
+        # a delete whose outcome was never settled, or an item imported from another database
+        unsettled = a["stage"] in ("deleting", "imported") or bool(a["imported"])
         if os.path.exists(dest) or unsettled:     # never where an unfinished delete could still reach it
             base, ext = os.path.splitext(orig)
             dest, n = f"{base}.restored{ext}", 2

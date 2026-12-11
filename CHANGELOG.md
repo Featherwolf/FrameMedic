@@ -41,7 +41,8 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
 - **Order of steps.** The file is moved to quarantine first; only then may Sonarr/Radarr blocklist
   the release or delete their record. If their answer to a delete is lost, FrameMedic asks what
   happened (a gateway timeout counts as "not sure"); if it can't tell, the file stays in quarantine and
-  is flagged. Putting a file back never overwrites a newer copy.
+  is flagged. Putting a file back never overwrites a newer copy, and sorting out a cut-off move never
+  deletes anything: both copies are kept and listed for you.
 - **Before the delete,** if a file appeared at the original path meanwhile, nothing is deleted; and if
   Sonarr/Radarr don't confirm a delete but still list the file (also after a crash), the original stays
   in quarantine rather than being put back where an unfinished delete could reach it. Restoring such a
