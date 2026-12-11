@@ -210,7 +210,8 @@ since the version you had.
 installs the one you pick the same verified way. Your settings and results are kept. Going back
 switches FrameMedic to Report only first (older versions don't know the newer safety rules), and the
 version you left isn't offered again as an update (a newer one is). The installer on its own never puts an
-older FrameMedic over a newer one; going back is always done from here.
+older FrameMedic over a newer one, and only replaces a FrameMedic.exe it installed in that folder itself;
+going back is always done from here.
 
 **Beta versions.** New versions are first published as betas (pre-releases) for testing. They're
 offered only if you tick **Include beta versions** in Settings > App > Updates.
