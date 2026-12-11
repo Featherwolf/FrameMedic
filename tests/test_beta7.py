@@ -8,6 +8,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
 sys.path.insert(0, os.path.dirname(__file__))
 
 from framemedic import engine, paths, store  # noqa: E402

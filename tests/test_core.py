@@ -9,6 +9,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
 os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="mh-test-")
 
 from framemedic import checks, clients, credstore, reports, settings, store  # noqa: E402
