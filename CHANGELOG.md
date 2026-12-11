@@ -96,7 +96,14 @@
 - **Tools are programs.** ffmpeg, ffprobe and smartctl must be the `.exe` itself: a `.cmd` or `.bat` wrapper
   is no longer used (a file name with `&` in it could have been read as a command).
 - **The installer puts only FrameMedic.exe in the folder you choose** (its licence and third-party notices are
-  inside it, under About), so it never replaces a file of yours there.
+  inside it, under About), so it never replaces a file of yours there; it replaces, restarts or runs a
+  FrameMedic.exe only if it's the exact one it installed there itself (another one in that folder means
+  "choose another folder"; nothing is changed).
+- **Every move goes through one hold of the file** (nothing else can change it meanwhile): it must be the
+  file that was checked or listed, a link is never moved or followed, and a move to another drive keeps a
+  file's extra data (such as where a download came from).
+- **Drive health:** Windows reporting a hardware error counts as failing, an unknown health is never shown
+  as healthy, and no quarantined original is deleted automatically while a drive reports failing.
 - **Connection checks never show or keep your server's address** in their messages (it can hold a sign-in
   value); folder and release names a server sends are checked against every key you've saved.
 - **A failing drive is never hidden:** when Windows and smartctl disagree about a disk, the worse report
