@@ -710,7 +710,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     elif task in ("hash", "verify"):
                         fut = pool.submit(checks.fingerprint, r["path"])
                     else:
-                        fut = pool.submit(checks.deep_check, cfg, r["path"], r["duration"] or 0,
+                        fut = pool.submit(_deep_check_of_this_file, cfg, r["path"], r["duration"] or 0,
                                           json.loads(r["info"] or "{}"), (r["mtime"] or 0) >= newcut)
                     running[fut] = r
                     started_at[fut] = time.monotonic()
@@ -758,8 +758,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     else:
                         t_here = now()
                         con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, imported=NULL, "
-                                    "local_deep_at=? WHERE pkey=?",
-                                    (t_here, res["status"], res["detail"], res.get("errors"), t_here, k))
+                                    "local_deep_at=?, local_deep_qid=? WHERE pkey=?",
+                                    (t_here, res["status"], res["detail"], res.get("errors"), t_here, res.get("qid"), k))
                         stats["deep_checked"] += 1
                     before = r["verdict"]
                     v = store.refresh_verdict(con, k)
@@ -1091,11 +1091,13 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                          "AND imported IS NULL").fetchall():
         con.commit()             # never hold the database while asking Sonarr/Radarr
         f = con.execute("SELECT verdict, deep_at, probe_at, hash_at, size, mtime, deep_detail, probe_detail, imported, "
-                        "local_deep_at FROM files WHERE pkey=?", (key_of(a["new_path"] or ""),)).fetchone()
+                        "local_deep_at, local_deep_qid FROM files WHERE pkey=?", (key_of(a["new_path"] or ""),)).fetchone()
         arrived = a["arrived_at"] or a["updated"] or 0
         # the verdict is about the new file, from a check made here (never one from an imported database)
-        # only a deep check this PC recorded after the replacement arrived counts (never an imported one)
-        checked_after = f and not f["imported"] and (f["local_deep_at"] or 0) >= arrived > 0
+        # only a deep check this PC made of this exact file counts (never an imported one, never one of another
+        # file that was at this path): the check's fingerprint must be the file's fingerprint now
+        checked_after = bool(f and not f["imported"] and f["local_deep_qid"]
+                             and f["local_deep_qid"] == quick_id(a["new_path"]))
         failed_here = f and f["imported"] == 2               # failed a quick check made here
         if f and not checked_after and not failed_here:
             con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
@@ -1106,7 +1108,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         elif f and checked_after and f["verdict"] == "ok":
             con.execute("UPDATE actions SET status='verified', verified_at=?, verified_size=?, verified_mtime=?, "
                         "verified_qid=?, updated=? WHERE id=?",
-                        (now(), f["size"], f["mtime"], quick_id(a["new_path"]), now(), a["id"]))
+                        (now(), f["size"], f["mtime"], f["local_deep_qid"], now(), a["id"]))
             log.info("action %d: the new copy passed its check: %s", a["id"], a["new_path"])
         elif a["status"] == "replaced" and f and \
                 max(f["probe_at"] or 0, f["deep_at"] or 0, f["hash_at"] or 0) >= arrived and f["verdict"] == "corrupt":
@@ -1244,7 +1246,8 @@ def _replacement_still_fine(con, a) -> tuple[bool, str]:
     p = a["new_path"]
     if not p or not os.path.exists(p):
         return False, "gone"
-    f = con.execute("SELECT verdict, size, mtime, local_deep_at FROM files WHERE pkey=?", (key_of(p),)).fetchone()
+    f = con.execute("SELECT verdict, size, mtime, local_deep_at, local_deep_qid FROM files WHERE pkey=?",
+                    (key_of(p),)).fetchone()
     try:
         st = os.stat(p)
     except OSError:
@@ -1261,16 +1264,24 @@ def _replacement_still_fine(con, a) -> tuple[bool, str]:
             return False, "changed since its check"       # not the exact file that passed
     if "verified_qid" in keys and (not a["verified_qid"] or quick_id(p) != a["verified_qid"]):
         return False, "changed since its check"           # no fingerprint yet, or a different file
-    # the check must be one this PC made after the replacement arrived (or, for an entry without an arrival
-    # time, after the original was set aside: nothing can have arrived before that)
-    arrived = ((a["arrived_at"] if "arrived_at" in keys else None) or (a["created"] if "created" in keys else None)
-               or 0)
-    if not arrived or (f["local_deep_at"] or 0) < arrived:
+    # the deep check that passed must be one this PC made of this exact file
+    if not f["local_deep_qid"] or ("verified_qid" in keys and f["local_deep_qid"] != a["verified_qid"]):
         return False, NOT_CHECKED_HERE
     return True, ""
 
 
-NOT_CHECKED_HERE = "not checked on this PC since it arrived"
+NOT_CHECKED_HERE = "not deep-checked on this PC as it is now"
+
+
+def _deep_check_of_this_file(cfg, path, duration, info, is_new):
+    """The deep check, with the fingerprint of the file it read: taken before and after, and kept only if they
+    match (the file didn't change while it was checked)."""
+    before = quick_id(path)
+    res = checks.deep_check(cfg, path, duration, info, is_new)
+    after = quick_id(path)
+    res = dict(res)
+    res["qid"] = before if before and before == after else None
+    return res
 
 
 def _quarantine_unchanged(con, a, clicked: bool = False) -> bool:

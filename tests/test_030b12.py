@@ -43,8 +43,9 @@ class TestOnlyACheckMadeHereVerifies(_Home):
     def _replaced(self, con, deep_at, local=None, arrived=None):
         t = time.time()
         new = r"D:\Lib\New.mkv"
-        con.execute("INSERT INTO files(pkey, path, verdict, deep_at, deep_status, size, mtime, local_deep_at) "
-                    "VALUES(?,?,?,?,?,1,1,?)", (store.key_of(new), new, "ok", deep_at, "ok", local))
+        con.execute("INSERT INTO files(pkey, path, verdict, deep_at, deep_status, size, mtime, local_deep_at, "
+                    "local_deep_qid) VALUES(?,?,?,?,?,1,1,?,?)",
+                    (store.key_of(new), new, "ok", deep_at, "ok", local, "q" if local else None))
         con.execute("INSERT INTO actions(pkey, path, status, new_path, arrived_at, created, updated, service) "
                     "VALUES('old', 'D:\\Lib\\Old.mkv', 'replaced', ?, ?, ?, ?, 'c1')",
                     (new, arrived or t - 600, t - 900, t - 600))
@@ -108,7 +109,7 @@ class TestOnlyACheckMadeHereVerifies(_Home):
         con.commit()
         with mock.patch.object(engine, "quick_id", return_value="q"):
             self.assertEqual(engine._replacement_still_fine(con, a), (False, engine.NOT_CHECKED_HERE))
-            con.execute("UPDATE files SET local_deep_at=?", (time.time(),))
+            con.execute("UPDATE files SET local_deep_at=?, local_deep_qid='q'", (time.time(),))
             self.assertEqual(engine._replacement_still_fine(con, a), (True, ""))
 
     def test_replace_on_next_run_works_for_a_file_that_failed_here(self):

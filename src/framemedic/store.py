@@ -49,11 +49,12 @@ _MIGRATIONS = {
               ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT"),
               ("queued", "TEXT"), ("queued_at", "REAL"),
               ("imported", "INTEGER"),           # 1: came from an imported database; a check here clears it
-              ("local_deep_at", "REAL")],        # when a deep check made on this PC (0.3.0-beta.12 on) ran
+              ("local_deep_at", "REAL"),         # when a deep check made on this PC (0.3.0-beta.12 on) ran
+              ("local_deep_qid", "TEXT")],       # the fingerprint of the exact file that check read
 }
 
 
-SCHEMA_VERSION = 11         # the last one-off repair below
+SCHEMA_VERSION = 12         # the last one-off repair below
 
 
 def _up_to_date(con) -> bool:
@@ -108,6 +109,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         _repair_v10(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 11:
         _repair_v11(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 12:
+        _repair_v12(con)
     con.commit()
     return con
 
@@ -192,8 +195,22 @@ def _repair_v11(con) -> None:
     con.execute("PRAGMA user_version=11")
 
 
+def _repair_v12(con) -> None:
+    """Once: from 0.3.0-beta.13 a replacement is verified only by a deep check this PC made of that exact file
+    (its fingerprint is kept with the check). Every verified replacement goes back to waiting for such a check,
+    and its quarantine period starts again from it. Nothing is deleted or moved by this."""
+    for r in con.execute("SELECT id, new_path FROM actions WHERE status='verified' AND imported IS NULL").fetchall():
+        con.execute("UPDATE actions SET status='replaced', verified_at=NULL, verified_size=NULL, verified_mtime=NULL, "
+                    "verified_qid=NULL, note=COALESCE(note,'')||? WHERE id=?",
+                    ("; checked again after an update (a check now has to be of this exact file)", r[0]))
+        if r[1]:
+            con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
+                        (now(), key_of(r[1])))
+    con.execute("PRAGMA user_version=12")
+
+
 # never copied from another database: they record what was done on this PC
-LOCAL_ONLY = {"local_deep_at"}
+LOCAL_ONLY = {"local_deep_at", "local_deep_qid"}
 
 
 FALSE_ALARM = "%Consider increasing the value for the 'analyzeduration'%"

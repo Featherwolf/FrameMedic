@@ -35,3 +35,12 @@ if not getattr(tempfile, "_framemedic_tests_root", None):
         logging.shutdown()               # FrameMedic's own log file, kept open until now
         shutil.rmtree(_root, ignore_errors=True)
     atexit.register(_clean)
+
+
+def mark_checked_here(con, qid=None) -> None:
+    """For tests: record that this PC deep-checked each file as it is now (what a real deep check records):
+    the fingerprint of the file (or qid, when the test fakes fingerprints) and the time of its deep check."""
+    from framemedic.util import quick_id
+    for r in con.execute("SELECT pkey, path FROM files").fetchall():
+        con.execute("UPDATE files SET local_deep_at=COALESCE(deep_at, ?), local_deep_qid=? WHERE pkey=?",
+                    (__import__("time").time(), qid or quick_id(r[1]), r[0]))

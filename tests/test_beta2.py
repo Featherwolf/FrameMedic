@@ -198,7 +198,7 @@ class TestPurgeNeedsAGoodReplacementNow(_Rules):
         self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
                          "VALUES(?,?,?,?,?,'ok','ok',?,'ok')", (key_of(new), new, self.lib, st.st_size, st.st_mtime,
                                                                 time.time() + 5))
-        self.con.execute("UPDATE files SET local_deep_at=deep_at")   # a check made on this PC
+        _testenv.mark_checked_here(self.con)                 # a deep check made on this PC
         from framemedic.util import quick_id
         self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=?, verified_size=?, "
                          "verified_mtime=?, verified_qid=?", (new, time.time() - 30 * 86400, st.st_size, st.st_mtime,
@@ -439,7 +439,7 @@ class TestRemuxFalseAlarm(unittest.TestCase):
         con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_detail, deep_at, "
                     "verdict) VALUES('new.mkv', 'new.mkv', 'r', 1, 1, 'ok', 'corrupt', '165 decode errors e.g. "
                     "Consider increasing the value for the ''analyzeduration''', 5, 'corrupt')")
-        con.execute("UPDATE files SET local_deep_at=deep_at")   # a check made on this PC
+        _testenv.mark_checked_here(con)                 # a deep check made on this PC
         con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_detail, verdict) "
                     "VALUES('real.mkv', 'real.mkv', 'r', 1, 1, 'ok', 'corrupt', 'no frames decode at 3.0min', "
                     "'corrupt')")
