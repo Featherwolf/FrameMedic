@@ -111,8 +111,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   - `winget install smartmontools.smartmontools`, or https://www.smartmontools.org/wiki/Download
 
   FrameMedic finds them on PATH or in common install folders. If yours live somewhere else, set the
-  program or its folder in **Settings > App > Tools** (or `FrameMedic.exe tools --set ...`). Each tool is
-  test-run and its version shown. The dashboard shows a clear error, with links and a *Set location*
+  program or its folder in **Settings > App > Tools** (or `FrameMedic.exe tools --set ...`), as a full path
+  (a relative one, such as `.\bin`, is never used). Each tool is test-run and its version shown. The dashboard shows a clear error, with links and a *Set location*
   button, while either is missing.
 - To replace files: Sonarr v3/v4 and/or Radarr v3+ (API v3). Without them, FrameMedic scans plain
   folders and reports what it finds. Plex, Jellyfin and Emby are optional.
@@ -190,8 +190,11 @@ Windows needs your admin approval for it; if an automatic install doesn't finish
 so, FrameMedic waits a day before trying that version again, and keeps offering the button. Automatic updates happen while FrameMedic's window or notification-area icon is
 running, not during a scheduled run on its own.
 
-Installed copies update by running the new installer quietly; portable copies swap the exe in place
-(the previous exe is kept until the new one is in place). Updating by hand uses a short wizard:
+Installed copies update by running the new installer quietly. Portable copies replace the exe in one step,
+keeping the previous exe as a backup until the new one is in place, so the exe you start is never missing or
+half-written; on a drive that can't do that (FAT32, some network drives) FrameMedic changes nothing and
+offers *Save to Downloads* instead. An update only ever replaces the version this copy started as, and never
+installs an older version unless you chose it (About > Install another version). Updating by hand uses a short wizard:
 
 1. shows what's new
 2. downloads the new exe from this repository's releases
@@ -221,17 +224,18 @@ turned on automatic runs.
 
 ## Getting help: exporting logs
 
-**Activity log > Export logs...** saves a zip to your Downloads folder with FrameMedic's logs, its deletion
-log, a summary of your setup (version, Windows, tools, counts, the last runs) and your settings, to attach when
-you ask for help, for example on a GitHub issue. Nothing is sent anywhere.
+**Activity log > Export logs...** saves a zip to your Downloads folder with FrameMedic's logs, a summary of
+your setup (version, Windows, tools, counts, the last runs) and your settings, to attach when you ask for help,
+for example on a GitHub issue. Nothing is sent anywhere, and no other program is run to make it.
 
 - **De-identified** (the default): file and folder names, server addresses and names, connection, site and
   media titles, your Windows user and computer names, email and IP addresses are replaced by placeholders such
   as `<folder 3>` or `<server 1>`. The same thing always gets the same placeholder, so the log still reads in
-  order. Drive letters, file types, FrameMedic's messages, versions and settings values are kept. Have a look
-  before you share it: a name FrameMedic didn't recognise could still be there.
-- **Complete**: the logs as written, including your file names and server addresses. Only for someone you
-  trust.
+  order. Drive letters, file types, FrameMedic's messages, versions and settings values are kept; ports, exact
+  run times, drive models and the deletion log are left out. Have a look before you share it: a name
+  FrameMedic didn't recognise could still be there.
+- **Complete**: the logs as written, including your file names and server addresses, plus the deletion log.
+  Only for someone you trust.
 
 API keys and tokens are removed from both. From the command line: `FrameMedic.exe export-logs` (add
 `--complete` for the complete kind, `--out FOLDER` for another folder).
