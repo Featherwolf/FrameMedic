@@ -271,7 +271,7 @@ class QuarantinePage(_Page):
 
 class SchedulePage(_Page):
     def __init__(self):
-        super().__init__("When to check", "Checks run at low priority and pause while Plex is transcoding.")
+        super().__init__("When to check", "Checks run at low priority and pause while Plex, Jellyfin or Emby is transcoding.")
         self.on = QCheckBox("Check automatically every day")
         self.lay.addWidget(self.on)
         self.start = QTimeEdit()

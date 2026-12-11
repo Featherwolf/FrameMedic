@@ -1,4 +1,4 @@
-"""Small HTTP clients for Sonarr / Radarr (API v3) and Plex. Keys only ever go in headers."""
+"""Small HTTP clients for Sonarr / Radarr (API v3), Plex, Jellyfin and Emby. Keys only ever go in headers."""
 from __future__ import annotations
 
 import json
@@ -34,9 +34,14 @@ _opener = urllib.request.build_opener(_SameOriginRedirects)
 
 
 def _redact(text: str, headers: dict) -> str:
+    """Remove every header value, and every quoted value inside one (Jellyfin's Token="..."), from text."""
+    import re as _re
     for v in headers.values():
-        if isinstance(v, str) and len(v) >= 4:
-            text = text.replace(v, "***")
+        if not isinstance(v, str):
+            continue
+        for part in [v] + _re.findall(r'"([^"]{4,})"', v):
+            if len(part) >= 4:
+                text = text.replace(part, "***")
     return text
 
 
@@ -282,6 +287,117 @@ class Plex:
                 start += len(items)
                 if not items or start >= mc.get("totalSize", 0):
                     break
+        return out
+
+
+class MediaBrowser:
+    """Jellyfin or Emby (Jellyfin grew out of Emby; their APIs are the same family). FrameMedic only reads:
+    the server's library folders, the items it couldn't read (no duration, streams or video), and whether
+    anything is transcoding. `maps` translate the server's paths to this PC's (Docker, another machine)."""
+
+    NAMES = {"jellyfin": "Jellyfin", "emby": "Emby"}
+
+    def __init__(self, kind: str, url: str, key: str, maps: list[tuple[str, str]] | None = None):
+        if kind not in self.NAMES:
+            raise ValueError(f"not a Jellyfin/Emby kind: {kind}")
+        self.kind, self.url, self._key = kind, url.rstrip("/"), key
+        self.name = self.NAMES[kind]
+        self.maps = [(key_of(r), l) for r, l in (maps or []) if r and l]
+
+    def _headers(self) -> dict:
+        if self.kind == "jellyfin":           # Jellyfin's preferred form; X-Emby-Token can be turned off there
+            return {"Authorization": f'MediaBrowser Client="FrameMedic", Token="{self._key}"'}
+        return {"X-Emby-Token": self._key}
+
+    def get(self, path: str, timeout: float = 120, **params):
+        base = self.url + ("/emby" if self.kind == "emby" and not self.url.lower().endswith("/emby") else "")
+        q = ("?" + urllib.parse.urlencode(params)) if params else ""
+        return http_json("GET", f"{base}{path}{q}", self._headers(), timeout=timeout)
+
+    def identity(self, timeout: float = 120) -> dict:
+        info = self.get("/System/Info", timeout=timeout) or {}
+        return {"version": info.get("Version", ""), "name": info.get("ServerName", "")}
+
+    def library_folders(self) -> list[str]:
+        """The server's own paths of its movie and TV library folders."""
+        out = []
+        for vf in self.get("/Library/VirtualFolders") or []:
+            if (vf.get("CollectionType") or "") not in ("movies", "tvshows", "mixed", ""):
+                continue
+            out += [loc for loc in (vf.get("Locations") or []) if loc]
+        return out
+
+    def to_local(self, p: str) -> str | None:
+        """This PC's path for a server path, or None when no mapping covers it (and it isn't the same path)."""
+        if not p:
+            return None
+        k = key_of(p)
+        for rk, l in self.maps:
+            if k == rk or k.startswith(rk + os.sep):
+                rest = p[len(rk):].lstrip("\\/")
+                return os.path.join(l, rest.replace("/", os.sep)) if rest else l
+        return p if os.path.isabs(p) and not p.startswith("/") else None
+
+    def transcoding(self) -> int:
+        """Sessions that are playing something through a transcode right now."""
+        return sum(1 for ss in (self.get("/Sessions") or [])
+                   if ss.get("NowPlayingItem") and ss.get("TranscodingInfo"))
+
+    def _user_id(self) -> str | None:
+        users = self.get("/Users") or []
+        admin = next((u for u in users if (u.get("Policy") or {}).get("IsAdministrator")), None)
+        return (admin or (users[0] if users else {})).get("Id")
+
+    def media_problems(self, roots: list[str], min_age_hours: float = 24.0) -> dict[str, str]:
+        """{local path key: problem} for files in the given library folders that the server couldn't read:
+        no duration, no streams, or no video. Items added in the last `min_age_hours` are skipped (the
+        server may simply not have read them yet)."""
+        import datetime as _dt
+        rootkeys = [key_of(r) + os.sep for r in roots]
+        uid = self._user_id()
+        path = "/Items" if self.kind == "jellyfin" else f"/Users/{uid}/Items"
+        extra = {"userId": uid} if (self.kind == "jellyfin" and uid) else {}
+        cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=min_age_hours)
+        out: dict[str, str] = {}
+        start, size = 0, 500
+        while True:
+            page = self.get(path, Recursive="true", IncludeItemTypes="Movie,Episode",
+                            Fields="Path,MediaSources,DateCreated", StartIndex=start, Limit=size, **extra) or {}
+            items = page.get("Items") or []
+            for it in items:
+                if it.get("LocationType") == "Virtual" or it.get("IsPlaceHolder"):
+                    continue
+                created = it.get("DateCreated") or ""
+                try:
+                    when = _dt.datetime.fromisoformat(created.replace("Z", "+00:00")[:32])
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=_dt.timezone.utc)
+                    if when > cutoff:
+                        continue
+                except ValueError:
+                    pass
+                sources = it.get("MediaSources") or [{"Path": it.get("Path"), "RunTimeTicks": it.get("RunTimeTicks"),
+                                                      "MediaStreams": it.get("MediaStreams")}]
+                for src in sources:
+                    local = self.to_local(src.get("Path") or it.get("Path") or "")
+                    if not local:
+                        continue
+                    k = key_of(local)
+                    if not any(k.startswith(r) for r in rootkeys):
+                        continue
+                    streams = src.get("MediaStreams") or []
+                    missing = []
+                    if not (src.get("RunTimeTicks") or it.get("RunTimeTicks")):
+                        missing.append("duration")
+                    if not streams:
+                        missing.append("streams")
+                    elif not any(st.get("Type") == "Video" for st in streams):
+                        missing.append("video")
+                    if missing:
+                        out[k] = f"{self.name} shows no " + ", ".join(missing)
+            start += len(items)
+            if not items or start >= int(page.get("TotalRecordCount") or 0):
+                break
         return out
 
 

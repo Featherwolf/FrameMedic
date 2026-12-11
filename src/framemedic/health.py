@@ -9,7 +9,7 @@ import re
 import time
 
 from . import credstore, paths
-from .clients import ApiError, Arr, Plex
+from .clients import ApiError, Arr, MediaBrowser, Plex
 
 TIMEOUT = 10
 
@@ -96,8 +96,26 @@ def check_plex(plex: dict) -> dict:
     return res
 
 
+def check_media_server(kind: str, conf: dict) -> dict:
+    """Jellyfin or Emby: the API key works and the address really is that server."""
+    name = MediaBrowser.NAMES[kind]
+    url = conf.get("url", "")
+    res = {"id": kind, "name": name, "kind": kind, "url": url, "checked": time.time(), "ok": False,
+           "problem": "", "advice": "", "version": ""}
+    key = credstore.media_key(kind)
+    if not key:
+        res["problem"], res["advice"] = f"no {name} API key is saved", "Add the API key under Connections."
+        return res
+    try:
+        ident = MediaBrowser(kind, url, key).identity(timeout=TIMEOUT)
+        res["version"], res["ok"] = ident.get("version", ""), True
+    except (ApiError, ValueError, OSError, KeyError, TypeError, AttributeError) as e:
+        res["problem"], res["advice"] = explain(name, url, str(e))
+    return res
+
+
 def check_all(s: dict) -> dict:
-    """Check every enabled connection (and Plex, when it's used); saves and returns {id: result}."""
+    """Check every enabled connection and media server in use; saves and returns {id: result}."""
     out = {}
     from . import settings as settings_mod
     for c in s.get("connections", []):
@@ -105,6 +123,9 @@ def check_all(s: dict) -> dict:
             out[c["id"]] = check_connection(c)
     if s.get("plex", {}).get("enabled"):
         out["plex"] = check_plex(s["plex"])
+    for kind in ("jellyfin", "emby"):
+        if s.get(kind, {}).get("enabled"):
+            out[kind] = check_media_server(kind, s[kind])
     save(out)
     return out
 
@@ -114,8 +135,8 @@ def failing(s: dict, results: dict | None = None, arr_only: bool = False) -> lis
     results = load() if results is None else results
     from . import settings as settings_mod
     live = {c["id"] for c in s.get("connections", []) if settings_mod.connected(c)}
-    if s.get("plex", {}).get("enabled") and not arr_only:
-        live.add("plex")
+    if not arr_only:
+        live |= {k for k in ("plex", "jellyfin", "emby") if s.get(k, {}).get("enabled")}
     return [r for k, r in results.items() if k in live and not r.get("ok")]
 
 

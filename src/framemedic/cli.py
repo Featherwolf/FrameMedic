@@ -166,6 +166,10 @@ def cmd_set_key(a):
         credstore.set_plex_token(getpass.getpass("Plex token: "))
         print("saved to Windows Credential Manager")
         return
+    if a.target in ("jellyfin", "emby"):
+        credstore.set_media_key(a.target, getpass.getpass(f"{a.target.capitalize()} API key: "))
+        print("saved to Windows Credential Manager")
+        return
     c = next((c for c in s["connections"] if c["id"] == a.target or c["name"].lower() == a.target.lower()), None)
     if not c:
         sys.exit("no such connection (use its name or id; see the Connections page)")
@@ -228,7 +232,8 @@ def cmd_uninstall_cleanup(a):
             credstore.delete_secret(f"conn:{c['id']}")
     except Exception:
         pass
-    credstore.delete_secret("plex")
+    for name in ("plex", "jellyfin", "emby"):
+        credstore.delete_secret(name)
     # only FrameMedic's own files: the data folder could have been pointed somewhere shared
     home = paths.home()
     import fnmatch
@@ -354,7 +359,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("uninstall-cleanup", help=argparse.SUPPRESS)
     p.add_argument("--all", action="store_true")
     p = sub.add_parser("set-key", help="store an API key / token in Windows Credential Manager")
-    p.add_argument("target", help="connection name or id, or 'plex'")
+    p.add_argument("target", help="connection name or id, or 'plex', 'jellyfin' or 'emby'")
     return ap
 
 

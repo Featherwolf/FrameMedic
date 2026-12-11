@@ -13,7 +13,7 @@ import threading
 import time
 
 from . import APP_ID, active_hours, checks, credstore, paths, proc, settings as settings_mod, smart, store
-from .clients import ApiError, Arr, Plex
+from .clients import ApiError, Arr, MediaBrowser, Plex
 from .util import fmt_ts, key_of, now, quick_id
 
 log = logging.getLogger("framemedic")
@@ -59,6 +59,14 @@ class Context:
             tok = credstore.plex_token()
             if tok:
                 self.plex = Plex(s["plex"]["url"], tok)
+        # every media server in use: [(kind, client)]; all read-only
+        self.media_servers: list[tuple[str, object]] = [("plex", self.plex)] if self.plex else []
+        for kind in ("jellyfin", "emby"):
+            if s.get(kind, {}).get("enabled"):
+                key = credstore.media_key(kind)
+                if key:
+                    self.media_servers.append((kind, MediaBrowser(kind, s[kind]["url"], key,
+                                                                  settings_mod.media_maps(s, kind))))
         self.cancel = threading.Event()      # Stop: finish what's in flight, then stop
         self.stop_now = threading.Event()    # Stop now: abandon in-flight checks too
         self.progress = lambda phase, done, total, current="": None
@@ -280,23 +288,36 @@ def apply_runtime_checks(con, ctx: Context) -> int:
 
 
 def sync_plex(con, ctx: Context) -> int:
-    if not ctx.plex or not ctx.settings["plex"].get("flag_unanalysed", True):
+    """Ask each media server in use (Plex, Jellyfin, Emby) which library files it couldn't read; those are
+    checked first. If a server can't be asked this time, earlier flags are kept rather than cleared."""
+    servers = [(k, c) for k, c in getattr(ctx, "media_servers", [("plex", ctx.plex)] if ctx.plex else [])
+               if c is not None and ctx.settings.get(k, {}).get("flag_unanalysed", True)]
+    if not servers:
         return 0
-    ctx.progress("plex", 0, 0, "Asking Plex for items it couldn't analyse")
-    try:
-        problems = ctx.plex.media_problems(list(ctx.cfg["general"]["roots"]))
-    except Exception as e:
-        log.warning("Plex check skipped: %s", e)
-        return 0
+    roots = list(ctx.cfg["general"]["roots"])
+    problems: dict[str, str] = {}
+    complete = True
+    for kind, client in servers:
+        name = getattr(client, "name", "Plex")
+        ctx.progress("plex", 0, 0, f"Asking {name} for items it couldn't read")
+        try:
+            found = client.media_problems(roots)
+        except Exception as e:
+            log.warning("%s check skipped: %s", name, e)
+            complete = False
+            continue
+        log.info("%s: %d library files it couldn't read", name, len(found))
+        for k, why in found.items():
+            problems[k] = why if k not in problems else problems[k] + "; " + why
     before = {r[0] for r in con.execute("SELECT pkey FROM files WHERE plex_flag IS NOT NULL")}
-    con.execute("UPDATE files SET plex_flag=NULL WHERE plex_flag IS NOT NULL")
+    if complete:
+        con.execute("UPDATE files SET plex_flag=NULL WHERE plex_flag IS NOT NULL")
     n = 0
     for k, why in problems.items():
         n += con.execute("UPDATE files SET plex_flag=? WHERE pkey=?", (why, k)).rowcount
-    for k in before | set(problems):
+    for k in (before if complete else set()) | set(problems):
         store.refresh_verdict(con, k)
     con.commit()
-    log.info("Plex: %d library files have no duration/codec info in Plex", n)
     return n
 
 
@@ -322,7 +343,10 @@ class Budget:
         else:
             self.deadline = None
             self.kind = "time"
-        self.plex = ctx.plex if s.get("pause_while_plex_transcoding") else None
+        servers = [c for _k, c in getattr(ctx, "media_servers", [("plex", ctx.plex)] if ctx.plex else [])
+                   if c is not None]
+        self.servers = servers if s.get("pause_while_plex_transcoding") else []
+        self.plex = self.servers[0] if self.servers else None        # kept for older callers
         self._last_plex = 0.0
 
     def expired(self) -> bool:
@@ -338,25 +362,31 @@ class Budget:
         return False
 
     def wait_if_plex_busy(self) -> bool:
-        """False if time ran out (or Stop) while waiting for Plex to finish transcoding."""
-        if not self.plex:
+        """False if time ran out (or Stop) while waiting for a media server (Plex, Jellyfin, Emby) to
+        finish transcoding."""
+        servers = self.servers or ([self.plex] if self.plex else [])
+        if not servers:
             return not self.expired()
         announced = False
         while not self.expired():
             if now() - self._last_plex < 60 and not announced:
                 return True
             self._last_plex = now()
-            try:
-                busy = self.plex.transcoding()
-            except Exception:
-                return True
-            if not busy:
+            busy_names = []
+            for srv in servers:
+                try:
+                    if srv.transcoding():
+                        busy_names.append(getattr(srv, "name", "Plex"))
+                except Exception:
+                    pass
+            if not busy_names:
                 if announced:
-                    log.info("Plex idle again, resuming")
+                    log.info("media server idle again, resuming")
                 return True
             if not announced:
-                log.info("Plex is transcoding (%d); pausing deep checks", busy)
-                self.ctx.progress("paused", 0, 0, "Paused while Plex is transcoding")
+                who = " and ".join(busy_names)
+                log.info("%s is transcoding; pausing deep checks", who)
+                self.ctx.progress("paused", 0, 0, f"Paused while {who} is transcoding")
                 announced = True
             for _ in range(60):
                 if self.expired():

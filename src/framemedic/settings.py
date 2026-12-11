@@ -41,6 +41,9 @@ DEFAULTS: dict = {
     # Library folders scanned without any Sonarr/Radarr: [{path, enabled}]
     "folders": [],
     "plex": {"enabled": False, "url": "http://127.0.0.1:32400", "flag_unanalysed": True},
+    # Jellyfin / Emby: read-only, like Plex. paths: [{"server": its library folder, "local": the same on this PC}]
+    "jellyfin": {"enabled": False, "url": "http://127.0.0.1:8096", "flag_unanalysed": True, "paths": []},
+    "emby": {"enabled": False, "url": "http://127.0.0.1:8096", "flag_unanalysed": True, "paths": []},
     # FrameMedic active hours: runs start at start_at; with an end_at ("" = none) work pauses at
     # end_at and resumes at the next start. Windows may cross midnight (e.g. 22:00-06:00).
     "schedule": {
@@ -331,6 +334,22 @@ def engine_config(s: dict, tools: dict[str, str]) -> dict:
                     "ffprobe": tools.get("ffprobe", "")},
         "schedule": s["schedule"], "checks": s["checks"], "thresholds": s["thresholds"],
         "replace": s["replace"], "recheck": s["recheck"], "plex": s["plex"], "smart": s["smart"],
+        "jellyfin": s["jellyfin"], "emby": s["emby"],
         "content": s["content"], "fingerprint": s["fingerprint"], "runtime": s["runtime"], "junk": s["junk"],
         "mode": s["mode"],
     }
+
+
+MEDIA_SERVERS = ("plex", "jellyfin", "emby")
+
+
+def media_maps(s: dict, kind: str) -> list[tuple[str, str]]:
+    """(server folder, this PC's folder) pairs of a Jellyfin/Emby server."""
+    return [(p.get("server", ""), p.get("local", "")) for p in (s.get(kind, {}).get("paths") or [])
+            if isinstance(p, dict) and p.get("server") and p.get("local")]
+
+
+def media_servers_on(s: dict) -> list[str]:
+    """The media servers in use (Plex, Jellyfin, Emby)."""
+    return [k for k in MEDIA_SERVERS if s.get(k, {}).get("enabled")]
+

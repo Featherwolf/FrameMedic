@@ -70,7 +70,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 - **Lives in the notification area.** Closing the window keeps FrameMedic running near the clock, so a
   scan carries on; right-click the icon to open it, run or stop a scan, or quit. The nightly run shows
   the icon too, with its progress and a Stop option.
-- **Connection watch.** Sonarr, Radarr and Plex are checked every few minutes. If one can't be reached,
+- **Connection watch.** Sonarr, Radarr, Plex, Jellyfin and Emby are checked every few minutes. If one can't be reached,
   Connections and Replacements say why and what to check, with a **Try again** button, and a red **!**
   marks every sidebar page that has something to fix.
 - **FrameMedic active hours.** A start time and an optional end time, even across midnight
@@ -78,7 +78,9 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 - **Reports.** Export HTML, PDF or CSV (flagged files, every file, replacements, run history, junk).
 - **Connections.**
   - Any number of Sonarr and Radarr instances, with path mapping for Docker or other machines.
-  - Optional Plex: unplayable files go first, and checks pause while Plex transcodes.
+  - Optional Plex, Jellyfin or Emby (read only): files the server couldn't read go first, and checks pause
+    while it transcodes. For Jellyfin and Emby in Docker or on another PC, map their library folders to
+    this PC's under Connections (*Read folders* fills the list).
   - Can import connections from a Kometa `config.yml`.
 - **Gentle on your PC.** GPU decoding for HD/4K on the GPU you choose (handy when a PC has an
   onboard and a dedicated card), below-normal CPU priority, low-priority disk reads, and a
@@ -100,7 +102,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   test-run and its version shown. The dashboard shows a clear error, with links and a *Set location*
   button, while either is missing.
 - To replace files: Sonarr v3/v4 and/or Radarr v3+ (API v3). Without them, FrameMedic scans plain
-  folders and reports what it finds. Plex is optional.
+  folders and reports what it finds. Plex, Jellyfin and Emby are optional.
 
 ## Installing and first run
 
@@ -127,7 +129,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 | Result | When |
 |---|---|
 | **Corrupt** | ffprobe can't make sense of a file it can read; no video stream; no or too-short duration; zero-filled data; a sample decodes nothing (even after retrying with the decoder primed); the data stops well before its stated length; or the decode errors across all samples reach the corrupt threshold (default 20) |
-| **Suspect** | errors reach the suspect threshold (default 5); a sample decodes too few frames compared with the file's own norm; a decode timed out; no audio track; Plex couldn't analyse it; shorter than Sonarr/Radarr's runtime suggests (reported only); the audio stops well before the picture; black or frozen picture, or silent audio, in most samples; or its checksum changed although the file wasn't modified |
+| **Suspect** | errors reach the suspect threshold (default 5); a sample decodes too few frames compared with the file's own norm; a decode timed out; no audio track; Plex, Jellyfin or Emby couldn't read it; shorter than Sonarr/Radarr's runtime suggests (reported only); the audio stops well before the picture; black or frozen picture, or silent audio, in most samples; or its checksum changed although the file wasn't modified |
 | **OK** | none of the above |
 
 Every threshold can be changed in Settings. The deep check samples about a minute of each file;
@@ -144,7 +146,7 @@ higher sign always comes before one without it. The default order:
 
 | Warning sign | Why it matters |
 |---|---|
-| Your media server couldn't read it | Plex already struggled to read it |
+| Your media server couldn't read it | Plex, Jellyfin or Emby already struggled to read it |
 | The quick check found something odd | e.g. a zero-filled block or no audio track |
 | Shorter than its expected runtime | per Sonarr/Radarr |
 | Another file in the same folder is corrupt | damage tends to cluster by season or download |
@@ -194,7 +196,7 @@ turned on automatic runs.
 
 - Settings, database, logs and reports: `%LOCALAPPDATA%\FrameMedic` (set `FRAMEMEDIC_HOME` to use
   another folder).
-- API keys and the Plex token: Windows Credential Manager, in entries named `FrameMedic:...`.
+- API keys and the Plex token (Sonarr, Radarr, Plex, Jellyfin, Emby): Windows Credential Manager, in entries named `FrameMedic:...`.
 - Quarantine: `<drive>:\FrameMedic-quarantine\<date>\...` on the same drive as each library, or one
   folder you choose (Settings > Replacement > Quarantine). Every file has a `.json` note with its
   original path. Restore from the **Replacements** page.
@@ -211,7 +213,7 @@ FrameMedic.exe quarantine | restore <id> | unbrake
 FrameMedic.exe ignore|replace|unmark "<path>"
 FrameMedic.exe recheck suspect corrupt
 FrameMedic.exe schedule install|remove|status
-FrameMedic.exe set-key <connection name>|plex
+FrameMedic.exe set-key <connection name>|plex|jellyfin|emby
 FrameMedic.exe tools [--set ffmpeg=C:\ffmpeg\bin] [--clear smartctl]
 FrameMedic.exe update [--install]
 ```

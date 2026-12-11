@@ -91,7 +91,7 @@ SPEC = {
     "Performance": [
         ("schedule", "workers", "int", "Files checked at once", "2 is gentle on spinning disks.", (1, 16)),
         ("schedule", "priority", "combo", "Priority", "Windows priority of the checks, so the PC stays responsive.", [("below_normal", "Below normal (recommended)"), ("idle", "Idle (slowest)")]),
-        ("schedule", "pause_while_plex_transcoding", "bool", "Pause while Plex is transcoding", "Needs the Plex connection.", None),
+        ("schedule", "pause_while_plex_transcoding", "bool", "Pause while a media server is transcoding", "Plex, Jellyfin or Emby, when connected.", None),
     ],
     "Drive health": [
         ("smart", "enabled", "bool", "Check drive health at the start of each run", "Uses smartctl, or Windows' own disk health without it.", None),
