@@ -122,5 +122,96 @@ class TestImportedProblemsAreCheckedHereFirst(_Home):
         self.assertIn("verdict='corrupt' AND imported IS NULL AND", src)
 
 
+class TestPortableFilesAreOnlyEverTheUpdatersOwn(_Home):
+    def _files(self):
+        folder = tempfile.mkdtemp(prefix="fm-b10p-")
+        cur = os.path.join(folder, "FrameMedic-Portable.exe")
+        new = os.path.join(folder, "download.exe")
+        for p, data in ((cur, b"old version"), (new, b"new version")):
+            with open(p, "wb") as f:
+                f.write(data)
+        return folder, cur, new
+
+    def test_cleanup_leaves_a_file_that_took_the_backups_place(self):
+        folder, cur, new = self._files()
+        with mock.patch.object(updater, "ensure_verified"):
+            backup = updater.apply(new, cur)
+        os.remove(backup)
+        with open(backup, "wb") as f:                                     # you put something else there
+            f.write(b"yours")
+        with mock.patch.object(updater, "current_exe", return_value=cur):
+            updater.cleanup_after_update()
+        with open(backup, "rb") as f:
+            self.assertEqual(f.read(), b"yours")
+
+    def test_a_copy_across_drives_never_replaces_a_file_and_never_leaves_half_a_file(self):
+        folder, cur, new = self._files()
+        dest = os.path.join(folder, "placed.exe")
+        real = os.rename
+
+        def no_same_drive(a, b):
+            if a == new:
+                raise OSError(18, "not the same device")   # EXDEV, as Windows reports it
+            return real(a, b)
+        with mock.patch.object(updater.os, "rename", side_effect=no_same_drive):
+            updater._place_new(new, dest)
+        with open(dest, "rb") as f:
+            self.assertEqual(f.read(), b"new version")
+        self.assertFalse(os.path.exists(new))
+        with open(new, "wb") as f:
+            f.write(b"newer")
+        with mock.patch.object(updater.os, "rename", side_effect=no_same_drive):
+            with self.assertRaises(FileExistsError):
+                updater._place_new(new, dest)                              # something is there: never replaced
+        with open(dest, "rb") as f:
+            self.assertEqual(f.read(), b"new version")
+        os.remove(dest)
+        with mock.patch.object(updater.os, "rename", side_effect=no_same_drive), \
+                mock.patch.object(updater.shutil, "copyfileobj", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                updater._place_new(new, dest)
+        self.assertFalse(os.path.exists(dest))                            # its own partial copy: removed
+        self.assertTrue(os.path.exists(new))
+
+    def test_a_failed_swap_never_puts_the_original_over_a_file_that_appeared(self):
+        folder, cur, new = self._files()
+
+        def appeared(src, dest):
+            with open(dest, "wb") as f:
+                f.write(b"something new")
+            raise OSError("power cut")
+        with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater, "_place_new", appeared):
+            with self.assertRaises(OSError):
+                updater.apply(new, cur)
+        with open(cur, "rb") as f:
+            self.assertEqual(f.read(), b"something new")                  # not overwritten
+        backup = updater.load_state()["backups"][-1]["path"]
+        with open(backup, "rb") as f:
+            self.assertEqual(f.read(), b"old version")                    # and the original is kept
+
+    def test_save_to_downloads_never_replaces_a_file(self):
+        from framemedic.gui import dialog_update
+        app = QApplication.instance() or QApplication([])
+        home = tempfile.mkdtemp(prefix="fm-b10d-")
+        os.makedirs(os.path.join(home, "Downloads"))
+        with open(os.path.join(home, "Downloads", "FrameMedic-99.0.0.exe"), "wb") as f:
+            f.write(b"yours")
+        src = os.path.join(home, "dl.exe")
+        with open(src, "wb") as f:
+            f.write(b"new")
+        d = mock.MagicMock()
+        d.info, d.new_exe = {"version": "99.0.0"}, src
+        with mock.patch.object(dialog_update.os.path, "expanduser", return_value=home):
+            try:
+                dialog_update.UpdateDialog.save_to_downloads(d)
+            except Exception:
+                pass                                                       # the dialog's own UI calls are mocked
+        with open(os.path.join(home, "Downloads", "FrameMedic-99.0.0.exe"), "rb") as f:
+            self.assertEqual(f.read(), b"yours")
+        with open(os.path.join(home, "Downloads", "FrameMedic-99.0.0 (2).exe"), "rb") as f:
+            self.assertEqual(f.read(), b"new")
+        del app
+
+
 if __name__ == "__main__":
     unittest.main()

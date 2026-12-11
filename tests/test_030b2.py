@@ -541,10 +541,17 @@ class TestPortableUpdateSafety(_Home):
         for p_, data in ((cur, b"old version"), (new, b"new version")):
             with open(p_, "wb") as f:
                 f.write(data)
-        real_move = updater.shutil.move
+        real_rename = updater.os.rename
+        calls = []
+
+        def rename(a, b):                    # the first rename (setting the old exe aside) works; then power fails
+            calls.append(a)
+            if len(calls) > 1:
+                raise OSError("still down")
+            return real_rename(a, b)
         with mock.patch.object(updater, "ensure_verified"), \
-                mock.patch.object(updater.shutil, "move", side_effect=OSError("power cut")), \
-                mock.patch.object(updater.os, "replace", side_effect=OSError("still down")):
+                mock.patch.object(updater, "_place_new", side_effect=OSError("power cut")), \
+                mock.patch.object(updater.os, "rename", side_effect=rename):
             with self.assertRaises(OSError):
                 updater.apply(new, cur)
         backups = updater.load_state()["backups"]
