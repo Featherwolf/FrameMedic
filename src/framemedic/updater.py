@@ -322,29 +322,52 @@ def save_verified_copy(path: str, version: str, kind: str = "app", folder: str |
         if os.name == "nt" and v != version:
             raise UpdateError(f"the download is {v or 'an unknown version'}, not {version}")
         stem = f"FrameMedic-{version}" if kind == "app" else f"FrameMedic-Setup-{version}"
-        for n in range(1, 1000):
-            dest = os.path.join(folder, f"{stem}.exe" if n == 1 else f"{stem} ({n}).exe")
-            try:
-                out = open(dest, "xb")
-            except FileExistsError:
-                continue
-            try:
-                with out:
-                    if f is not None:
-                        for b in f.chunks():
+        import secrets as _secrets
+        tmp = os.path.join(folder, f".{stem}.{_secrets.token_hex(6)}.partial")
+        out = open(tmp, "xb")                     # a new file of its own (never one that's there)
+        st = os.fstat(out.fileno())
+        ident = (st.st_dev, st.st_ino, st.st_size)
+        try:
+            with out:
+                if f is not None:
+                    for b in f.chunks():
+                        out.write(b)
+                else:
+                    with open(path, "rb") as src:
+                        for b in iter(lambda: src.read(1 << 20), b""):
                             out.write(b)
-                    else:
-                        with open(path, "rb") as src:
-                            for b in iter(lambda: src.read(1 << 20), b""):
-                                out.write(b)
-            except BaseException:
+                out.flush()
+                os.fsync(out.fileno())
+            for n in range(1, 1000):              # then its final name, never over a file that's there
+                dest = os.path.join(folder, f"{stem}.exe" if n == 1 else f"{stem} ({n}).exe")
                 try:
-                    os.remove(dest)               # only the file it just created
-                except OSError:
-                    pass
-                raise
-            return dest
-    raise UpdateError("no free file name in that folder")
+                    os.rename(tmp, dest)
+                    return dest
+                except FileExistsError:
+                    continue
+            raise UpdateError("no free file name in that folder")
+        except BaseException:
+            _remove_written(tmp, ident)           # only the file this created, checked through a handle
+            raise
+
+
+def _remove_written(path: str, ident) -> None:
+    """Remove a file this process created (its volume and file ID when created), never another file that has
+    since taken its name."""
+    if os.name == "nt":
+        from . import winfile
+        try:
+            st = os.stat(path, follow_symlinks=False)
+        except OSError:
+            return
+        winfile.delete_if_same(path, (ident[0], ident[1], st.st_size))
+    else:
+        try:
+            st = os.stat(path, follow_symlinks=False)
+            if (st.st_dev, st.st_ino) == tuple(ident[:2]):
+                os.remove(path)
+        except OSError:
+            pass
 
 
 def ensure_verified(path: str) -> None:

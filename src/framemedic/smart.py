@@ -157,15 +157,19 @@ def classify_smartctl(name: str, j: dict) -> dict:
 
 
 def _smartctl_details(j: dict, nv: dict, status: str, notes: list) -> tuple[str, object]:
-    table = (j.get("ata_smart_attributes") or {}).get("table", [])
-    attrs = {a.get("id"): a for a in table if isinstance(a, dict)}
+    def sec(d, k):
+        v = d.get(k) if isinstance(d, dict) else None
+        return v if isinstance(v, dict) else {}
+    table = sec(j, "ata_smart_attributes").get("table")
+    attrs = {a.get("id"): a for a in (table if isinstance(table, list) else []) if isinstance(a, dict)}
 
     def raw(i):
-        a = attrs.get(i)
-        return _num(((a.get("raw") or {}).get("value", 0)) if a else 0) or 0
+        return _num(sec(attrs.get(i), "raw").get("value")) or 0
 
+    # the counters that decide failing come first; a malformed optional field (such as the temperature)
+    # never changes them
     realloc, pending, offline, crc = raw(5), raw(197), raw(198), raw(199)
-    temp = _num((j.get("temperature") or {}).get("current"))
+    temp = _num(sec(j, "temperature").get("current"))
     if realloc and realloc > 100:
         status = "failing" if status != "failing" else status
         notes.append(f"{realloc} reallocated sectors")

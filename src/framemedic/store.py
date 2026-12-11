@@ -276,12 +276,10 @@ def _repair_v16(con) -> None:
         canon = _os.path.normpath(p)
         if canon == p and not any(x in (".", "..") for x in p.replace("/", "\\").split("\\")):
             continue
-        f = con.execute("SELECT path FROM files WHERE pkey=?", (key_of(canon),)).fetchone()
-        if f and f[0]:
-            con.execute("UPDATE actions SET new_path=? WHERE id=?", (f[0], r[0]))
-        else:
-            con.execute("UPDATE actions SET new_path=NULL, status=CASE WHEN status IN ('verified','replaced') "
-                        "THEN 'pending' ELSE status END, verified_at=NULL, verified_proof=NULL WHERE id=?", (r[0],))
+        # written without "." and "..", in the spelling it was given (never another file's spelling); it has to
+        # pass its own check again before anything is deleted on its word
+        con.execute("UPDATE actions SET new_path=?, status=CASE WHEN status='verified' THEN 'replaced' ELSE status "
+                    "END, verified_at=NULL, verified_proof=NULL WHERE id=?", (canon, r[0]))
     con.execute("PRAGMA user_version=16")
 
 

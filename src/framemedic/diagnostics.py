@@ -478,7 +478,9 @@ def export(folder: str | None = None, deidentified: bool = True) -> str:
             if n.startswith("activity.log") and os.path.isfile(p):
                 with open(p, encoding="utf-8", errors="replace") as f:
                     logs.append((n, clean(_last_days(f.read(), 30))))
-        settings_text = json.dumps(diagnostic_settings(s), indent=1)    # the same short list in both kinds
+        # the same short list in both kinds, screened like everything else in the zip (a value typed in could
+        # still hold part of a saved key)
+        settings_text = d.secrets_only(json.dumps(diagnostic_settings(s), indent=1))
         summary = _summary(s, con, d, deidentified)
     finally:
         if con is not None:

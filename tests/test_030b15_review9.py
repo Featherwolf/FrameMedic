@@ -224,8 +224,8 @@ class TestWhatsWrittenOut(_Home):
         self.con = store.connect()
         rows = {r["pkey"]: r for r in self.con.execute("SELECT pkey, new_path, status FROM actions")}
         self.assertNotIn("..", rows["a"]["new_path"] or "")
-        self.assertIsNone(rows["b"]["new_path"])
-        self.assertEqual(rows["b"]["status"], "pending")
+        self.assertEqual(rows["b"]["new_path"], r"D:\TV\nowhere.mkv")      # tidied, in the spelling it was given
+        self.assertEqual(rows["b"]["status"], "replaced")                     # and checked again before it counts
 
 if __name__ == "__main__":
     unittest.main()
