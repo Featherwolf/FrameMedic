@@ -239,7 +239,9 @@ for example on a GitHub issue. Nothing is sent anywhere, and no other program is
   Only for someone you trust.
 
 API keys and tokens are removed from both; if FrameMedic can't read your saved keys (to remove them), nothing
-is exported. Log lines from before this version was first started are left out. From the command line: `FrameMedic.exe export-logs` (add
+is exported. Only the activity log this version writes (`activity.log`) is included, not one an earlier
+version wrote (`framemedic.log`), and your indexer and tracker sites appear only as a count. From the command
+line: `FrameMedic.exe export-logs` (add
 `--complete` for the complete kind, `--out FOLDER` for another folder).
 
 ## Where things are kept
