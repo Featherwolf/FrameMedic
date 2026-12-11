@@ -19,8 +19,8 @@
   blocklisted, sent or changed, and the download link (which holds your indexer key) is never used.
 - **Keys stay with their address.** Every API key and token is only ever sent to the address it was saved
   for. If you change a connection's address, FrameMedic asks for its key again instead of sending the old
-  one to the new address. A redirect to another address is refused, and nothing a server sends back can put
-  a key in the log or on screen.
+  one to the new address. A key and its address are saved together. A redirect to another address is
+  refused, and versions and names a server sends back are checked before they're shown or saved.
 
 ## 0.2.1
 
