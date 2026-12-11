@@ -198,6 +198,7 @@ class TestTheWindowChecksAndInstalls(unittest.TestCase):
         m["needs_admin"].return_value = False
         path = os.path.join(os.environ["FRAMEMEDIC_HOME"], "new.exe")
         open(path, "wb").close()
+        w._auto_path = ("99.0.0", "exe", r"C:\\Apps\\FrameMedic-Portable.exe", path)
         with mock.patch.object(updater, "apply") as apply, mock.patch.object(w, "restart_into") as restart, \
                 mock.patch.object(updater, "current_exe", return_value=r"C:\\Apps\\FrameMedic-Portable.exe"), \
                 mock.patch.object(w, "_scan_running", return_value=True):

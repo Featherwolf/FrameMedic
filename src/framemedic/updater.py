@@ -29,6 +29,7 @@ PORTABLE_NAME = "FrameMedic-Portable.exe"    # the portable download, from 0.3.0
 EXE_NAME = "FrameMedic.exe"                  # the same file, still attached for versions before 0.3.0
 SETUP_NAME = "FrameMedic-Setup.exe"
 APP_ID = "{93E3F1F9-9958-4B6F-86F2-12217A6C82A2}"     # the installer's AppId
+INSTALLED_EXE = "FrameMedic.exe"                      # the name the installer gives the exe
 
 
 class UpdateError(RuntimeError):
@@ -278,7 +279,8 @@ def install_dir() -> str | None:
                     loc, _ = winreg.QueryValueEx(k, "InstallLocation")
             except OSError:
                 continue
-            if loc and os.path.normcase(os.path.normpath(loc)) == os.path.normcase(os.path.dirname(exe)):
+            if loc and os.path.normcase(os.path.normpath(loc)) == os.path.normcase(os.path.dirname(exe)) \
+                    and os.path.basename(exe).lower() == INSTALLED_EXE.lower():
                 return loc
     return None
 
@@ -570,7 +572,8 @@ def installed_for_all_users() -> bool:
                 loc, _ = winreg.QueryValueEx(k, "InstallLocation")
         except OSError:
             continue
-        if loc and os.path.normcase(os.path.normpath(loc)) == os.path.normcase(os.path.dirname(exe)):
+        if loc and os.path.normcase(os.path.normpath(loc)) == os.path.normcase(os.path.dirname(exe)) \
+                and os.path.basename(exe).lower() == INSTALLED_EXE.lower():
             return True
     return False
 

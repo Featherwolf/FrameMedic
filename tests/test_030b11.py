@@ -157,5 +157,82 @@ class TestYourSkipIsNeverWrittenOver(_Home):
         self.assertEqual(updater.load_state()["last_check"], 1.0)
 
 
+class TestTheInstallationIsTheRegisteredExe(_Home):
+    def _registry(self, folder):
+        key = mock.MagicMock()
+        key.__enter__.return_value = key
+        return mock.patch("winreg.OpenKey", return_value=key), \
+            mock.patch("winreg.QueryValueEx", return_value=(folder, 1))
+
+    @unittest.skipUnless(os.name == "nt", "Windows registry")
+    def test_a_portable_copy_beside_an_installation_is_portable(self):
+        folder = r"C:\Apps\FrameMedic"
+        a, b = self._registry(folder)
+        with a, b, mock.patch.object(updater, "current_exe", return_value=os.path.join(folder, "FrameMedic.exe")):
+            self.assertEqual(updater.install_mode(), "setup")
+            self.assertTrue(updater.installed_for_all_users())
+        a, b = self._registry(folder)
+        with a, b, mock.patch.object(updater, "current_exe",
+                                     return_value=os.path.join(folder, "FrameMedic-Portable.exe")):
+            self.assertEqual(updater.install_mode(), "exe")
+            self.assertFalse(updater.installed_for_all_users())
+
+
+class TestADownloadIsOnlyReusedForTheSameUpdate(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        self._env = {k: os.environ.get(k) for k in ("FRAMEMEDIC_HOME", "FRAMEMEDIC_DEMO")}
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-b11-win-")
+        os.environ["FRAMEMEDIC_DEMO"] = "1"
+        from framemedic.gui import app as gapp
+        self.gapp = gapp
+        self._hint = gapp.MainWindow.first_run_hint
+        gapp.MainWindow.first_run_hint = lambda self: None
+
+    def tearDown(self):
+        self.gapp.MainWindow.first_run_hint = self._hint
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_a_setup_download_is_never_used_for_a_portable_swap(self):
+        w = self.gapp.MainWindow()
+        _KEEP.append(w)
+        s = settings.load()
+        s["updates"]["auto_install"] = True
+        settings.save(s)
+        found = {"version": "99.0.0", "prerelease": False, "setup_url": "x"}
+        setup = os.path.join(os.environ["FRAMEMEDIC_HOME"], "FrameMedic-Setup.exe")
+        open(setup, "wb").close()
+        exe = r"C:\Apps\FrameMedic\FrameMedic.exe"
+        w._auto_path = ("99.0.0", "setup", exe, setup)          # staged while it was an installation
+        with mock.patch.object(updater, "pending_update", return_value=found), \
+                mock.patch.object(updater, "install_mode", return_value="exe"), \
+                mock.patch.object(updater, "needs_admin", return_value=False), \
+                mock.patch.object(updater, "current_exe", return_value=exe), \
+                mock.patch.object(w, "_scan_running", return_value=False), \
+                mock.patch.object(w, "_auto_ready") as ready, \
+                mock.patch("framemedic.gui.worker.run_job") as rj:
+            w._maybe_auto_install()
+        ready.assert_not_called()                              # the Setup download isn't reused
+        rj.assert_called_once()                                # the portable one is downloaded instead
+        with mock.patch.object(updater, "pending_update", return_value=found), \
+                mock.patch.object(updater, "install_mode", return_value="exe"), \
+                mock.patch.object(updater, "needs_admin", return_value=False), \
+                mock.patch.object(updater, "current_exe", return_value=exe), \
+                mock.patch.object(w, "_scan_running", return_value=False), \
+                mock.patch.object(updater, "apply") as apply, mock.patch.object(w, "restart_into"):
+            w._auto_path = ("99.0.0", "setup", exe, setup)
+            w._auto_install(found, "exe", setup)               # a countdown started for the old download
+        apply.assert_not_called()
+        self.gapp.shutdown_window(w)
+
+
 if __name__ == "__main__":
     unittest.main()

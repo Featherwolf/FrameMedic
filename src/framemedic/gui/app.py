@@ -879,9 +879,12 @@ class MainWindow(QMainWindow):
             self.status.showMessage(f"FrameMedic {info['version']} is ready: {why}. Press Update to install.", 15000)
         if decision != "install":
             return
-        if self._auto_path and self._auto_path[0] == info["version"] and os.path.exists(self._auto_path[1]):
-            self._auto_ready(info, mode, self._auto_path[1])          # downloaded earlier, waited for a scan
+        target = updater.current_exe()
+        if self._auto_path and self._auto_path[:3] == (info["version"], mode, target) \
+                and os.path.exists(self._auto_path[3]):
+            self._auto_ready(info, mode, self._auto_path[3])          # downloaded earlier, waited for a scan
             return
+        self._auto_path = None                   # another version, kind of update or exe: download again
         from .worker import run_job
 
         def failed(e):
@@ -903,7 +906,8 @@ class MainWindow(QMainWindow):
     def _auto_ready(self, info: dict, mode: str, path: str):
         """Downloaded and verified: a minute's notice, then install (unless a scan started meanwhile)."""
         from PySide6.QtWidgets import QMessageBox
-        self._auto_path = (info["version"], path)
+        from .. import updater as _u
+        self._auto_path = (info["version"], mode, _u.current_exe(), path)
         box = QMessageBox(QMessageBox.Information, APP_NAME, "", parent=self)
         box.setModal(False)
         now_btn = box.addButton("Install now", QMessageBox.AcceptRole)
@@ -944,6 +948,10 @@ class MainWindow(QMainWindow):
         # have turned automatic install or betas off, skipped this version, or a newer one may be out
         now_info = updater.pending_update()
         now_mode = updater.install_mode()
+        if not self._auto_path or self._auto_path[1:] != (mode, updater.current_exe(), path):
+            engine.log.info("automatic update to %s not installed: the download was for another kind of update",
+                            info["version"])
+            return
         decision, why = updater.auto_install_decision(
             settings_mod.load(), now_info, scan_running=self._scan_running(), mode=now_mode,
             admin=bool(now_info) and updater.needs_admin(now_mode), declined=self._auto_declined)
