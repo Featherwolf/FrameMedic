@@ -200,6 +200,7 @@ class TestDialog(_Home):
             r = fn()
             if on_done:
                 on_done(r)
+            return object()                                  # a job (None would mean one is already running)
         with mock.patch("framemedic.gui.worker.run_job", sync_job), \
                 mock.patch.object(dialog_export.ExportLogsDialog, "_saved", lambda self, p: got.setdefault("p", p)), \
                 mock.patch.object(diagnostics, "export", side_effect=lambda deidentified: f"x-{deidentified}.zip"):

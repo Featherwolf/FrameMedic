@@ -158,7 +158,7 @@ check, 14 days later by default.
 
 **Activity log > Export logs...** saves a zip to your Downloads folder. The default, *De-identified*, replaces
 file and folder names, server addresses, your Windows user name and similar details with placeholders such as
-`<folder 3>`, so it's safe to attach to a GitHub issue. API keys and tokens are always removed. Nothing is
+`<folder 3>`, for attaching to a GitHub issue (have a look first). API keys and tokens are always removed. Nothing is
 sent anywhere.
 </details>
 

@@ -260,9 +260,23 @@ def resolve_configured(name: str, configured: str) -> str:
     return ""
 
 
+def _on_path(exe: str) -> str:
+    """exe in a folder on PATH: only absolute folders, never the current one (Windows would otherwise look in
+    the folder FrameMedic was started from first, and run whatever ffmpeg.exe is there)."""
+    here = os.path.normcase(os.path.abspath(os.getcwd()))
+    for d in (os.environ.get("PATH") or "").split(os.pathsep):
+        d = d.strip().strip('"')
+        if not d or not os.path.isabs(d) or os.path.normcase(os.path.abspath(d)) == here:
+            continue
+        c = os.path.join(d, exe)
+        if os.path.isfile(c):
+            return c
+    return ""
+
+
 def auto_find(name: str) -> str:
     exe = _exe(name)
-    hit = shutil.which(exe)
+    hit = _on_path(exe)
     if hit:
         return hit
     for c in _candidates(exe):

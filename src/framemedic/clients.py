@@ -78,13 +78,37 @@ def safe_field(value, secret: str = "", pattern: str = NAME_RE, limit: int = 60)
     return "" if has_key_run(t, secret) else t
 
 
+_CREDENTIAL_PATTERNS = (
+    # an Authorization-style value: Bearer/Basic/Digest/MediaBrowser ... token
+    (re.compile(r"(?i)\b(bearer|basic|digest|token|mediabrowser)(\s+)(?!\*\*\*)[A-Za-z0-9._~+/=:,\"-]{8,}"),
+     lambda m: m.group(1) + m.group(2) + "***"),
+    # a user name and password inside an address: scheme://user:pass@host
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,15}://)[^/\s@\"'<>]+@"), lambda m: m.group(1) + "***@"),
+    # name=value pairs and headers that carry a credential
+    (re.compile(r"(?i)\b(api[_-]?key|apikey|x-api-key|x-plex-token|x-emby-token|x-mediabrowser-token|access[_-]?token"
+                r"|refresh[_-]?token|token|passkey|password|passwd|pwd|secret|authorization|auth|session[_-]?id|sid"
+                r"|signature|sig|cookie|set-cookie)(\"?'?\s*[=:]\s*\"?'?)(?!\*\*\*)[^\s\"'&,;)<>]+"),
+     lambda m: m.group(1) + m.group(2) + "***"),
+)
+
+
+def scrub_credentials(text: str) -> str:
+    """Remove sign-in values a server or proxy may put in an answer or an address (not only FrameMedic's own
+    keys): Authorization values, user:password@ in addresses, and name=value credentials."""
+    text = str(text)
+    for rx, repl in _CREDENTIAL_PATTERNS:
+        text = rx.sub(repl, text)
+    return text
+
+
 def _redact(text: str, headers: dict) -> str:
-    """Remove every header value, and every quoted value inside one (Jellyfin's Token="..."), from text."""
+    """Remove every header value, and every quoted value inside one (Jellyfin's Token="..."), from text, and any
+    other sign-in value the answer carries."""
     parts = []
     for v in headers.values():
         if isinstance(v, str):
             parts += [v] + re.findall(r'"([^"]{4,})"', v)
-    return scrub(text, *parts)
+    return scrub_credentials(scrub(text, *parts))
 
 
 def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 60):

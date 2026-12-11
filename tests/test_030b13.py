@@ -159,5 +159,56 @@ class TestThePortableSwap(_Home):
             t.join()
 
 
+class TestSignInValuesNeverReachAnExport(_Home):
+    def test_answers_and_both_exports(self):
+        text = ("GET /api -> HTTP 502: upstream said Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig; "
+                "see http://admin:hunter22@gateway.example:8080/x?access_token=abcdef123456")
+        out = clients.scrub_credentials(text)
+        for leak in ("eyJhbGciOiJIUzI1NiJ9", "hunter22", "admin:", "abcdef123456"):
+            self.assertNotIn(leak, out)
+        from framemedic import paths
+        os.makedirs(paths.log_dir(), exist_ok=True)
+        with open(os.path.join(paths.log_dir(), "framemedic.log"), "w", encoding="utf-8") as f:
+            f.write("2026-12-11 10:00:00 WARNING plex: " + text + "\n")
+        s = settings.load()
+        s["plex"]["url"] = "http://admin:hunter22@plex.example:32400"
+        settings.save(s)
+        out_dir = tempfile.mkdtemp(prefix="fm-b13-exp-")
+        for deid in (True, False):
+            p = diagnostics.export(out_dir, deidentified=deid)
+            with zipfile.ZipFile(p) as z:
+                body = "\n".join(z.read(n).decode("utf-8") for n in z.namelist())
+            for leak in ("eyJhbGciOiJIUzI1NiJ9", "hunter22", "abcdef123456"):
+                self.assertNotIn(leak, body, f"deidentified={deid}")
+
+    def test_the_export_runs_no_tool(self):
+        out_dir = tempfile.mkdtemp(prefix="fm-b13-exp2-")
+        with mock.patch.object(proc, "tool_version", side_effect=AssertionError("ran a tool")):
+            diagnostics.export(out_dir)
+
+
+class TestToolsNeverComeFromTheCurrentFolder(_Home):
+    def test_an_ffmpeg_in_the_current_folder_is_ignored(self):
+        here = tempfile.mkdtemp(prefix="fm-b13-cwd-")
+        with open(os.path.join(here, "ffmpeg.exe"), "wb") as f:
+            f.write(b"not ffmpeg")
+        old = os.getcwd()
+        os.chdir(here)
+        try:
+            with mock.patch.dict(os.environ, {"PATH": os.pathsep.join(["", ".", here])}), \
+                    mock.patch.object(proc, "_candidates", return_value=[]):
+                self.assertEqual(proc.auto_find("ffmpeg"), "")
+        finally:
+            os.chdir(old)
+
+
+class TestMoreIsDeidentified(unittest.TestCase):
+    def test_forward_slash_paths_unc_servers_and_addresses_before_a_full_stop(self):
+        d = diagnostics.Deidentifier(["D:/PrivateCollection/PrivateShow"])
+        out = d.line("saved D:/PrivateCollection/PrivateShow and \\\\homeserver offline; reached 10.1.2.3.")
+        for leak in ("PrivateCollection", "PrivateShow", "homeserver", "10.1.2.3"):
+            self.assertNotIn(leak, out)
+
+
 if __name__ == "__main__":
     unittest.main()
