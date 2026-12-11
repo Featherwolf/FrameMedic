@@ -986,6 +986,29 @@ def QSystemTrayIcon_Information():  # noqa: N802 (Qt naming)
     return QSystemTrayIcon.Information
 
 
+def _database_ready() -> bool:
+    """Open the database once before the window does. While it's being upgraded it needs a moment alone; if
+    another FrameMedic (a run started by an older version, say) is busy saving, say so and offer to try again
+    instead of failing."""
+    import sqlite3
+    from PySide6.QtWidgets import QMessageBox
+    while True:
+        try:
+            store.connect().close()
+            return True
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e).lower() and "busy" not in str(e).lower():
+                raise
+            box = QMessageBox(QMessageBox.Information, APP_NAME,
+                              "FrameMedic's database is busy: a scan that's running is saving its progress. "
+                              "Try again in a moment, or stop the scan from its icon near the clock.")
+            again = box.addButton("Try again", QMessageBox.AcceptRole)
+            box.addButton("Close", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is not again:
+                return False
+
+
 def main() -> int:
     if os.name == "nt":
         try:
@@ -1017,6 +1040,8 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(False)        # the window may live on in the tray; quitting is explicit
     app.setWindowIcon(icon.app_icon())
     theme.apply(app)
+    if not _database_ready():
+        return 0
     w = MainWindow()
     # Python's garbage collector may run on any thread, e.g. a scan's worker thread; if it frees a Qt widget
     # there, Qt crashes. So cycles are collected here, on the window's thread, every few seconds instead.
