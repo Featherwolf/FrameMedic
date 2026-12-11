@@ -435,13 +435,12 @@ class Arr:
             sid = best["id"]
             if sid not in self._epfiles:
                 self._epfiles[sid] = self.call("GET", "/episodefile", seriesId=sid)
-            found = [f for f in self._epfiles[sid] if key_of(self.to_local(f.get("path", ""))) == k
-                     and f.get("seriesId") == sid]
-            if len(found) > 1:
+            found = [f for f in self._epfiles[sid] if key_of(self.to_local(f.get("path", ""))) == k]
+            if len(found) > 1:                # every record at that path counts, whatever it says it belongs to
                 return {"ambiguous": True, "label": self._safe_title(best.get("title"))}
             ef = found[0] if found else None
-            if not ef:
-                return None
+            if not ef or ef.get("seriesId") != sid:
+                return None                   # none, or one that says it belongs to another series: not acted on
             eps = [e for e in self.call("GET", "/episode", seriesId=sid)
                    if e.get("episodeFileId") == ef["id"] and e.get("seriesId") == sid]
             label = self._safe_title(best.get("title")) + " " + ", ".join(
@@ -454,16 +453,17 @@ class Arr:
         for m in self.movies():
             mf = m.get("movieFile") or {}
             p = mf.get("path") or (os.path.join(m["path"], mf["relativePath"]) if mf.get("relativePath") else "")
-            if mf.get("movieId") not in (None, m.get("id")):
-                continue                      # a file the answer says belongs to another movie: not this one
             if p and key_of(self.to_local(p)) == k:
                 found.append({"parent_id": m.get("id"), "file_id": mf.get("id"), "item_ids": [m.get("id")],
                               "monitored": bool(m.get("monitored")),
                               "label": f"{self._safe_title(m.get('title'))} ({_year(m.get('year'))})",
-                              "size": mf.get("size"), "remote_path": p})
-        if len(found) > 1:
+                              "size": mf.get("size"), "remote_path": p,
+                              "_owner_ok": mf.get("movieId") in (None, m.get("id"))})
+        if len(found) > 1:                    # every record at that path counts, whatever it says it belongs to
             return {"ambiguous": True, "label": found[0]["label"]}
-        return self._checked_match(found[0]) if found else None
+        if not found or not found[0].pop("_owner_ok"):
+            return None                       # none, or a file the answer gives another movie: not acted on
+        return self._checked_match(found[0])
 
     # ---- actions
     def delete_file(self, file_id: int):

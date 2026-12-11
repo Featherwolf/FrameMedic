@@ -2227,7 +2227,8 @@ def _arr_changed(arr, m, f) -> str:
                 return f"couldn't confirm with {arr.name} (its answer couldn't be read)"
             p = arr.to_local(rec.get("path") or "") if hasattr(arr, "to_local") else rec.get("path") or ""
             size = rec.get("size")
-            if key_of(p) != key_of(f["path"]) or not isinstance(size, int) or size != int(f["size"] or 0) \
+            if os.path.normpath(p) != os.path.normpath(f["path"]) or not isinstance(size, int) \
+                    or size != int(f["size"] or 0) \
                     or rec.get("id") != m["file_id"] \
                     or rec.get("seriesId" if getattr(arr, "kind", "") == "sonarr" else "movieId") not in \
                     (m["parent_id"], None if getattr(arr, "kind", "") == "radarr" else m["parent_id"]):
@@ -2747,12 +2748,10 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             if ctx.cfg["smart"].get("enabled"):
                 ctx.progress("drives", 0, 0, "Checking drive health")
                 try:
-                    rep: dict = {}
-                    found = smart.scan(ctx.tools.get("smartctl", ""), rep)
-                    if not rep.get("complete"):
+                    disks, complete = smart.check_and_record(con, ctx.tools.get("smartctl", ""))
+                    ctx.fresh_disks = disks                     # (used by the brake even if saving fails)
+                    if not complete:
                         log.warning("the drive check couldn't read every drive; earlier failures are kept")
-                    ctx.fresh_disks = smart.keep_failures(smart.latest(con), found, bool(rep.get("complete")))
-                    smart.record(con, ctx.fresh_disks)          # (used by the brake even if saving it fails)
                 except Exception as e:
                     log.warning("drive health check failed: %s", e)
             if mode == "replace":
