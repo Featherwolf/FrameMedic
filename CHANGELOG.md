@@ -2,7 +2,7 @@
 
 ## 0.2.0
 
-A safety release, after seven rounds of independent adversarial review of the code. Out of the box
+A safety release, after twelve rounds of independent adversarial review of the code. Out of the box
 nothing has changed: FrameMedic only reads your files until you turn on Auto-replace.
 
 **Replacing files: stricter rules**
