@@ -154,7 +154,8 @@ class TestReportButton(unittest.TestCase):
         with mock.patch.object(pr, "choose", fake_choose):
             page._show_release({"title": "Rel.Name-GRP", "indexer": "Idx", "url": "https://indexer.example/details/a"})
         self.assertEqual(seen["options"], ["Open release page", "Copy release name"])
-        self.assertIn("https://indexer.example/details/a", seen["text"])
+        self.assertIn("https://indexer.example", seen["text"])              # the site only
+        self.assertNotIn("/details/a", seen["text"])
         with mock.patch.object(pr, "choose", fake_choose):
             page._show_release({"title": "Rel.Name-GRP", "indexer": "Idx", "url": None})
         self.assertEqual(seen["options"], ["Copy release name"])

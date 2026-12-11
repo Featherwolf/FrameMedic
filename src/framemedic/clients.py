@@ -105,7 +105,9 @@ _SECRET_PARAM = re.compile(r"^(r|i)$|api|key|token|pass|auth|sig|secret|sess|rss
 # path words of feeds, downloads and APIs: links like these carry a passkey or an API key, even in the path
 _LINK_WORDS = re.compile(r"(^|[^a-z])(api|download|downloads|dl|get|getnzb|nzb|rss|feed|torrent|torrents\.php\?action"
                          r"|announce|grab|fetch|passkey|apikey|token|key|auth|login)([^a-z]|$)", re.I)
-_SAFE_PARAMS = {"id", "guid", "torrentid", "groupid", "tid", "topic", "t_id", "details"}
+_PARAM_SHAPES = {"id": r"\d{1,12}|[A-Za-z0-9-]{1,20}", "torrentid": r"\d{1,12}", "groupid": r"\d{1,12}",
+                 "tid": r"\d{1,12}", "topic": r"\d{1,12}", "t_id": r"\d{1,12}",
+                 "guid": r"[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F-]{36}"}
 _LONG_TOKEN = re.compile(r"[A-Za-z0-9_-]{24,}")
 
 
@@ -122,8 +124,8 @@ def release_page_url(url) -> str | None:
         port = u.port
     except ValueError:
         return None
-    host = (u.hostname or "").lower()
-    if u.scheme.lower() not in ("http", "https") or not host or u.username or u.password:
+    host = (u.hostname or "").lower().rstrip(".")
+    if u.scheme.lower() not in ("http", "https") or not host or u.username is not None or u.password is not None:
         return None
     try:
         ip = ipaddress.ip_address(host)
@@ -137,8 +139,10 @@ def release_page_url(url) -> str | None:
     if _LINK_WORDS.search(path.replace("/", " / ")) or path.lower().endswith((".nzb", ".torrent", ".xml")):
         return None
     q = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
-    if any(k.lower() not in _SAFE_PARAMS or len(v) > 64 for k, v in q):     # an allowlist: plain ids only
-        return None
+    for k, v in q:                                    # an allowlist of plain ids, each in its usual shape
+        shape = _PARAM_SHAPES.get(k.lower())
+        if not shape or not re.fullmatch(shape, v):
+            return None
     # a details page names its release by a short id or a guid; a long token anywhere else could be a passkey
     toks = _LONG_TOKEN.findall(path)
     if any(len(tok) > 40 for tok in toks) or \
@@ -157,6 +161,11 @@ def release_title(title) -> str:
     t = str(title or "").strip()
     if not t or len(t) > 300 or any(ord(ch) < 32 for ch in t) or "://" in t or "www." in t.lower() or \
             re.search(r"(apikey|passkey|token|[?&](r|i)=)", t, re.I):
+        return ""
+    # a release name has words: letters and separators. A single long run of letters and digits (a key, a
+    # passkey, a hash) isn't one
+    if not re.search(r"[A-Za-z]", t) or not re.search(r"[ ._-]", t) or \
+            any(len(w) >= 16 and re.search(r"\d", w) and re.search(r"[A-Za-z]", w) for w in re.split(r"[ ._()\[\]-]", t)):
         return ""
     return t
 
@@ -344,7 +353,7 @@ class Arr:
             return (f"{self.name} has no download record for this file (its history may have been cleaned up, "
                     "or the file was imported by hand), so FrameMedic can't tell where it came from.")
         data = grab.get("data") or {}
-        indexer = release_title(data.get("indexer"))[:80]
+        indexer = safe_field(data.get("indexer"), "", NAME_RE)
         return {"title": release_title(grab.get("sourceTitle")), "indexer": indexer,
                 "url": release_page_url(data.get("nzbInfoUrl") or data.get("infoUrl"))}
 

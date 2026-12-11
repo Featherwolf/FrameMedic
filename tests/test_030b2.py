@@ -189,6 +189,14 @@ class TestReleaseLinkAndName(unittest.TestCase):
                     "https://nzb.example/geekseek.php?guid=0123456789abcdef0123456789abcdef"):
             self.assertEqual(clients.release_page_url(url), url)
 
+    def test_more_refused(self):
+        pk = "0123456789abcdef0123456789abcdef"
+        for url in (f"https://tracker.example/torrents.php?id={pk}", "http://localhost./details/1",
+                    "http://nas.local./details/1", "https://tracker.example/details.php?id=1&torrentid=abc"):
+            self.assertIsNone(clients.release_page_url(url), url)
+        self.assertEqual(clients.release_title(pk), "")
+        self.assertEqual(clients.release_title("Film 2020 " + pk[:24]), "")
+
     def test_release_name(self):
         self.assertEqual(clients.release_title("Show.S01E01.1080p.WEB.h264-GRP"), "Show.S01E01.1080p.WEB.h264-GRP")
         for bad in ("https://x.example/dl?apikey=1", "name?r=abc", "a\nb", "x" * 400, None, "", "www.site.example"):
