@@ -29,6 +29,9 @@
   turning it off, or skipping that version, during the minute stops it), and it waits while a dialog is
   open. An installation for all users still asks you, because it needs admin approval. If an automatic
   install doesn't finish, the Dashboard says so, and FrameMedic waits a day before trying that version again.
+  A portable copy's new version is copied and checked beside it before the old one is set aside, so the exe
+  you start is never left half-copied, and *Skip this version* is never undone by a check running at the
+  same moment.
 - **Settings, grouped by what you'd do together.** Five tabs: **Schedule** (active hours, speed and load,
   re-checking), **Checks** (what's checked and in which order), **Replacement** (the mode, limits, the
   safety brake, quarantine, Report broken download), **Integrity** (checksums, drive health, junk) and
@@ -37,9 +40,10 @@
   (it asks first, and the dashboard says so while it's off), and set how many new corrupt files in one run,
   and how many files failing the same way, put it on. Recommended: leave it on.
 - **Replacements are checked again once after updating.** Earlier versions couldn't tell a check made on
-  this PC from a result in a database you imported, so a replacement they marked as checked goes back to
-  waiting: its new copy is deep-checked here, and its quarantine period starts again from that check.
-  Problems in an imported database are checked here too before they can start a replacement.
+  this PC from a result in a database you imported, so every replacement that's checked or waiting for its
+  check goes back to waiting: its new copy is deep-checked here, and its quarantine period starts again from
+  that check. Nothing is moved or deleted. Problems in an imported database are checked here too before they
+  can start a replacement.
 - **The safety brake sees every finding.** Before Auto-replace acts, it also counts what scans that were cut
   short or ran in Report only found. If you switch on Auto-replace after a Report-only scan found many corrupt
   files, the brake may come on: look at a few of them, then release it.
