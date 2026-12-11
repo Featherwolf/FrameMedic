@@ -449,6 +449,29 @@ class RunRecord:
         self.con.commit()
 
 
+def check_interrupted_runs(con, ctx: Context) -> int:
+    """Runs cut short (a crash, a power cut) never reached the safety brake's check of the corrupt files they
+    found, but their verdicts were saved. Before anything is replaced, count those findings and apply the
+    brake to them; each interrupted run is counted once. Returns the count."""
+    rows = con.execute("SELECT id, stats FROM runs WHERE status='interrupted'").fetchall()
+    total, counted = 0, []
+    for r in rows:
+        try:
+            st = json.loads(r["stats"] or "{}")
+        except ValueError:
+            st = {}
+        if not isinstance(st, dict) or st.get("brake_checked"):
+            continue
+        total += len(st.get("new_corrupt") or [])
+        st["brake_checked"] = True
+        counted.append((json.dumps(st, default=str), r["id"]))
+    if counted:
+        apply_brake(ctx, total)              # the brake first: if this stops here, they're counted again
+        con.executemany("UPDATE runs SET stats=? WHERE id=?", counted)
+        con.commit()
+    return total
+
+
 def mark_interrupted_runs(con) -> int:
     """Runs still marked 'running' while we hold the run lock were cut short (crash, reboot, killed)."""
     n = con.execute("UPDATE runs SET status='interrupted', ended=COALESCE(updated, started), "
@@ -690,6 +713,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         proc.ABORT.set()
                     ctx.progress("stopping", 0, 0, f"Finishing {len(running)} check(s) in progress")
                 finished, _ = cf.wait(running, timeout=2, return_when=cf.FIRST_COMPLETED)
+                found_new = False
                 for fut in finished:
                     r = running.pop(fut)
                     elapsed = time.monotonic() - started_at.pop(fut, time.monotonic())
@@ -722,6 +746,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     v = store.refresh_verdict(con, k)
                     if v != before and v in ("corrupt", "suspect"):
                         stats["new_" + v].append(r["path"])
+                        found_new = True
                         log.warning("%s [%s] %s: %s", v.upper(), task, r["path"], res.get("detail", ""))
                     done_count += 1
                     if record:
@@ -730,6 +755,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         ctx.progress(label, done_count, len(keys), os.path.basename(r["path"]))
                     if done_count % (500 if task in ("probe", "hash", "verify") else 100) == 0:
                         log.info("  %s: %d/%d done", task, done_count, len(keys))
+                if record and found_new:
+                    record.save(stats, force=True)   # new findings and the run's count of them, saved together
                 con.commit()        # saved before waiting again: the window is never kept waiting by a run
             con.commit()
             if stats["stopped_early"]:
@@ -2174,6 +2201,8 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             limit = ctx.cfg["replace"]["max_per_run"]
             outcomes: list[dict] = []
             # Replace what earlier runs found first, so a window that's full of checks can't starve them.
+            if mode == "replace":
+                check_interrupted_runs(con, ctx)       # before any replacement: what cut-short runs found
             n = store.start_queued_rechecks(con)      # before any replacement: a re-check request wins
             if n:
                 log.info("%d file(s) you asked to check again go first", n)

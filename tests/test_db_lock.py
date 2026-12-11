@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
@@ -68,6 +69,44 @@ class TestARunNeverKeepsTheDatabase(_HomeCase):
         t.join(60)
         self.assertGreater(tries, 3)
         self.assertEqual(waited, [])
+
+
+class TestACutShortRunStillMeetsTheBrake(_HomeCase):
+    def test_findings_of_an_interrupted_run_are_braked_before_replacing(self):
+        con = store.connect()
+        con.execute("INSERT INTO runs(started, mode, stats, status) VALUES(?,?,?,?)",
+                    (time.time() - 60, "replace", '{"new_corrupt": ["a", "b", "c"]}', "interrupted"))
+        con.commit()
+        s = settings.load()
+        s["replace"]["abort_if_new_corrupt_over"] = 1
+        settings.save(s)
+        ctx = engine.Context(settings.load())
+        engine.release_brake() if engine.brake_message() else None
+        self.assertEqual(engine.check_interrupted_runs(con, ctx), 3)
+        self.assertTrue(engine.brake_message())
+        engine.release_brake()
+        self.assertEqual(engine.check_interrupted_runs(con, ctx), 0)          # counted once
+        self.assertFalse(engine.brake_message())
+        con.close()
+
+    def test_new_findings_are_saved_with_the_runs_count(self):
+        def bad_deep(*a):
+            return {"status": "corrupt", "detail": "no frames decode at 0.0min", "errors": 30}
+        checks.probe, checks.deep_check = fake_probe, bad_deep
+        saves = []
+        real = engine.RunRecord.save
+
+        def watching(self, stats, force=False):
+            if force:
+                n = self.con.execute("SELECT COUNT(*) FROM files WHERE verdict='corrupt'").fetchone()[0]
+                saves.append((len(stats.get("new_corrupt") or []), n))
+            return real(self, stats, force)
+        with mock.patch.object(engine.RunRecord, "save", watching):
+            engine.run(engine.Context(settings.load()), respect_hours=False, report_only=True)
+        # every forced save during checks carries exactly the corrupt verdicts the database holds by then
+        during = [x for x in saves if x[0]]
+        self.assertTrue(during)
+        self.assertTrue(all(count == held for count, held in during), during)
 
 
 if __name__ == "__main__":
