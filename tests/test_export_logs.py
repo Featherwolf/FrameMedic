@@ -130,6 +130,9 @@ class TestExport(_Home):
         con.close()
         from framemedic import paths
         os.makedirs(paths.log_dir(), exist_ok=True)
+        os.makedirs(paths.sub("state"), exist_ok=True)
+        with open(os.path.join(paths.sub("state"), "logs_clean_since"), "w", encoding="utf-8") as f:
+            f.write("0")                                         # these test log lines count as this version's
         with open(os.path.join(paths.log_dir(), "framemedic.log"), "w", encoding="utf-8") as f:
             f.write(f"2026-12-11 10:00:00 WARNING CORRUPT [deep] {LIB}: no frames\n"
                     f"2026-12-11 10:00:01 INFO asked http://nas.home.example:8989/api?apikey={KEY}\n")
