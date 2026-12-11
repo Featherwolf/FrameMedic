@@ -167,7 +167,26 @@ and a mention in the adversarial review brief.
 - **Commits** use the project's no-reply identity.
 - **Secrets** never go in files, logs, issues or chat.
 
-## 8. Known limits (accepted for now)
+## 8. What FrameMedic defends against
+
+**In scope:**
+- **Its own mistakes:** wrong verdicts, bugs, crashes and interruptions at any point.
+- **Everyday events:**
+  - drives and shares going offline
+  - files locked or in use
+  - Sonarr/Radarr, Plex or the network failing or answering late
+  - downloads and imports landing while it works
+- **A user's ordinary use:** settings changes, restores, imports, upgrades and downgrades.
+- **Malicious or broken input from outside:** media files, service answers, update downloads.
+
+**Out of scope:**
+- **Deliberate tampering with FrameMedic's own data folder** (settings, database, state files) by someone
+  or something that can already write to the user's profile. That access can already do anything
+  FrameMedic could.
+- **Hand-crafted files made to match FrameMedic's private formats exactly,** for example a user's own file
+  that copies a quarantine note's exact layout.
+
+## 9. Known limits (accepted for now)
 
 These were weighed and accepted. Reviews don't re-raise them unless something makes them more likely; they
 stay on the list until fixed.
@@ -185,7 +204,8 @@ stay on the list until fixed.
   - the time limit of the second CPU decode not covering a stalled share
 - **Old imports:** databases imported with a pre-release older than 0.2.0-beta.7 may not be fully marked
   as imports (only betas could do that). Imported items can't authorize automatic deletion, and deleting
-  them always needs explicit consent.
+  them always needs explicit consent. "Replace on next run" marks brought in by those old imports aren't recognized
+  either.
 - **Setup and tools:**
   - exclusion between the installer, the uninstaller and a starting run
   - falling back to another tool when a configured one disappears
@@ -198,6 +218,6 @@ stay on the list until fixed.
   - staging the setup wizard's edits until Finish
   - an independently signed update manifest (waits for code signing)
 
-## 9. When unsure
+## 10. When unsure
 
 Ask the owner. Prefer doing less, keeping both copies and saying what's uncertain over guessing.

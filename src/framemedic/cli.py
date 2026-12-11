@@ -267,6 +267,8 @@ def cmd_uninstall_cleanup(a):
                             os.remove(os.path.join(p, n))
                         os.rmdir(p)                 # anything else in it: not FrameMedic's folder, left alone
                 elif os.path.isfile(p) and any(fnmatch.fnmatch(name, pat) for pat in patterns):
+                    if name.endswith(".lock") and os.path.getsize(p) > 0:
+                        continue                    # FrameMedic's lock files are empty: this one isn't ours
                     os.remove(p)
             except OSError as e:
                 failed.append(f"{p}: {e}")
