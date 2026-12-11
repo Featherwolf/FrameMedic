@@ -39,18 +39,20 @@ VERDICTS = ("ok", "pending", "suspect", "corrupt", "ignored")
 
 # columns added after 0.1.0 (added to existing databases on open)
 _MIGRATIONS = {
-    "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL")],
+    "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL"),
+             ("imported", "INTEGER")],
     "actions": [("stage", "TEXT"), ("arrived_at", "REAL"), ("verified_at", "REAL"), ("delete_requested", "REAL"),
                 ("verified_size", "INTEGER"), ("verified_mtime", "REAL"), ("delete_risk_ok", "INTEGER"),
                 ("verified_qid", "TEXT"), ("quarantine_qid", "TEXT"), ("auto_attempt", "REAL"), ("delete_qid", "TEXT"),
                 ("imported", "INTEGER"), ("note_hash", "TEXT")],
     "files": [("hash", "TEXT"), ("hash_at", "REAL"), ("hash_status", "TEXT"), ("hash_detail", "TEXT"),
               ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT"),
-              ("queued", "TEXT"), ("queued_at", "REAL")],
+              ("queued", "TEXT"), ("queued_at", "REAL"),
+              ("imported", "INTEGER")],          # 1: came from an imported database; a check here clears it
 }
 
 
-SCHEMA_VERSION = 7          # the last one-off repair below
+SCHEMA_VERSION = 8          # the last one-off repair below
 
 
 def _up_to_date(con) -> bool:
@@ -97,6 +99,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         _repair_v6(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 7:
         _repair_v7(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 8:
+        _repair_v8(con)
     con.commit()
     return con
 
@@ -117,6 +121,21 @@ def _repair_v7(con) -> None:
             st["brake_checked"] = True
             con.execute("UPDATE runs SET stats=? WHERE id=?", (json.dumps(st, default=str), r[0]))
     con.execute("PRAGMA user_version=7")
+
+
+def _repair_v8(con) -> None:
+    """Once: 0.3.0-beta.7 marked Report-only runs as already counted by the safety brake, though no brake ever
+    saw them. Those marks are removed, so their findings are counted before Auto-replace acts."""
+    import json
+    for r in con.execute("SELECT id, stats FROM runs WHERE mode != 'replace' OR mode IS NULL").fetchall():
+        try:
+            st = json.loads(r[1] or "{}")
+        except ValueError:
+            continue
+        if isinstance(st, dict) and st.get("brake_checked"):
+            st.pop("brake_checked")
+            con.execute("UPDATE runs SET stats=? WHERE id=?", (json.dumps(st, default=str), r[0]))
+    con.execute("PRAGMA user_version=8")
 
 
 FALSE_ALARM = "%Consider increasing the value for the 'analyzeduration'%"
@@ -315,6 +334,7 @@ def import_database(con, other_path: str) -> dict:
     src.row_factory = sqlite3.Row
     counts = {}
     top = con.execute("SELECT COALESCE(MAX(id), 0) FROM actions").fetchone()[0]
+    top_run = con.execute("SELECT COALESCE(MAX(id), 0) FROM runs").fetchone()[0]
     known_files = {r[0] for r in con.execute("SELECT pkey FROM files")}
     for table, key in (("files", "pkey"), ("actions", None), ("runs", None)):
         try:
@@ -336,6 +356,8 @@ def import_database(con, other_path: str) -> dict:
     live = {r[1] for r in con.execute("PRAGMA table_info(actions)")}
     if "delete_requested" in live:
         con.execute("UPDATE actions SET delete_requested=NULL, delete_risk_ok=NULL WHERE id > ?", (top,))
+    if "imported" in {r[1] for r in con.execute("PRAGMA table_info(runs)")}:
+        con.execute("UPDATE runs SET imported=1 WHERE id > ?", (top_run,))   # history: never counted or bounding
     # imported replacements are display-only history: they never count as evidence, strikes or allowance,
     # are never verified, purged or recovered, and keep their stage (an unsettled delete stays unsettled)
     con.execute("UPDATE actions SET imported=1, item_key='imported:'||COALESCE(item_key,''), auto_attempt=NULL, "
@@ -343,9 +365,14 @@ def import_database(con, other_path: str) -> dict:
     con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||? "
                 "WHERE id > ? AND status NOT IN ('purged','restored','rolled_back','resolved')",
                 ("; imported from another database: check it before anything happens", top))
-    # an imported "replace this" mark would skip the fresh check: imported files come in unmarked
+    # imported files are display-only history: their verdicts never count as a check made here (no
+    # replacement is verified, nothing is deleted on their word), and an imported "replace this" mark would
+    # skip the fresh check, so they come in unmarked. A check made here clears the import mark.
+    live_files = {r[1] for r in con.execute("PRAGMA table_info(files)")}
     for k in {r[0] for r in con.execute("SELECT pkey FROM files")} - known_files:
         con.execute("UPDATE files SET user_override=NULL WHERE pkey=? AND user_override='replace'", (k,))
+        if "imported" in live_files:
+            con.execute("UPDATE files SET imported=1 WHERE pkey=?", (k,))
     con.commit()
     src.close()
     return counts

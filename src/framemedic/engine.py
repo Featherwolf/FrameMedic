@@ -454,8 +454,8 @@ def check_unbraked_runs(con, ctx: Context, current_id: int | None = None) -> int
     crash, a power cut) and Report-only runs. Before anything is replaced, count them and apply the brake;
     each run is counted once. For a run cut short, the files it judged corrupt are counted from the database
     too (its saved count may be behind). Returns the count."""
-    rows = con.execute("SELECT id, stats, status, started, ended, updated FROM runs WHERE status != 'running'"
-                       + (" AND id != ?" if current_id is not None else ""),
+    rows = con.execute("SELECT id, stats, status, started, ended, updated FROM runs WHERE status != 'running' "
+                       "AND imported IS NULL" + (" AND id != ?" if current_id is not None else ""),
                        (current_id,) if current_id is not None else ()).fetchall()
     total, counted = 0, []
     for r in rows:
@@ -468,11 +468,12 @@ def check_unbraked_runs(con, ctx: Context, current_id: int | None = None) -> int
         n = len(st.get("new_corrupt") or [])
         if r["status"] == "interrupted":
             # up to the next run's start: a run cut short could save verdicts after its last progress note
-            nxt = con.execute("SELECT MIN(started) FROM runs WHERE started > ?", (r["started"],)).fetchone()[0]
+            nxt = con.execute("SELECT MIN(started) FROM runs WHERE started > ? AND imported IS NULL",
+                              (r["started"],)).fetchone()[0]
             end = nxt or now()
-            n = max(n, con.execute("SELECT COUNT(*) FROM files WHERE verdict='corrupt' AND "
-                                   "(deep_at BETWEEN ? AND ? OR probe_at BETWEEN ? AND ? OR hash_at BETWEEN ? AND ?)",
-                                   (r["started"], end) * 3).fetchone()[0])
+            n = max(n, con.execute("SELECT COUNT(*) FROM files WHERE verdict='corrupt' AND (verdict_at BETWEEN ? AND ? "
+                                   "OR deep_at BETWEEN ? AND ? OR probe_at BETWEEN ? AND ? OR hash_at BETWEEN ? AND ?)",
+                                   (r["started"], end) * 4).fetchone()[0])
         total += n
         st["brake_checked"] = True
         counted.append((json.dumps(st, default=str), r["id"]))
@@ -750,7 +751,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                                                      json.dumps(res.get("info") or {}), k))
                         stats["probed"] += 1
                     else:
-                        con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=? WHERE pkey=?",
+                        con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, imported=NULL "
+                                    "WHERE pkey=?",
                                     (now(), res["status"], res["detail"], res.get("errors"), k))
                         stats["deep_checked"] += 1
                     before = r["verdict"]
@@ -1082,10 +1084,11 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                          "(status='needs_attention' AND stage='searched')) AND new_path IS NOT NULL "
                          "AND imported IS NULL").fetchall():
         con.commit()             # never hold the database while asking Sonarr/Radarr
-        f = con.execute("SELECT verdict, deep_at, probe_at, hash_at, size, mtime, deep_detail, probe_detail "
+        f = con.execute("SELECT verdict, deep_at, probe_at, hash_at, size, mtime, deep_detail, probe_detail, imported "
                         "FROM files WHERE pkey=?", (key_of(a["new_path"] or ""),)).fetchone()
         arrived = a["arrived_at"] or a["updated"] or 0
-        checked_after = f and (f["deep_at"] or 0) >= arrived      # the verdict is about the new file
+        # the verdict is about the new file, from a check made here (never one from an imported database)
+        checked_after = f and not f["imported"] and (f["deep_at"] or 0) >= arrived
         if f and not checked_after:
             con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
                         (now(), key_of(a["new_path"])))
@@ -1472,9 +1475,10 @@ def release_brake(reviewed: str | None = None) -> bool:
 
 
 def brake_text() -> str:
+    """The brake's text as shown and as reviewed: an empty brake file reads as EMPTY_BRAKE."""
     try:
         with open(paths.brake_file(), encoding="utf-8") as fh:
-            return fh.read()
+            return fh.read() or EMPTY_BRAKE
     except OSError:
         return ""
 
