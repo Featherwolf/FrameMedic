@@ -26,8 +26,64 @@ from .proc import run_tool
 
 # an audio decoder's own message, or (ffmpeg 7+) the message an audio input stream adds about it:
 # "[aist#0:1/ac3 @ ...] [dec:ac3 @ ...] Error submitting packet to decoder: ..."
-AUDIO_DECODER_LINE = re.compile(r"^\[(?:(?:eac3|ac3|aac|aac_latm|dca|truehd|mlp|opus|flac|vorbis|mp3\w*|mp2\w*)"
+AUDIO_DECODER_LINE = re.compile(r"^\[(?:(?:e?ac3(?:_fixed)?|aac(?:_fixed|_latm)?|libfdk_aac|dca|truehd|mlp|"
+                                r"(?:lib)?opus|flac|(?:lib)?vorbis|mp[123]\w*|alac|wma\w+|pcm_\w+|adpcm_\w+|"
+                                r"dolby_e|cook|qdm2|wavpack|tta|tak|ape|als|amrnb|amrwb|s302m)"
                                 r"|aist#[\d:]+(?:/\w+)?) @")
+# decoders of streams FrameMedic doesn't check: subtitles, and pictures (cover art) unless the video itself is one.
+# ffmpeg decodes the start of every stream while opening a file, so their messages appear anyway.
+SUBTITLE_DECODERS = frozenset({
+    "pgssub", "dvdsub", "dvbsub", "xsub", "ass", "ssa", "srt", "subrip", "mov_text", "webvtt", "text", "microdvd",
+    "cc_dec", "libzvbi_teletextdec", "jacosub", "sami", "realtext", "mpl2", "pjs", "stl", "subviewer",
+    "subviewer1", "vplayer", "libaribb24", "libaribcaption", "arib_caption", "hdmv_text_subtitle"})
+PICTURE_DECODERS = frozenset({"png", "apng", "mjpeg", "jpegls", "jpeg2000", "libopenjpeg", "bmp", "gif", "webp",
+                              "libwebp", "tiff", "jpegxl", "libjxl", "qoi"})
+# the component a message is from: "[hevc @ 0000...] ..."
+SOURCE = re.compile(r"^\[([\w\-]+) @ ")
+# ffmpeg repeating that a decoder failed, right after the decoder said why: "[aist#0:1/mp3 @ ...] [dec:mp3float @
+# ...] Error submitting packet to decoder: ..." (ffmpeg 7+) or "Error while decoding stream #0:1: ..." (older).
+# One failure, two lines: only the decoder's own message counts.
+ECHO = re.compile(r"^\[[avsd]ist#[\d:]+(?:/[\w\-]+)? @ [^\]]*\] \[dec:([\w\-]+) @ [^\]]*\] "
+                  r"(?:Error submitting (?:packet|EOF) to decoder|Decoding error)"
+                  r"|^Error while decoding stream #\d+:\d+")
+# the decoder hasn't been given its setup (parameter sets) yet: files that carry it only now and then (Dolby
+# Vision and "hev1" MP4s, some TV recordings) say this after a jump into the file. Decoded again with the
+# start of the file first ("primed"), real damage still shows; missing setup doesn't.
+SETUP_MISSING = re.compile(r"PPS id out of range|\b[VSP]PS \d+ does not exist|non-existing [SP]PS \d+ referenced")
+# what H.264 says next when a slice's setup is missing
+SETUP_CONSEQUENCE = re.compile(r"decode_slice_header error|^\[h264 @ [^\]]*\] no frame!")
+# ffmpeg saying a stream uses a feature it can't decode (another ffmpeg version may well decode it)
+UNSUPPORTED = re.compile(r"is not implemented\. Update your FFmpeg|upload a sample of this file", re.I)
+# what ffmpeg prints once it has opened the file (everything before it was said while opening)
+OPENED = re.compile(r"^(?:\[info\] )?Input #0, ")
+# decoder names that differ from the codec name ffprobe gives
+DECODER_ALIASES = {"dts": {"dca"}, "mp3": {"mp3float"}, "mp2": {"mp2float"}, "mp1": {"mp1float"},
+                   "aac": {"aac_fixed"}, "ac3": {"ac3_fixed"}, "opus": {"libopus"}, "vorbis": {"libvorbis"},
+                   "musepack7": {"mpc7"}, "musepack8": {"mpc8"}, "hdmv_pgs_subtitle": {"pgssub"},
+                   "dvd_subtitle": {"dvdsub"}, "dvb_subtitle": {"dvbsub"}, "subrip": {"srt"}, "ass": {"ssa"},
+                   "eia_608": {"cc_dec"}, "dvb_teletext": {"libzvbi_teletextdec"}, "msmpeg4v3": {"msmpeg4"},
+                   "mpeg2video": {"mpegvideo"}, "mpeg1video": {"mpegvideo"}, "av1": {"libdav1d", "libaom-av1"},
+                   "vp9": {"libvpx-vp9"}, "vp8": {"libvpx"}, "flv1": {"flv"}}
+# messages of one decode the size of a whole film's worth of errors: stop reading (see proc.run_tool)
+MAX_MESSAGES = 16 << 20
+# containers that store sound as a byte stream rather than whole frames (AVI, MPEG program and transport
+# streams): after a jump the audio decoder needs a few packets to find the next frame. Measured on real files
+# (MP3, AC3, MP2 in AVI and MPEG, 300 jumps): usually 0 or 1 message per jump, rarely up to 10, none in a full
+# decode. Those "lost its place" messages (MPEG audio's "Header missing", or a failure the decoder gives no
+# reason for, as AC3 does) are tested: the sound is decoded again without that jump (from the start of the file,
+# or for files over JUMP_FREE_MAX_BYTES from a few seconds earlier), and only as many as both decodes report
+# count. A message that's really in the file shows up either way; a hiccup from the jump doesn't. (Some files
+# hiccup at every jump into one stretch of them, so a retry that jumps nearby can hiccup too.) A decoder saying
+# what's wrong with the data ("exponent out-of-range"...) is counted as usual.
+BYTE_STREAM_CONTAINERS = ("avi", "mpeg", "mpegts", "mpegvideo")
+JUMP_BACK_SECONDS = 3.0
+JUMP_FREE_MAX_BYTES = 4 << 30
+RESYNC = re.compile(r"^\[mp[123](?:float|adu\w*)? @ [^\]]*\] Header missing")
+# H.264 right after a jump: a picture's instructions refer to pictures from before the jump (measured on a real
+# Blu-ray remux: 0-2 per jump). Forgiven up to JUMP_VIDEO_ALLOWANCE times in a sample that jumped; counted in
+# full anywhere else (without a jump it means pictures are missing).
+JUMP_VIDEO = re.compile(r"^\[h264 @ [^\]]*\] mmco: unref short failure")
+JUMP_VIDEO_ALLOWANCE = 2
 # stream tags of DRM-protected media: iTunes FairPlay (drms/drmi/drac) and encrypted MP4 (encv/enca)
 DRM_TAGS = {"drms", "drmi", "drac", "encv", "enca"}
 # boxes that only appear in protected MP4/MOV files (FairPlay sample entries, encrypted sample entries,
@@ -133,6 +189,15 @@ def probe(cfg: dict, path: str) -> dict:
     duration = _num(fmt.get("duration"))
     if not duration and video:
         duration = _num(video[0].get("duration"))
+    no_length = None
+    if not duration and video:
+        # the file doesn't record its length (written as a stream, or the program writing it never finished):
+        # find where its data ends instead, and say so. Never damage on this alone.
+        no_length = _file_end(cfg, path, _num(fmt.get("size")))
+        if no_length is None:
+            return {"status": "error", "detail": "couldn't read the end of the file (it doesn't record its length); "
+                                                 "will try again"}
+        duration = no_length or 0.0
     info = {"container": fmt.get("format_name"),
             "video": [f"{s.get('codec_name')} {s.get('width')}x{s.get('height')}" for s in video],
             "audio": [f"{s.get('codec_name')} {s.get('channels')}ch" for s in audio],
@@ -156,7 +221,13 @@ def probe(cfg: dict, path: str) -> dict:
                           "be checked. This isn't damage"}
     if not video:
         return {**res, "status": "corrupt", "detail": "no video stream"}
+    if no_length is False:
+        return {**res, "status": "suspect", "detail": "the file doesn't record its length, and where its data ends "
+                                                       "couldn't be found"}
     if duration < th["min_duration_seconds"]:
+        if no_length:
+            return {**res, "status": "suspect", "detail": f"the file doesn't record its length, and its last "
+                                                           f"packets say {duration:.1f}s"}
         return {**res, "status": "corrupt", "detail": f"duration missing or too short ({duration:.1f}s)"}
     if not audio:
         return {**res, "status": "corrupt" if th["require_audio"] else "suspect", "detail": "no audio stream"}
@@ -166,7 +237,37 @@ def probe(cfg: dict, path: str) -> dict:
     vd, ad = info["video_duration"] or duration, info["audio_duration"]
     if vd and ad and vd - ad > max(60.0, 0.05 * vd):
         return {**res, "status": "suspect", "detail": f"the audio stops at {ad / 60:.1f} min of {vd / 60:.1f} min"}
+    if no_length:
+        return {**res, "status": "suspect",
+                "detail": f"the file doesn't record its length, so players may not show it or seek well (its data "
+                          f"runs to {duration / 60:.1f} min)"}
     return {**res, "status": "ok", "detail": ""}
+
+
+def _file_end(cfg: dict, path: str, size: float) -> float | bool | None:
+    """For a file that doesn't record its length: the time of its last packets when the read clearly reached the
+    end of the file's data (the last packet within the last 2% of the file); False when the read worked but
+    didn't get there; None when the read itself failed (that says nothing about the file)."""
+    cmd = [cfg["general"]["ffprobe"], "-v", "error", "-read_intervals", "99999999%+600",
+           "-show_entries", "packet=pts_time,pos", "-of", "csv=p=0", path]
+    try:
+        rc, out, err, to = run_tool(cmd, 300)
+    except OSError:
+        return None
+    if to or rc != 0 or access_problem(err) or readable(path):
+        return None
+    rows = []
+    for line in out.splitlines():
+        parts = line.strip().split(",")
+        if len(parts) == 2 and parts[0] not in ("", "N/A") and parts[1] not in ("", "N/A"):
+            rows.append((_num(parts[1]), _num(parts[0])))
+    if not rows or not size:
+        return False
+    # the time of the packets at the very end of the data (the last 2% of the file by position, not by time)
+    tail = [t for pos, t in rows if pos >= 0.98 * size]
+    if tail and max(tail) > 0:
+        return max(tail)
+    return False
 
 
 def zero_blocks_sampled(path: str, n: int = 16, block: int = 65536) -> dict:
@@ -189,6 +290,12 @@ def zero_blocks_sampled(path: str, n: int = 16, block: int = 65536) -> dict:
                 if not b.strip(b"\0"):
                     zero += 1
     return {"sampled": sampled, "zero": zero}
+
+
+def lines_of(text: str) -> list[str]:
+    """ffmpeg's output split into lines at newlines only. (str.splitlines() also splits at Unicode line
+    separators, which ffmpeg passes through from a file's metadata: a title could then forge a line.)"""
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
 def _thread_background(on: bool) -> None:
@@ -295,7 +402,7 @@ def error_lines(err: str) -> list[str]:
     following lines belong to that message and have its level. (A 4K remux's subtitle tracks each give a
     two-line *warning*, "Could not find codec parameters ... / Consider increasing the value for the
     'analyzeduration' ..."; counting the second line as an error made good files look corrupt.)"""
-    lines = [ln for ln in err.splitlines() if ln.strip()]
+    lines = [ln for ln in lines_of(err) if ln.strip()]
     tagged = any(LEVEL_TAG.search(ln) for ln in lines)
     out = []
     level = None
@@ -330,22 +437,288 @@ def parse_detections(err: str, length: float) -> dict:
     return {"black": min(black, length), "frozen": frozen, "silent": silent}
 
 
-def count_errors(err: str, cfg: dict) -> list[str]:
-    """Error lines that count, after ignore patterns and the per-segment audio allowance."""
-    ign = [p.lower() for p in cfg["thresholds"]["ignore_patterns"] if isinstance(p, str) and p]
-    lines = error_lines(err)
-    counted = [ln for ln in lines if not any(p in ln.lower() for p in ign)]
-    forgive = int(cfg["thresholds"].get("audio_errors_forgiven_per_segment", 2))
-    kept = []
-    for ln in counted:
-        if forgive > 0 and AUDIO_DECODER_LINE.match(ln):
-            forgive -= 1
+def split_open(err: str) -> tuple[str, str]:
+    """(what ffmpeg said while opening the file, the rest). Opening a file decodes the start of every stream
+    (cover art, subtitles, the first audio frames), and every sample opens the file again, so those messages
+    would otherwise be counted once per sample. Without the marker (the file didn't open) it's all "the rest"."""
+    lines = lines_of(err)
+    for i, ln in enumerate(lines):
+        if OPENED.match(ln):
+            return "\n".join(lines[:i]), "\n".join(lines[i:])
+    return "", err
+
+
+def _norm(line: str) -> str:
+    """A message without its level tag and memory addresses, for comparing messages from different runs."""
+    return re.sub(r" @ [0-9a-fA-Fx]+\]", "]", LEVEL_TAG.sub("", line)).strip()
+
+
+def without(err: str, known: dict) -> str:
+    """err (plain "-v error" output) minus one occurrence of each message counted in `known` (from _norm)."""
+    left = dict(known)
+    out = []
+    for ln in lines_of(err):
+        k = _norm(ln)
+        if left.get(k, 0) > 0:
+            left[k] -= 1
             continue
+        out.append(ln)
+    return "\n".join(out)
+
+
+CLI_STREAM = re.compile(r"^\[([avsd])ist#\d+:(\d+)")
+LEGACY_STREAM = re.compile(r"^Error while decoding stream #\d+:(\d+)")
+KIND_OF_LETTER = {"a": "audio", "v": "video", "s": "subtitle", "d": "data"}
+
+
+# decoder names of video codecs whose decoder is named differently from the codec
+VIDEO_ALIASES = {"msmpeg4v3": {"msmpeg4"}, "mpeg2video": {"mpegvideo"}, "mpeg1video": {"mpegvideo"},
+                 "av1": {"libdav1d", "libaom-av1"}, "vp9": {"libvpx-vp9"}, "vp8": {"libvpx"}, "flv1": {"flv"}}
+
+
+def stream_view(listed: dict | None, vcodec: str, container: str) -> dict:
+    """What a check knows about a file's streams, for _kind: ffmpeg's own listing when it was read
+    (open_report), plus the video codec and container names from the quick check."""
+    vcodec = (vcodec or "").lower()
+    view = {"index_kind": {}, "name_kind": {}, **(listed or {})}
+    view["containers"] = ({c.strip().lower() for c in (container or "").split(",")} | {"null", "concat"}) - {""}
+    view["video_names"] = ({vcodec} | VIDEO_ALIASES.get(vcodec, set()) | view["containers"]) - {""}
+    return view
+
+
+def _kind(ln: str, src: str | None, streams: dict | None, vcodec: str) -> str:
+    """Which kind of stream a message is about: "audio", "video" (the picture being checked, or the container),
+    "subtitle" or "picture" (cover art and other pictures FrameMedic doesn't check), "data", or "unknown". From
+    the stream ffmpeg names in the line when it does, otherwise from the decoder's name: the file's own stream
+    list first, then built-in lists. With a stream view (see stream_view), a message that can't be placed is
+    "unknown": it can make a file suspect, never corrupt."""
+    m = CLI_STREAM.match(ln)
+    if m:
+        kind = KIND_OF_LETTER[m.group(1)]
+        if streams and kind == "video":
+            return streams.get("index_kind", {}).get(int(m.group(2)), "video")
+        return kind
+    m = LEGACY_STREAM.match(ln)
+    if m and streams is not None:
+        return streams.get("index_kind", {}).get(int(m.group(1)), "unknown")
+    name = (src or "").lower()
+    if not name:
+        return "video"
+    if streams is not None:
+        kind = streams.get("name_kind", {}).get(name)
+        if kind:
+            return kind
+        if name in streams.get("video_names", ()):
+            return "video"
+    if name in SUBTITLE_DECODERS:
+        return "subtitle"
+    if name in PICTURE_DECODERS and (vcodec or "").lower() not in PICTURE_DECODERS:
+        return "picture"
+    if AUDIO_DECODER_LINE.match(ln):
+        return "audio"
+    return "unknown" if streams is not None else "video"
+
+
+def tally(err: str, cfg: dict, vcodec: str = "", streams: dict | None = None,
+          allowance: int | None = None, jumped: bool = False) -> dict:
+    """The error lines that count as evidence of damage: {"video": [...], "audio": [...], "kept": all in order,
+    "resync": how many of the counted audio lines are of the "lost its place" kind (see RESYNC)} ("video": the
+    picture and the container; "audio" also holds messages that can't be placed, which like sound errors can
+    make a file suspect but never corrupt). Not counted:
+      * ffmpeg's echo of a decoder's failure right after the decoder said why (one failure, one line)
+      * messages about streams FrameMedic doesn't check: subtitles, and pictures (cover art) unless the file's
+        video itself is a picture format
+      * the ignore patterns
+      * per sample, the first few audio messages (a jump into a file can land in the middle of an audio frame),
+        and in a sample that `jumped`, the first JUMP_VIDEO_ALLOWANCE of H.264's 'mmco: unref short failure'"""
+    th = cfg["thresholds"]
+    ign = [p.lower() for p in th["ignore_patterns"] if isinstance(p, str) and p]
+    forgive = int(th.get("audio_errors_forgiven_per_segment", 2)) if allowance is None else allowance
+    jump_forgive = JUMP_VIDEO_ALLOWANCE if jumped else 0
+    prev = None                    # the decoder whose own message came right before, not yet echoed
+    video, audio, kept = [], [], []
+    resynced = 0
+    for ln in error_lines(err):
+        if ln.startswith(proc.FLOODED):
+            continue
+        m = ECHO.match(ln)
+        if m:
+            name = m.group(1)
+            if prev and (name is None or name == prev):
+                prev = None
+                continue
+            src = name
+        else:
+            s = SOURCE.match(ln)
+            src = s.group(1) if s else None
+        prev = src if not m else None
+        kind = _kind(ln, src, streams, vcodec)
+        if kind in ("subtitle", "picture", "data"):
+            continue
+        low = ln.lower()
+        if any(p in low for p in ign):
+            continue
+        if kind == "video" and jump_forgive > 0 and JUMP_VIDEO.match(ln):
+            jump_forgive -= 1
+            continue
+        if kind == "unknown":
+            audio.append(ln)
+        elif kind == "audio":
+            if forgive > 0:
+                forgive -= 1
+                continue
+            audio.append(ln)
+            if RESYNC.match(ln) or m:                       # m: an echo with no reason before it
+                resynced += 1
+        else:
+            video.append(ln)
         kept.append(ln)
-    return kept
+    return {"video": video, "audio": audio, "kept": kept, "resync": resynced}
 
 
-def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0, hw=True) -> dict:
+def count_errors(err: str, cfg: dict, vcodec: str = "", streams: dict | None = None) -> list[str]:
+    """Error lines that count (see tally), in the order ffmpeg printed them."""
+    return tally(err, cfg, vcodec, streams)["kept"]
+
+
+def open_report(cfg: dict, path: str, vidx: int | None = None) -> dict:
+    """What a check needs to know before decoding: what ffmpeg says while opening the file (ffmpeg with no
+    output opens the file and stops), and the file's streams (ffprobe's JSON: a file's metadata can't forge it,
+    unlike ffmpeg's printed listing). Returns {"ok": the file opened, "err": what ffmpeg said while opening,
+    "audio": the audio streams to check (None: all), "notes": audio streams left out, "streams": which kind of
+    stream each stream index and decoder name is about (see _kind), None when unknown}.
+
+    An audio stream whose decoder says, while opening, that it uses a feature this ffmpeg hasn't implemented is
+    left out of the checks: its messages say nothing about damage (another ffmpeg version may decode it), and a
+    decoder that never produces sound keeps ffmpeg reading to the end of the file for every sample."""
+    c = cfg["checks"]
+    failed = {"ok": False, "err": "", "audio": None, "notes": [], "streams": None}
+    if not os.path.isfile(path):
+        return failed
+    cmd = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-loglevel", "level+info",
+           "-threads", str(c["decode_threads"]), "-i", path]
+    try:
+        rc, out, err, to = run_tool(cmd, 120, max_err=MAX_MESSAGES)
+    except OSError:
+        return failed
+    opening, rest = split_open(err)
+    if to or not OPENED.match(rest):
+        return failed                      # ffmpeg didn't get as far as listing the file's streams
+    streams = _stream_list(cfg, path, vidx)
+    if not streams:
+        return {**failed, "ok": True, "err": opening}          # opened, but its streams couldn't be listed
+    unsupported = set()
+    for ln in lines_of(opening):
+        s = SOURCE.match(ln)
+        if s and UNSUPPORTED.search(ln):
+            unsupported.add(s.group(1).lower())
+    audio = sorted(i for i, (kind, _, _) in streams.items() if kind == "audio")
+    skip = [i for i in audio if streams[i][2] & unsupported]
+    notes = [f"audio track {i} ({streams[i][1]}) uses a feature this ffmpeg can't decode, so it wasn't checked"
+             for i in skip]
+    name_kind: dict[str, str] = {}
+    for rank in ("data", "subtitle", "picture", "audio", "video"):      # later kinds win a shared decoder name
+        for kind, codec, names in streams.values():
+            if kind == rank:
+                for n in names:
+                    name_kind[n] = rank
+    return {"ok": True, "err": opening, "audio": [i for i in audio if i not in skip] if skip else None,
+            "notes": notes, "streams": {"index_kind": {i: k for i, (k, _, _) in streams.items()},
+                                        "name_kind": name_kind}}
+
+
+def _stream_list(cfg: dict, path: str, vidx: int | None) -> dict:
+    """{stream index: (kind, codec name, decoder names)} from ffprobe's JSON; {} when it can't be read or doesn't
+    show the video being checked. kind: video (the one checked), picture (cover art, other video streams),
+    audio, subtitle, data."""
+    cmd = [cfg["general"]["ffprobe"], "-v", "error", "-show_entries",
+           "stream=index,codec_type,codec_name:stream_disposition=attached_pic", "-of", "json", path]
+    try:
+        rc, out, err, to = run_tool(cmd, 120)
+        data = json.loads(out) if rc == 0 and not to and out.strip() else {}
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    streams: dict = {}
+    for st in data.get("streams") or []:
+        if not isinstance(st, dict) or not isinstance(st.get("index"), int) or st["index"] in streams:
+            return {}
+        codec = str(st.get("codec_name") or "").lower()
+        kind = {"video": "video", "audio": "audio", "subtitle": "subtitle"}.get(st.get("codec_type"), "data")
+        if kind == "video" and ((st.get("disposition") or {}).get("attached_pic") or
+                                (vidx is not None and st["index"] != vidx)):
+            kind = "picture"
+        streams[st["index"]] = (kind, codec, ({codec} | DECODER_ALIASES.get(codec, set())) - {""})
+    if vidx is not None and streams.get(vidx, ("",))[0] != "video":
+        return {}
+    return streams
+
+
+def _audio_again(cfg: dict, path: str, start: float, length: float, audio, streams, vcodec: str) -> dict:
+    """Decode just the sound of a sample again (CPU, the same track) without its jump: from the start of the
+    file, or for a file over JUMP_FREE_MAX_BYTES from JUMP_BACK_SECONDS earlier.
+    Returns {"resync": how many "lost its place" messages it counted (after the usual allowance)}, or {"resync": None}
+    unless the retry is something to go by: it ran to the end without being stopped (exit 0, "progress=end",
+    decoded at least 90% of the way through the sample itself; one track, so that's the track's own progress),
+    it opened the file, and apart from those messages it reported nothing at all."""
+    c = cfg["checks"]
+    try:
+        small = os.path.getsize(path) <= JUMP_FREE_MAX_BYTES
+    except OSError:
+        return {"resync": None, "access": readable(path) or "the file couldn't be read"}
+    s0 = 0.0 if small else max(0.0, start - JUMP_BACK_SECONDS)
+    span = start - s0 + length
+    cmd = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-loglevel", "level+info",
+           "-threads", str(c["decode_threads"]), *(["-ss", f"{s0:.2f}"] if s0 > 0 else []), "-i", path,
+           "-t", f"{span:.2f}", *_audio_maps(audio), "-progress", "pipe:1", "-nostats", "-f", "null", "-"]
+    rc, out, err, to = run_tool(cmd, c["segment_timeout"], max_err=MAX_MESSAGES)
+    if rc != 0 and (access_problem(err) or readable(path)):
+        return {"resync": None, "access": readable(path) or "the file couldn't be read"}
+    done = max([_num(x) for x in re.findall(r"^out_time_us=(\d+)", out, re.M)] or [0.0]) / 1e6
+    opening, decoding = split_open(err)
+    if to or rc != 0 or not OPENED.match(decoding) or not re.search(r"^progress=end", out, re.M) \
+            or done < (start - s0) + 0.9 * length:            # it must get 90% of the way through the sample
+        return {"resync": None}           # it didn't complete: it says nothing, so nothing is taken off
+    t = tally(decoding, cfg, vcodec, streams, allowance=0)
+    if t["video"] or len(t["audio"]) != t["resync"]:
+        return {"resync": None}           # it reported something else: nothing is taken off
+    # only "lost its place" messages: count them as the sample's were counted (after the usual allowance)
+    return {"resync": max(0, t["resync"] - int(cfg["thresholds"].get("audio_errors_forgiven_per_segment", 2)))}
+
+
+def _merge_primed(plain: dict, primed: dict) -> dict:
+    """A sample decoded again with the start of the file first. Frames: the more of the two decodes (the decoder
+    now has its setup; a primed decode that stopped early proves nothing). Errors: the more of the two, for the
+    picture and for the sound, leaving out the plain decode's messages about missing setup. A flood in either
+    stays a flood. The plain decode's detector results are kept (a primed decode runs none)."""
+    pv = plain.get("video", plain["errors"]) - plain.get("setup_lines", 0)
+    pa = plain.get("audio", 0)
+    v, a = max(primed.get("video", primed["errors"]), pv), max(primed.get("audio", 0), pa)
+    sample = primed["sample"] or [s for s in plain["sample"] if not SETUP_MISSING.search(s)]
+    # frames: never fewer than the plain decode found (a primed decode that stopped early proves nothing)
+    return {**primed, "frames": max(primed["frames"], plain["frames"]), "video": v, "audio": a, "errors": v + a,
+            "sample": sample, "flooded": bool(primed.get("flooded") or plain.get("flooded")),
+            "detect": primed.get("detect") or plain.get("detect"), "primed": True}
+
+
+class _Unreadable(Exception):
+    """The file couldn't be read during a check (an access problem, not damage)."""
+
+
+def _audio_maps(audio) -> list[str]:
+    if audio is None:
+        return ["-map", "0:a?"]
+    return [x for i in audio for x in ("-map", f"0:{i}")]
+
+
+def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0, hw=True, vcodec="",
+                   audio=None, streams=None, known_open=None) -> dict:
+    """Decode `length` seconds from `start` (the video stream `vidx` and the audio: all of it, or the stream
+    indexes in `audio`). Counts the errors said while decoding, not those said while opening the file
+    (returned as "open"). `known_open`: the messages (see _counts) of opening the file without a jump; whatever
+    else comes before ffmpeg's listing (met while jumping in, say a damaged stretch) counts with the sample.
+    With an empty `known_open` nothing is left out; with None, everything before the listing is."""
     c = cfg["checks"]
     cc = cfg.get("content", {})
     hw_used = bool(c.get("hwaccel") and hw)
@@ -380,11 +753,11 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
             filters += ["-filter:v:0", "scale=320:-2," + ",".join(vf)]
         if cc.get("detect_silence"):
             filters += ["-filter:a:0", "silencedetect=n=-55dB:d=2"]
-    cmd = pre + inp + ["-map", f"0:{vidx}", "-map", "0:a?", *filters, "-progress", "pipe:1", "-nostats",
+    cmd = pre + inp + ["-map", f"0:{vidx}", *_audio_maps(audio), *filters, "-progress", "pipe:1", "-nostats",
                        "-f", "null", "-"]
     timeout = min(c["segment_timeout"], c.get("hw_segment_timeout", 60)) if hw_used else c["segment_timeout"]
     try:
-        rc, out, err, to = run_tool(cmd, timeout)
+        rc, out, err, to = run_tool(cmd, timeout, max_err=MAX_MESSAGES)
     finally:
         if lst:
             try:
@@ -395,14 +768,47 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
     for m in re.finditer(r"^frame=(\d+)", out, re.M):
         frames = int(m.group(1))
     if hw_used and (to or rc != 0 or any(p in err.lower() for p in HW_FAILURES)):     # any GPU failure: CPU decides
-        return decode_segment(cfg, path, start, length, vidx, primed, primer_frames, hw=False)
-    if rc != 0 and frames == 0 and (access_problem(err) or readable(path)):
+        return decode_segment(cfg, path, start, length, vidx, primed, primer_frames, hw=False, vcodec=vcodec,
+                              audio=audio, streams=streams, known_open=known_open)
+    if (rc != 0 and frames == 0 and (access_problem(err) or readable(path))) or (primed and access_problem(err)):
+        # (a primed decode opens the file again part-way: a read error there can end it with exit code 0)
         return {"start": start, "frames": 0, "errors": 0, "sample": [], "rc": rc, "timeout": to, "detect": None,
                 "access": readable(path) or "the file couldn't be read"}
     frames = max(0, frames - primer_frames)
-    counted = count_errors(err, cfg)
-    return {"start": start, "frames": frames, "errors": len(counted), "sample": counted[:3],
-            "rc": rc, "timeout": to, "detect": parse_detections(err, length) if detect else None}
+    # stopped for writing too many messages: not slow, so not a timeout (it's judged by its messages and frames)
+    flooded = to and err.endswith(proc.FLOODED + "\n")
+    opening, decoding = split_open(err)
+    if known_open is not None:
+        # before ffmpeg's listing comes what opening the file says (known) and what jumping in meets: the latter
+        # belongs to the sample. (A primed decode's list opens the file twice before its listing.)
+        extra = without(opening, known_open)
+        if primed:
+            extra = without(extra, known_open)
+        if primed:
+            # ... and opens it once more for the sample, after the listing
+            decoding = without(decoding, known_open)
+        decoding = extra + "\n" + decoding
+    elif primed and opening:
+        # the concat list opens the file again for the sample: what it says then was said while opening too
+        decoding = without(decoding, _counts(error_lines(opening)))
+    t = tally(decoding, cfg, vcodec, streams, jumped=start > 0 or primed)
+    elines = error_lines(decoding)
+    return {"start": start, "frames": frames, "errors": len(t["kept"]), "video": len(t["video"]),
+            "audio": len(t["audio"]), "resync": t["resync"], "primed": primed, "sample": t["kept"][:3], "rc": rc,
+            "timeout": to and not flooded,
+            "flooded": flooded,
+            "setup_missing": any(SETUP_MISSING.search(ln) for ln in elines), "open": opening,
+            "setup_lines": sum(1 for ln in t["video"] if SETUP_MISSING.search(ln) or SETUP_CONSEQUENCE.search(ln))
+            if any(SETUP_MISSING.search(ln) for ln in elines) else 0,
+            "detect": parse_detections(err, length) if detect else None}
+
+
+def _counts(lines) -> dict:
+    out: dict[str, int] = {}
+    for ln in lines:
+        k = _norm(ln)
+        out[k] = out.get(k, 0) + 1
+    return out
 
 
 def content_problems(cfg: dict, results) -> list[str]:
@@ -445,6 +851,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
         return {"status": "suspect", "errors": 0,
                 "detail": "DRM-protected, so it can't be checked" if info.get("drm") else
                           "its video format isn't one this ffmpeg can decode, so it can't be checked"}
+    opened = open_report(cfg, path, vidx)
     tail = max(0.0, duration - float(c["tail_offset_seconds"]))
     if duration <= seg * (n + 1) * 1.5:
         segs = [(0.0, duration + 5, False)]
@@ -456,9 +863,18 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
         segs.append((tail, seg, True))
     height = max([int(m.group(1)) for v in info.get("video", []) for m in [re.search(r"x(\d+)", v)] if m] or [0])
     hw = height >= int(c.get("hwaccel_min_height", 1080))
+    audio = opened["audio"]
+    streams = stream_view(opened.get("streams"), vcodec, info.get("container") or "")
+    byte_stream = any(name in BYTE_STREAM_CONTAINERS for name in (info.get("container") or "").split(","))
+
+    # without the jump-free opening to compare with, nothing is left out: every sample counts all it said. A
+    # short file decoded whole is one decode: its opening counts within it (one allowance), not apart
+    whole = len(segs) == 1
+    known_open = _counts(error_lines(opened["err"])) if opened["ok"] else {}
 
     def dec(*a, **kw):
-        return decode_segment(*a, hw=hw, **kw)
+        k = {} if whole and not kw.get("primed") else known_open
+        return decode_segment(*a, hw=hw, vcodec=vcodec, audio=audio, streams=streams, known_open=k, **kw)
 
     results = [(dec(cfg, path, s, ln, vidx), ln, is_tail) for s, ln, is_tail in segs]
     blocked = next((r["access"] for r, _, _ in results if r.get("access")), None)
@@ -475,20 +891,68 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
         return r["frames"] < max(1.0, 0.1 * expected_frames(r["start"], length))
 
     primer = None
-    for i, (r, length, is_tail) in enumerate(results):
-        if dead(r, length) and not r["timeout"] and length > 0:
-            if primer is None:
-                primer = dec(cfg, path, 0, 0, vidx, primed=True)["frames"]
-            results[i] = (dec(cfg, path, r["start"], length, vidx, primed=True, primer_frames=primer), length, is_tail)
+
+    def primer_frames():
+        """Frames in the first half second alone (what a primed sample decodes first). If that decode itself
+        failed, half a second's worth at the file's rate."""
+        nonlocal primer
+        if primer is None:
+            p = dec(cfg, path, 0, 0, vidx, primed=True)
+            if p.get("access"):
+                raise _Unreadable(p["access"])
+            primer = p["frames"] if not (p["timeout"] or p.get("flooded")) else int(0.5 * (fps or 24)) + 1
+        return primer
+
+    try:
+        for i, (r, length, is_tail) in enumerate(results):
+            if (dead(r, length) or r.get("setup_missing")) and not r["timeout"] and length > 0:
+                r2 = dec(cfg, path, r["start"], length, vidx, primed=True, primer_frames=primer_frames())
+                if r2.get("access"):
+                    raise _Unreadable(r2["access"])
+                # the primed decode counts only if it covered the sample; otherwise the plain one stands as it was
+                covered = not r2["timeout"] and not r2.get("flooded") and \
+                    r2["frames"] >= max(1.0, 0.5 * expected_frames(r["start"], length))
+                # (a retry that timed out leaves the sample timed out: its frames are judged no more than before)
+                results[i] = (_merge_primed(r, r2) if covered else
+                              {**r, "primed": True, "flooded": bool(r.get("flooded") or r2.get("flooded")),
+                               "timeout": bool(r["timeout"] or r2["timeout"])},
+                              length, is_tail)
+        checked_audio = (audio if audio is not None else
+                         [i for i, k in streams.get("index_kind", {}).items() if k == "audio"])
+        if byte_stream and opened.get("streams") and len(checked_audio) == 1:
+            # a jumped sample whose sound "lost its place": decode its sound again from a few seconds earlier and
+            # count only what both decodes report (one sound track only: its progress is then the track's own)
+            for i, (r, length, is_tail) in enumerate(results):
+                if r.get("resync") and r["start"] > 0 and not r.get("primed") and not r.get("flooded") \
+                        and not r["timeout"]:
+                    again = _audio_again(cfg, path, r["start"], length, checked_audio, streams, vcodec)
+                    if again.get("access"):
+                        raise _Unreadable(again["access"])
+                    if again["resync"] is not None and again["resync"] < r["resync"]:
+                        drop = r["resync"] - again["resync"]
+                        results[i] = ({**r, "audio": r["audio"] - drop, "errors": r["errors"] - drop,
+                                       "resync": again["resync"]}, length, is_tail)
+    except _Unreadable as e:
+        return {"status": "error", "detail": f"couldn't read the file ({e}); will try again", "errors": 0}
     blocked = next((r["access"] for r, _, _ in results if r.get("access")), None)
     if blocked:                       # it became unreadable during the retries: try again another time
         return {"status": "error", "detail": f"couldn't read the file ({blocked}); will try again", "errors": 0}
-    total_err = sum(r["errors"] for r, _, _ in results)
+    # what was said while opening the file is the same for every sample: it counts once (for a file decoded
+    # whole, within that decode)
+    once = tally(opened["err"] if opened["ok"] and not whole else "", cfg, vcodec, streams)
+    vid_err = len(once["video"]) + sum(r.get("video", r["errors"]) for r, _, _ in results)
+    aud_err = len(once["audio"]) + sum(r.get("audio", 0) for r, _, _ in results)
+    samples = once["kept"] + [s for r, _, _ in results for s in r["sample"]]
     problems, hard = [], []
     for r, length, is_tail in results:
         where = f"{r['start'] / 60:.1f}min"
         if r["timeout"]:
             problems.append(f"decode timed out at {where}")
+            continue
+        if r.get("flooded"):
+            # stopped part-way for writing endless messages: never clean, whatever those messages were, and its
+            # frame count is cut short too, so it says nothing about frames either
+            problems.append(f"ffmpeg kept reporting errors at {where}")
             continue
         expected = expected_frames(r["start"], length)
         if is_tail and r["frames"] < expected * th["min_frame_ratio"]:
@@ -504,14 +968,21 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
                 problems.append("no video in the last 5 minutes (audio continues)")
             else:
                 lv = last[vidx]
-                r2 = dec(cfg, path, max(0.0, lv - seg - 2), seg, vidx, primed=True, primer_frames=primer or 0)
-                if r2.get("access") or r2["timeout"]:
+                try:
+                    pf = primer_frames()
+                except _Unreadable:
+                    problems.append("couldn't read the end of the file this time (checked again later)")
+                    continue
+                r2 = dec(cfg, path, max(0.0, lv - seg - 2), seg, vidx, primed=True, primer_frames=pf)
+                if r2.get("access") or r2["timeout"] or r2.get("flooded"):
                     problems.append("couldn't read the end of the file this time (checked again later)")
                 elif dead(r2, seg):
                     hard.append(f"video won't decode near its end ({lv / 60:.1f}min)")
                 elif r2["frames"] < expected_frames(r2["start"], seg) * th["min_frame_ratio"]:
                     problems.append(f"only {r2['frames']} frames decode near the video's end ({lv / 60:.1f}min)")
-                total_err += r2["errors"]
+                vid_err += r2.get("video", r2["errors"])
+                aud_err += r2.get("audio", 0)
+                samples += r2["sample"]
             continue
         if dead(r, length):
             if not is_tail:
@@ -519,41 +990,78 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
         elif expected > 0 and r["frames"] < expected * th["min_frame_ratio"]:
             problems.append(f"only {r['frames']}/{int(expected)} frames decode at {where}")
     problems += content_problems(cfg, results)
-    samples = [s for r, _, _ in results for s in r["sample"]][:3]
-    detail_err = f"{total_err} decode errors" + (f" e.g. {samples[0][:160]}" if samples else "")
+    total_err = vid_err + aud_err
+    audio_only = total_err and not vid_err
+    detail_err = f"{total_err} {'audio ' if audio_only else ''}decode errors" + \
+        (f" e.g. {samples[0][:160]}" if samples else "")
+    notes = opened["notes"]
     if hard:
         return {"status": "corrupt", "detail": "; ".join(hard + ([detail_err] if total_err else [])), "errors": total_err}
-    if total_err >= th["deep_errors_corrupt"]:
-        # judged on the number of error messages alone (no sample failed outright)
+    # judged on the number of error messages alone (no sample failed outright): the picture's own errors must be
+    # enough to say so. Audio errors alone (a damaged or unusual sound track) make a file suspect, never corrupt.
+    if vid_err >= th["deep_errors_corrupt"] or (vid_err >= th["deep_errors_suspect"] and
+                                                 total_err >= th["deep_errors_corrupt"]):
         return {"status": "corrupt", "detail": detail_err, "errors": total_err, "basis": "errors"}
     if total_err >= th["deep_errors_suspect"]:
         problems.insert(0, detail_err)
     if problems == ["couldn't read the end of the file this time (checked again later)"]:
         # the only problem was a read that failed: that says nothing about the file, try again later
         return {"status": "error", "detail": problems[0], "errors": total_err}
+    if notes:
+        # part of the file wasn't checked: never "clean" (a clean check of a new copy can let its original be
+        # deleted), but not damage either
+        problems += notes + ["this isn't damage"] if not problems else notes
     if problems:
         return {"status": "suspect", "detail": "; ".join(problems), "errors": total_err}
     return {"status": "ok", "detail": f"{len(results)} segments clean", "errors": total_err}
 
 
 def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: int = 4,
-                   deadline_s: float = 240.0) -> int | None:
+                   deadline_s: float = 240.0, info: dict | None = None) -> int | None:
     """A second, independent count for a file judged on error messages alone: CPU decoding (no GPU),
     plain "-v error" output (no level tags), at distinct fixed points, within an overall time limit.
-    Returns the number of error lines, or None when it couldn't tell (a read failed or took too long)."""
+    Counts the picture's errors (audio errors alone never make a file corrupt), leaving out what ffmpeg says
+    while opening the file (once per sample otherwise). A sample whose decoder lacked its setup is decoded again
+    with the start of the file first. Returns the number of error lines, or None when it couldn't tell (a read
+    failed or took too long)."""
     import time as _time
     c, seg = cfg["checks"], float(cfg["checks"]["segment_seconds"])
+    vcodec = (((info or {}).get("video") or [""])[0].split() or [""])[0].lower()
     starts = sorted({round(max(0.0, (duration - seg) * (i + 1) / (samples + 1)), 1) for i in range(samples)})
     t0, total = _time.monotonic(), 0
+    opened = open_report(cfg, path, vidx)
+    streams = stream_view(opened.get("streams"), vcodec, ((info or {}).get("container") or ""))
+    known = _counts(error_lines(opened["err"]))
+    pre = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-v", "error", "-threads", str(c["decode_threads"])]
+    outs = ["-map", f"0:{vidx}", *_audio_maps(opened["audio"]), "-f", "null", "-"]
     for start in starts:
         left = deadline_s - (_time.monotonic() - t0)
         if left <= 5:
             return None
-        cmd = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-v", "error", "-threads",
-               str(c["decode_threads"]), "-ss", f"{start:.2f}", "-i", path, "-t", f"{seg:.2f}",
-               "-map", f"0:{vidx}", "-map", "0:a?", "-f", "null", "-"]
-        rc, out, err, to = run_tool(cmd, min(c["segment_timeout"], left))
+        cmd = pre + ["-ss", f"{start:.2f}", "-i", path, "-t", f"{seg:.2f}"] + outs
+        rc, out, err, to = run_tool(cmd, min(c["segment_timeout"], left), max_err=MAX_MESSAGES)
         if to or access_problem(err) or (rc != 0 and readable(path)):
             return None                       # a read that failed says nothing either way
-        total += len(count_errors(err, cfg))
+        err = without(err, known)
+        if SETUP_MISSING.search(err):
+            left = deadline_s - (_time.monotonic() - t0)
+            if left <= 5:
+                return None
+            lst = os.path.join(paths.tmp_dir(), f"{os.getpid()}-{threading.get_ident()}-confirm.ffconcat")
+            e = ffconcat_escape(path)
+            with open(lst, "w", encoding="utf-8") as fh:
+                fh.write(f"ffconcat version 1.0\nfile {e}\ninpoint 0.00\noutpoint 0.50\n"
+                         f"file {e}\ninpoint {start:.2f}\noutpoint {start + seg:.2f}\n")
+            try:
+                rc, out, err, to = run_tool(pre + ["-f", "concat", "-safe", "0", "-i", lst] + outs,
+                                            min(c["segment_timeout"], left), max_err=MAX_MESSAGES)
+            finally:
+                try:
+                    os.remove(lst)
+                except OSError:
+                    pass
+            if to or access_problem(err) or (rc != 0 and readable(path)):
+                return None
+            err = without(without(err, known), known)     # the list opens the file twice
+        total += len(tally(err, cfg, vcodec, streams, jumped=start > 0)["video"])
     return total

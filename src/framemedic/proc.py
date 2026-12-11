@@ -6,6 +6,7 @@ import glob
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -55,35 +56,54 @@ class Aborted(Exception):
 ABORT = threading.Event()
 
 
+FLOODED = "[framemedic] stopped early: too many messages"
+
+
 def run_tool(cmd: list[str], timeout: float, low_priority: bool = True,
-             abortable: bool = True) -> tuple[int, str, str, bool]:
+             abortable: bool = True, max_err: int | None = None) -> tuple[int, str, str, bool]:
     """Returns (returncode, stdout, stderr, timed_out). Never opens a console window.
-    Raises Aborted if ABORT is set while it runs (only when abortable)."""
+    Raises Aborted if ABORT is set while it runs (only when abortable).
+    With max_err, the tool is stopped once its messages pass that many bytes (it's then reported as timed
+    out, with FLOODED as its last message line): a decoder failing on every packet can otherwise write
+    gigabytes of messages."""
     if abortable and ABORT.is_set():
         raise Aborted()
     flags = 0
     if os.name == "nt":
         flags = CREATE_NO_WINDOW | (_child_priority if low_priority else 0)
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            stdin=subprocess.DEVNULL, creationflags=flags)
-    if low_priority:
-        _lower_child_io(proc)
-    deadline = time.monotonic() + timeout
-    timed_out = False
-    while True:
-        try:
-            out, err = proc.communicate(timeout=0.5)
-            break
-        except subprocess.TimeoutExpired:
-            if abortable and ABORT.is_set():
-                proc.kill()
-                proc.communicate()
-                raise Aborted()
-            if time.monotonic() >= deadline:
-                proc.kill()
-                out, err = proc.communicate()
-                timed_out = True
+    errfile = tempfile.TemporaryFile() if max_err else None
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errfile or subprocess.PIPE,
+                                stdin=subprocess.DEVNULL, creationflags=flags)
+        if low_priority:
+            _lower_child_io(proc)
+        deadline = time.monotonic() + timeout
+        timed_out = flooded = False
+        while True:
+            try:
+                out, err = proc.communicate(timeout=0.5)
                 break
+            except subprocess.TimeoutExpired:
+                if abortable and ABORT.is_set():
+                    proc.kill()
+                    proc.communicate()
+                    raise Aborted()
+                flooded = bool(errfile) and os.fstat(errfile.fileno()).st_size > max_err
+                if flooded or time.monotonic() >= deadline:
+                    proc.kill()
+                    out, err = proc.communicate()
+                    timed_out = True
+                    break
+        if errfile:
+            errfile.seek(0)
+            err = errfile.read(max_err + 1)
+            if flooded or len(err) > max_err:
+                timed_out = True
+                err = err[:max_err]
+                err = err[:err.rfind(b"\n") + 1] + FLOODED.encode() + b"\n"
+    finally:
+        if errfile:
+            errfile.close()
     return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), timed_out
 
 
