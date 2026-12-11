@@ -49,6 +49,7 @@ class TestPausedItemsComplete(_Rules):
         self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
                          "VALUES(?,?,?,?,?,'ok','ok',?,'ok')", (key_of(new), new, self.lib, st.st_size, st.st_mtime,
                                                                 time.time() + 5))
+        self.con.execute("UPDATE files SET local_deep_at=deep_at")   # checked on this PC after it arrived
         self.con.execute("UPDATE actions SET status='needs_attention', stage='searched', new_path=?, arrived_at=?",
                          (new, time.time()))
         self.con.commit()
@@ -68,6 +69,7 @@ class TestNoFingerprintNoAutomaticDeletion(_Rules):
         st = os.stat(new)
         self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
                          "VALUES(?,?,?,?,?,'ok','ok',9,'ok')", (key_of(new), new, self.lib, st.st_size, st.st_mtime))
+        self.con.execute("UPDATE files SET local_deep_at=?", (time.time(),))   # checked on this PC after it arrived
         self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=?, verified_size=?, "
                          "verified_mtime=?, verified_qid=?, quarantine_qid=NULL",
                          (new, time.time() - 60 * 86400, st.st_size, st.st_mtime, quick_id(new)))

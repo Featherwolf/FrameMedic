@@ -111,11 +111,11 @@ class TestImportedProblemsAreCheckedHereFirst(_Home):
             con.execute("INSERT INTO files(pkey, path, verdict, mtime, imported) VALUES(?,?,?,?,?)",
                         (engine.key_of(rf"D:\Lib\{name}"), rf"D:\Lib\{name}", "corrupt", old, imported))
         con.commit()
-        rows = con.execute("SELECT path FROM files WHERE verdict='corrupt' AND mtime < ? AND queued IS NULL "
-                           "AND imported IS NULL", (time.time(),)).fetchall()
+        rows = con.execute("SELECT path FROM files WHERE verdict='corrupt' AND mtime < ? AND queued IS NULL AND "
+                           "(imported IS NULL OR (imported=2 AND user_override='replace'))", (time.time(),)).fetchall()
         self.assertEqual([r[0] for r in rows], [r"D:\Lib\b.mkv"])
         src = open(engine.__file__, encoding="utf-8").read()
-        self.assertIn("verdict='corrupt' AND mtime < ? AND queued IS NULL AND imported IS NULL", src)
+        self.assertIn('"(imported IS NULL OR (imported=2 AND user_override=\'replace\')) "', src)
 
     def test_the_brake_never_counts_imported_rows(self):
         src = open(engine.__file__, encoding="utf-8").read()
