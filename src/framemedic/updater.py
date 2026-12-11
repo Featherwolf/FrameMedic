@@ -335,16 +335,50 @@ def apply(new_exe: str, current: str) -> str:
         n += 1
         old = f"{base}.old-{int(time.time())}-{n}.exe"
     new_sha = _sha256_of(new_exe)
+    old_sha = _sha256_of(current)
     os.rename(current, old)                      # allowed while running; fails rather than overwrite
-    # recorded so the next start can remove it, but only once the new version is in place
+    # recorded so the next start can remove it, but only once the new version is in place, and only if the
+    # file there is still this backup
     backups = [b for b in (load_state().get("backups") or []) if isinstance(b, dict)]
-    _save_state(backups=backups + [{"path": old, "for": current, "sha": new_sha}])
+    _save_state(backups=backups + [{"path": old, "for": current, "sha": new_sha, "old_sha": old_sha}])
     try:
-        shutil.move(new_exe, current)            # copy across drives if needed
+        _place_new(new_exe, current)
     except OSError:
-        os.replace(old, current)                 # put the original back
+        try:
+            os.rename(old, current)              # put the original back (never over a file that appeared)
+        except OSError:
+            pass                                 # both stay: the backup is kept and recorded
         raise
     return old
+
+
+def _place_new(src: str, dest: str) -> None:
+    """Put the downloaded exe at dest without ever replacing a file that's there: a rename on the same drive,
+    otherwise a copy into a new file (exclusive create) and then the download is removed."""
+    try:
+        os.rename(src, dest)                     # same drive: fails rather than replace a file at dest
+        return
+    except FileExistsError:
+        raise
+    except OSError:
+        pass                                     # another drive: copy into a new file instead
+    created = False
+    try:
+        with open(src, "rb") as fi, open(dest, "xb") as fo:
+            created = True
+            shutil.copyfileobj(fi, fo, 1 << 20)
+    except BaseException:
+        if created:                              # only the partial file this made
+            try:
+                os.remove(dest)
+            except OSError:
+                pass
+        raise
+    try:
+        shutil.copystat(src, dest)
+    except OSError:
+        pass
+    os.remove(src)
 
 
 def relaunch(exe: str) -> None:
@@ -366,9 +400,10 @@ def cleanup_after_update() -> None:
         if not os.path.exists(p):
             continue
         # remove it only once the new version is in place (the file it was swapped out for is the exact
-        # verified download); otherwise it may be the only working copy, so it stays
+        # verified download), and only if the file there is still the backup this updater made
         installed = isinstance(target, str) and os.path.exists(target) and sha and _sha256_of(target) == sha
-        if p == exe or not installed:
+        ours = bool(b.get("old_sha")) and _sha256_of(p) == b.get("old_sha")
+        if p == exe or not installed or not ours:
             left.append(b)
             continue
         try:

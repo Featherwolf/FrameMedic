@@ -175,12 +175,18 @@ class UpdateDialog(QDialog):
 
     def save_to_downloads(self):
         folder = os.path.join(os.path.expanduser("~"), "Downloads")
-        dest = os.path.join(folder, f"FrameMedic-{self.info['version']}.exe")
-        n = 1
-        while os.path.exists(dest):                       # never replace a file that's already there
-            n += 1
-            dest = os.path.join(folder, f"FrameMedic-{self.info['version']} ({n}).exe")
-        shutil.copy2(self.new_exe, dest)
+        n, dest = 1, None
+        while dest is None and n < 1000:                  # never replace a file that's already there
+            name = f"FrameMedic-{self.info['version']}.exe" if n == 1 else f"FrameMedic-{self.info['version']} ({n}).exe"
+            try:
+                with open(self.new_exe, "rb") as fi, open(os.path.join(folder, name), "xb") as fo:
+                    shutil.copyfileobj(fi, fo, 1 << 20)
+                dest = os.path.join(folder, name)
+            except FileExistsError:
+                n += 1
+        if dest is None:
+            self._error("Couldn't find a free file name in Downloads.")
+            return
         os.startfile(os.path.dirname(dest))
         self.accept()
 
