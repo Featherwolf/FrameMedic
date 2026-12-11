@@ -114,7 +114,8 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     old = [] if demo else credstore.unconfirmed(s)
     if old:
         add("problem", "Confirm the addresses of keys saved by an older version (" +
-            ", ".join(label for _, label, _ in old) + "): FrameMedic doesn't use them until you do.", "connections")
+            ", ".join(label for _, label, _, _, _ in old) + "): FrameMedic doesn't use them until you do.",
+            "connections")
     # --- free space on library drives (replacement downloads need room)
     seen = set()
     for root in ctx.cfg["general"]["roots"]:
