@@ -61,7 +61,7 @@ class TestWhetherToInstallByItself(_Home):
 
     def test_installs_only_when_everything_allows_it(self):
         self.assertEqual(self.decide(), "install")
-        self.assertEqual(self.decide(mode="exe", info=self._info(setup=False)), "install")
+        self.assertEqual(self.decide(mode="exe", info=self._info(setup=False)), "notify")   # a portable copy: by hand
         self.assertEqual(self.decide(s=self._s(auto=False)), "none")             # off by default
         self.assertEqual(self.decide(info={}), "none")
         self.assertEqual(self.decide(scan_running=True), "wait")                # never during a scan
@@ -160,7 +160,7 @@ class TestTheWindowChecksAndInstalls(unittest.TestCase):
         settings.save(s)
         found = {"version": "99.0.0", "prerelease": False, "setup_url": "x"}
         with mock.patch.object(updater, "pending_update", return_value=found), \
-                mock.patch.object(updater, "install_mode", return_value="exe"), \
+                mock.patch.object(updater, "install_mode", return_value="setup"), \
                 mock.patch.object(updater, "needs_admin", return_value=False), \
                 mock.patch.object(w, "_scan_running", return_value=True), \
                 mock.patch("framemedic.gui.worker.run_job") as rj:
@@ -168,17 +168,17 @@ class TestTheWindowChecksAndInstalls(unittest.TestCase):
         rj.assert_not_called()                                           # a scan is running: wait
         path = os.path.join(os.environ["FRAMEMEDIC_HOME"], "new.exe")
         open(path, "wb").close()
-        with mock.patch.object(updater, "apply") as apply, mock.patch.object(w, "restart_into") as restart:
-            w._auto_ready(found, "exe", path)
+        with mock.patch.object(updater, "run_setup") as setup, mock.patch.object(w, "quit_app") as quit_:
+            w._auto_ready(found, "setup", path)
             box = w._auto_box
             self.assertIsNotNone(box)
             later = [b for b in box.buttons() if b.text() == "Not now"][0]
             later.click()
-        apply.assert_not_called()
-        restart.assert_not_called()
+        setup.assert_not_called()
+        quit_.assert_not_called()
         self.assertEqual(w._auto_declined, "99.0.0")
         with mock.patch.object(updater, "pending_update", return_value=found), \
-                mock.patch.object(updater, "install_mode", return_value="exe"), \
+                mock.patch.object(updater, "install_mode", return_value="setup"), \
                 mock.patch.object(updater, "needs_admin", return_value=False), \
                 mock.patch.object(w, "_scan_running", return_value=False), \
                 mock.patch("framemedic.gui.worker.run_job") as rj:
@@ -196,22 +196,23 @@ class TestTheWindowChecksAndInstalls(unittest.TestCase):
                                       needs_admin=mock.DEFAULT)
         m = decided.start()
         self.addCleanup(decided.stop)
-        m["pending_update"].return_value, m["install_mode"].return_value = found, "exe"
+        found["setup_url"] = "x"
+        m["pending_update"].return_value, m["install_mode"].return_value = found, "setup"
         m["needs_admin"].return_value = False
-        path = os.path.join(os.environ["FRAMEMEDIC_HOME"], "new.exe")
+        path = os.path.join(os.environ["FRAMEMEDIC_HOME"], "FrameMedic-Setup.exe")
         open(path, "wb").close()
-        w._auto_path = ("99.0.0", "exe", r"C:\\Apps\\FrameMedic-Portable.exe", path, "")
-        with mock.patch.object(updater, "apply") as apply, mock.patch.object(w, "restart_into") as restart, \
-                mock.patch.object(updater, "current_exe", return_value=r"C:\\Apps\\FrameMedic-Portable.exe"), \
+        w._auto_path = ("99.0.0", "setup", r"C:\\Apps\\FrameMedic\\FrameMedic.exe", path, "x")
+        with mock.patch.object(updater, "run_setup") as setup, mock.patch.object(w, "quit_app") as quit_, \
+                mock.patch.object(updater, "current_exe", return_value=r"C:\\Apps\\FrameMedic\\FrameMedic.exe"), \
                 mock.patch.object(w, "_scan_running", return_value=True):
-            w._auto_install(found, "exe", path)
-        apply.assert_not_called()                                        # a scan started meanwhile: later
-        with mock.patch.object(updater, "apply") as apply, mock.patch.object(w, "restart_into") as restart, \
-                mock.patch.object(updater, "current_exe", return_value=r"C:\\Apps\\FrameMedic-Portable.exe"), \
+            w._auto_install(found, "setup", path)
+        setup.assert_not_called()                                        # a scan started meanwhile: later
+        with mock.patch.object(updater, "run_setup") as setup, mock.patch.object(w, "quit_app") as quit_, \
+                mock.patch.object(updater, "current_exe", return_value=r"C:\\Apps\\FrameMedic\\FrameMedic.exe"), \
                 mock.patch.object(w, "_scan_running", return_value=False):
-            w._auto_install(found, "exe", path)
-        apply.assert_called_once()
-        restart.assert_called_once()
+            w._auto_install(found, "setup", path)
+        setup.assert_called_once()
+        quit_.assert_called_once()
         self.gapp.shutdown_window(w)
 
 

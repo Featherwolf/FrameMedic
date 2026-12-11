@@ -133,44 +133,6 @@ class TestPortableUpdate(unittest.TestCase):
         else:
             os.environ["FRAMEMEDIC_HOME"] = self._old
 
-    def test_a_backup_name_someone_else_filled_is_left_alone(self):
-        folder = tempfile.mkdtemp(prefix="fm-b15r8-p-")
-        cur, new = os.path.join(folder, "FrameMedic.exe"), os.path.join(folder, "download.exe")
-        for p, data in ((cur, b"old version"), (new, b"new version")):
-            with open(p, "wb") as fh:
-                fh.write(data)
-        real = updater._hardlink
-
-        def link_then_user_replaces(a, b):
-            ok = real(a, b)
-            with open(b + ".mine", "wb") as fh:
-                fh.write(b"my own copy")
-            os.replace(b + ".mine", b)                   # the user puts their own file at the backup name
-            return ok
-        ver = mock.patch.object(updater, "_installed_version",
-                                side_effect=lambda p: updater.__version__ if p == cur else "99.9.9")
-        with mock.patch.object(updater, "ensure_verified"), ver, mock.patch.object(updater, "_exe_kind", return_value="app"), \
-                mock.patch.object(updater, "_hardlink", link_then_user_replaces):
-            with self.assertRaises(updater.UpdateError):
-                updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
-        olds = [n for n in os.listdir(folder) if ".old" in n]
-        self.assertTrue(olds)
-        with open(os.path.join(folder, olds[0]), "rb") as fh:
-            self.assertEqual(fh.read(), b"my own copy")
-
-    @unittest.skipUnless(os.name == "nt", "Windows")
-    def test_the_swap_renames_only_the_verified_bytes(self):
-        folder = tempfile.mkdtemp(prefix="fm-b15r8-s-")
-        staged, dest = os.path.join(folder, "staged.exe"), os.path.join(folder, "FrameMedic.exe")
-        for p, data in ((staged, b"swapped in after the check"), (dest, b"old version")):
-            with open(p, "wb") as fh:
-                fh.write(data)
-        with self.assertRaises(OSError):
-            updater._atomic_replace(staged, dest, expect_sha=updater._sha256_of(dest))   # not what was verified
-        with open(dest, "rb") as fh:
-            self.assertEqual(fh.read(), b"old version")
-
-
 class TestDriveFailuresReachTheBrake(_Rules):
     def test_a_failure_with_an_access_message_is_kept(self):
         def run_tool(args, *a, **k):

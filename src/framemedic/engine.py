@@ -1093,7 +1093,7 @@ def _put_back(con, a, note_ok: str) -> str:
                     (note_ok + "; the file in quarantine couldn't be confirmed as the one FrameMedic moved, so "
                      "nothing was moved back: check it", now(), a["id"]))
         return "kept"
-    safe_move(q, orig)
+    safe_move(q, orig, expect_qid=recorded)      # through its hold: exactly the file FrameMedic moved
     con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?",
                 (note_ok + "; file put back", now(), a["id"]))
     return "rolled_back"
@@ -1444,44 +1444,6 @@ def _write_note(con, aid: int, q: str, note: dict) -> None:
     except OSError:
         return
     con.execute("UPDATE actions SET note_hash=? WHERE id=?", (hashlib.sha256(data).hexdigest(), aid))
-
-
-def repair_notes(con) -> int:
-    """Notes FrameMedic wrote beside quarantined files (only those whose recorded fingerprint proves they're its
-    own, unchanged): a label an earlier version took from a server is replaced by your own file's name."""
-    import hashlib
-    n = 0
-    for a in con.execute("SELECT id, path, quarantine_path, note_hash FROM actions "
-                         "WHERE note_hash IS NOT NULL AND quarantine_path IS NOT NULL").fetchall():
-        p = a["quarantine_path"] + ".json"
-        try:
-            with open(p, "rb") as fh:
-                data = fh.read()
-            if hashlib.sha256(data).hexdigest() != a["note_hash"]:
-                continue                          # not exactly the note FrameMedic wrote: left alone
-            note = json.loads(data)
-        except (OSError, ValueError):
-            continue
-        own = os.path.splitext(os.path.basename(a["path"] or ""))[0]
-        if not isinstance(note, dict) or "label" not in note or note["label"] == own:
-            continue
-        note["label"] = own
-        new = json.dumps(note, indent=2).encode("utf-8")
-        tmp = p + f".{os.getpid()}.tmp"
-        try:
-            with open(tmp, "xb") as fh:
-                fh.write(new)
-            os.replace(tmp, p)
-        except OSError:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-            continue
-        con.execute("UPDATE actions SET note_hash=? WHERE id=?", (hashlib.sha256(new).hexdigest(), a["id"]))
-        n += 1
-    con.commit()
-    return n
 
 
 def _remove_sidecar(q: str, a) -> None:
@@ -2790,10 +2752,6 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                     smart.record(con, ctx.fresh_disks)                              # saving it fails
                 except Exception as e:
                     log.warning("drive health check failed: %s", e)
-            try:
-                repair_notes(con)
-            except Exception as e:                  # noqa: BLE001
-                log.warning("couldn't tidy the notes beside quarantined files: %s", e)
             if mode == "replace":
                 recover_interrupted_replacements(con, ctx)
             stats["deleted_by_you"] = delete_requested(con, ctx)["deleted"]      # what you marked, any mode

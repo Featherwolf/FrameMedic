@@ -144,34 +144,6 @@ class TestApply(unittest.TestCase):
             f.write(b"new")
         updater._verified[self.new] = hashlib.sha256(b"new").hexdigest()    # as download() records it
 
-    def test_refuses_a_file_changed_after_verification(self):
-        with open(self.new, "wb") as f:
-            f.write(b"evil")
-        with self.assertRaises(updater.UpdateError):
-            updater.apply(self.new, self.cur, expected_sha=updater._sha256_of(self.cur))
-        with open(self.cur, "rb") as f:
-            self.assertEqual(f.read(), b"old")
-
-    def test_refuses_a_file_that_was_never_verified(self):
-        del updater._verified[self.new]
-        with self.assertRaises(updater.UpdateError):
-            updater.apply(self.new, self.cur, expected_sha=updater._sha256_of(self.cur))
-
-    def test_swap(self):
-        old = updater.apply(self.new, self.cur, expected_sha=updater._sha256_of(self.cur))
-        with open(self.cur, "rb") as f:
-            self.assertEqual(f.read(), b"new")
-        with open(old, "rb") as f:
-            self.assertEqual(f.read(), b"old")
-
-    def test_rollback_when_new_file_missing(self):
-        os.remove(self.new)
-        with self.assertRaises(OSError):
-            updater.apply(self.new, self.cur, expected_sha=updater._sha256_of(self.cur))
-        with open(self.cur, "rb") as f:
-            self.assertEqual(f.read(), b"old")
-
-
 _FAKE_EXE_VERSION = None
 
 

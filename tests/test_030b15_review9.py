@@ -155,14 +155,6 @@ class TestDownloadsHeldThroughUse(_Home):
                 with updater.held(setup, "setup"):
                     pass
 
-    def test_the_portable_swap_uses_the_published_digest(self):
-        new, cur = _file("download.exe", b"new"), _file("FrameMedic.exe", b"old")
-        with mock.patch.object(updater, "_verified", {}):              # never checked at download
-            with self.assertRaises(updater.UpdateError):
-                updater._apply(new, cur, updater._sha256_of(cur))
-        with open(cur, "rb") as fh:
-            self.assertEqual(fh.read(), b"old")
-
     def test_going_back_changes_nothing_when_the_download_fails_its_checks(self):
         from framemedic.gui import dialog_update  # noqa: F401  (Qt app comes from the test environment)
         s = settings.load()
@@ -234,22 +226,6 @@ class TestWhatsWrittenOut(_Home):
         self.assertNotIn("..", rows["a"]["new_path"] or "")
         self.assertIsNone(rows["b"]["new_path"])
         self.assertEqual(rows["b"]["status"], "pending")
-
-    def test_old_notes_beside_quarantined_files_get_your_own_names(self):
-        q = _file("orig.mkv")
-        note = json.dumps({"original_path": r"D:\TV\Show - S01E01.mkv", "label": "a server's title"}, indent=2).encode()
-        with open(q + ".json", "wb") as fh:
-            fh.write(note)
-        self.con.execute("INSERT INTO actions(pkey, path, quarantine_path, note_hash, status, created, updated) "
-                         "VALUES(?,?,?,?,?,?,?)", ("k", r"D:\TV\Show - S01E01.mkv", q,
-                                                   hashlib.sha256(note).hexdigest(), "held", 1, 1))
-        self.con.commit()
-        self.assertEqual(engine.repair_notes(self.con), 1)
-        with open(q + ".json", "rb") as fh:
-            data = fh.read()
-        self.assertEqual(json.loads(data)["label"], "Show - S01E01")
-        self.assertEqual(self.con.execute("SELECT note_hash FROM actions").fetchone()[0], hashlib.sha256(data).hexdigest())
-
 
 if __name__ == "__main__":
     unittest.main()

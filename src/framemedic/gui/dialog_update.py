@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import threading
 import webbrowser
 
@@ -156,8 +155,6 @@ class UpdateDialog(QDialog):
 
     def downloaded(self, path: str):
         self.new_exe = path
-        exe = updater.current_exe()
-        folder = os.path.dirname(exe)
         self.stack.setCurrentIndex(0)
         if self.kind == "setup":
             self.title.setText("Ready to install")
@@ -166,44 +163,24 @@ class UpdateDialog(QDialog):
                               "and the scheduled task are kept.")
             self._set_buttons(("Later", self.reject, False), ("Install and restart", self.install, True))
             return
-        if not updater.folder_writable(folder):
-            self.title.setText("Downloaded and verified")
-            self.text.setText(f"FrameMedic can't replace itself in {folder} (no permission to write there). "
-                              "Save the new version to your Downloads folder and replace the old exe by hand, "
-                              "or move FrameMedic to a folder you own.")
-            self._set_buttons(("Save to Downloads", self.save_to_downloads, True), ("Close", self.reject, False))
-            return
-        self.title.setText("Ready to install")
-        self.text.setText(f"FrameMedic {self.info['version']} has been downloaded and verified. Installing replaces "
-                          f"this copy in {folder} and restarts the app. Your settings, results and the "
-                          "scheduled task are kept.")
-        self._set_buttons(("Later", self.reject, False), ("Install and restart", self.install, True))
+        # a portable copy never replaces itself: the checked download is saved for you to swap in
+        self.title.setText("Downloaded and verified")
+        self.text.setText(f"FrameMedic {self.info['version']} has been downloaded and verified. A portable copy "
+                          "doesn't replace itself: save it to your Downloads folder, then close FrameMedic and use "
+                          "it in place of FrameMedic-Portable.exe. Your settings, results and the scheduled task "
+                          "are kept (the task follows the exe's location: set it again in Settings if you move it).")
+        self._set_buttons(("Close", self.reject, False), ("Save to Downloads", self.install, True))
+
+    def _save_copy(self) -> str:
+        """Save the checked download to Downloads; its path. Raises UpdateError or OSError."""
+        return updater.save_verified_copy(self.new_exe, self.info["version"],
+                                          "setup" if self.kind == "setup" else "app")
 
     def save_to_downloads(self):
-        folder = os.path.join(os.path.expanduser("~"), "Downloads")
-        n, dest = 1, None
         try:
-            # the same checks as installing it; the download is held (nobody can change it) and copied through
-            # that hold, so the copy is exactly the checked file
-            with updater.held(self.new_exe, "setup" if self.kind == "setup" else "app") as f:
-                v = updater._installed_version(self.new_exe)
-                if os.name == "nt" and v != self.info.get("version"):
-                    raise updater.UpdateError(f"the download is {v or 'an unknown version'}, not {self.info.get('version')}")
-                while dest is None and n < 1000:          # never replace a file that's already there
-                    name = (f"FrameMedic-{self.info['version']}.exe" if n == 1
-                            else f"FrameMedic-{self.info['version']} ({n}).exe")
-                    try:
-                        with open(os.path.join(folder, name), "xb") as fo:
-                            for b in (f.chunks() if f else iter(lambda fi=open(self.new_exe, "rb"): fi.read(1 << 20), b"")):
-                                fo.write(b)
-                        dest = os.path.join(folder, name)
-                    except FileExistsError:
-                        n += 1
+            dest = self._save_copy()
         except (OSError, updater.UpdateError) as e:
             self._error(f"The download didn't pass its checks, so it wasn't saved: {e}")
-            return
-        if dest is None:
-            self._error("Couldn't find a free file name in Downloads.")
             return
         open_path(os.path.dirname(dest))
         self.accept()
@@ -271,7 +248,7 @@ class UpdateDialog(QDialog):
         if self.kind == "setup":
             try:
                 updater.run_setup(self.new_exe, silent=True, restart_app=True, new_version=self.info.get("version"),
-                                  allow_older=bool(self.chosen))
+                                  allow_older=bool(undo))    # only a confirmed, prepared step back
             except (OSError, updater.UpdateError) as e:
                 if undo:
                     undo()
@@ -280,16 +257,15 @@ class UpdateDialog(QDialog):
             self.quit_requested.emit()
             self.accept()
             return
-        try:
-            updater.apply(self.new_exe, updater.current_exe(), expected_sha=updater.started_sha(),
-                          new_version=self.info.get("version"), allow_older=bool(self.chosen))
+        try:                                     # a portable copy: the checked download is saved for you to use
+            dest = self._save_copy()
         except (OSError, updater.UpdateError) as e:
             if undo:
                 undo()
-            self._error(f"Installing failed and nothing was changed: {e}")
-            # only a download that passed every check, which just couldn't be put in place here, is offered
-            if isinstance(e, updater.PublishError) and self.new_exe and os.path.exists(self.new_exe):
-                self._set_buttons(("Save to Downloads", self.save_to_downloads, True), ("Close", self.reject, False))
+            self._error(f"The download didn't pass its checks, so it wasn't saved and nothing was changed: {e}")
             return
-        self.restart_requested.emit(updater.current_exe())
-        self.accept()
+        open_path(os.path.dirname(dest))
+        self.title.setText("Saved to Downloads")
+        self.text.setText(f"FrameMedic {self.info['version']} is saved as {os.path.basename(dest)}. Close "
+                          "FrameMedic, then use it in place of FrameMedic-Portable.exe.")
+        self._set_buttons(("Close", self.accept, True))

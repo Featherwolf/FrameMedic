@@ -106,66 +106,6 @@ class TestThePortableSwap(_Home):
                 f.write(data)
         return folder, cur, new
 
-    @unittest.skipUnless(os.name == "nt", "Windows")
-    def test_one_step_swap_keeps_the_old_version_and_never_empties_the_launch_path(self):
-        folder, cur, new = self._files()
-        seen = []
-        real = updater._atomic_replace
-
-        def watch(src, dest, **kw):
-            seen.append(os.path.exists(dest))                     # the exe is still there right before
-            real(src, dest)
-            seen.append(os.path.exists(dest))
-        real_rename = os.rename
-
-        def rename(a, b):                                          # staging may rename the download; the exe never
-            if cur in (a, b):
-                raise AssertionError("the exe was renamed: a gap with no exe")
-            return real_rename(a, b)
-        with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater, "_atomic_replace", watch), \
-                mock.patch.object(updater.os, "rename", side_effect=rename):
-            old = updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
-        self.assertEqual(seen, [True, True])
-        with open(cur, "rb") as f:
-            self.assertEqual(f.read(), b"new version")
-        with open(old, "rb") as f:
-            self.assertEqual(f.read(), b"old version")
-
-    def test_an_older_offer_never_replaces_a_newer_exe(self):
-        folder, cur, new = self._files()
-        started = updater._sha256_of(cur)                          # this copy started as "old version"
-        with open(cur, "wb") as f:
-            f.write(b"a newer version another update installed")
-        with mock.patch.object(updater, "ensure_verified"):
-            with self.assertRaises(updater.UpdateError):
-                updater.apply(new, cur, expected_sha=started)
-        with open(cur, "rb") as f:
-            self.assertEqual(f.read(), b"a newer version another update installed")
-        self.assertEqual(sorted(os.listdir(folder)), ["FrameMedic-Portable.exe", "download.exe"])
-
-    @unittest.skipUnless(os.name == "nt", "Windows")
-    def test_the_lock_is_per_exe_across_threads(self):
-        folder, cur, new = self._files()
-        held, release = threading.Event(), threading.Event()
-
-        def other():
-            with updater._UpdateLock(cur):
-                held.set()
-                release.wait(5)
-        t = threading.Thread(target=other)
-        t.start()
-        held.wait(5)
-        try:
-            with self.assertRaises(updater.UpdateError):
-                with updater._UpdateLock(cur):
-                    pass
-            with updater._UpdateLock(os.path.join(folder, "another.exe")):
-                pass                                               # another exe: its own lock
-        finally:
-            release.set()
-            t.join()
-
-
 class TestSignInValuesNeverReachAnExport(_Home):
     def test_answers_and_both_exports(self):
         text = ("GET /api -> HTTP 502: upstream said Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig; "

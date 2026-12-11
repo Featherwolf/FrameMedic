@@ -473,8 +473,9 @@ def export(folder: str | None = None, deidentified: bool = True) -> str:
         for n in sorted(os.listdir(log_dir)) if os.path.isdir(log_dir) else []:
             p = os.path.join(log_dir, n)
             # only this version's own log (activity.log): an earlier version's could hold a server's text
-            if (n.startswith("activity.log") or (n.startswith("deletions.log") and not deidentified)) \
-                    and os.path.isfile(p):
+            # this version's own activity log only: the deletion log can hold lines an earlier version wrote
+            # (with a server's text in them), so it stays on this PC
+            if n.startswith("activity.log") and os.path.isfile(p):
                 with open(p, encoding="utf-8", errors="replace") as f:
                     logs.append((n, clean(_last_days(f.read(), 30))))
         settings_text = json.dumps(diagnostic_settings(s), indent=1)    # the same short list in both kinds
@@ -485,7 +486,7 @@ def export(folder: str | None = None, deidentified: bool = True) -> str:
     readme = README.format(when=f"{datetime.datetime.now():%Y-%m-%d %H:%M}", version=__version__,
                            kind=KIND_TEXT[deidentified],
                            settings_note=" (de-identified)" if deidentified else "",
-                           deletions="" if deidentified else " and its deletion log")
+                           deletions="")
     # written to a file of its own first (a new, unique name in the same folder), then given its final name in one
     # step that never replaces a file; if anything fails, only that file of its own is removed
     import tempfile as _tempfile

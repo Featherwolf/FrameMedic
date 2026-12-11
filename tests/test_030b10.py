@@ -134,60 +134,7 @@ class TestPortableFilesAreOnlyEverTheUpdatersOwn(_Home):
                 f.write(data)
         return folder, cur, new
 
-    def test_cleanup_leaves_a_file_that_took_the_backups_place(self):
-        folder, cur, new = self._files()
-        with mock.patch.object(updater, "ensure_verified"):
-            backup = updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
-        os.remove(backup)
-        with open(backup, "wb") as f:                                     # you put something else there
-            f.write(b"yours")
-        with mock.patch.object(updater, "current_exe", return_value=cur):
-            updater.cleanup_after_update()
-        with open(backup, "rb") as f:
-            self.assertEqual(f.read(), b"yours")
-
-    def test_a_copy_across_drives_never_replaces_a_file_and_never_leaves_half_a_file(self):
-        folder, cur, new = self._files()
-        dest = os.path.join(folder, "placed.exe")
-        real = os.rename
-
-        def no_same_drive(a, b):
-            if a == new:
-                raise OSError(18, "not the same device")   # EXDEV, as Windows reports it
-            return real(a, b)
-        with mock.patch.object(updater.os, "rename", side_effect=no_same_drive):
-            updater._place_new(new, dest)
-        with open(dest, "rb") as f:
-            self.assertEqual(f.read(), b"new version")
-        self.assertFalse(os.path.exists(new))
-        with open(new, "wb") as f:
-            f.write(b"newer")
-        with mock.patch.object(updater.os, "rename", side_effect=no_same_drive):
-            with self.assertRaises(FileExistsError):
-                updater._place_new(new, dest)                              # something is there: never replaced
-        with open(dest, "rb") as f:
-            self.assertEqual(f.read(), b"new version")
-        os.remove(dest)
-        with mock.patch.object(updater.os, "rename", side_effect=no_same_drive), \
-                mock.patch.object(updater.shutil, "copyfileobj", side_effect=OSError("disk full")):
-            with self.assertRaises(OSError):
-                updater._place_new(new, dest)
-        self.assertFalse(os.path.exists(dest))                            # its own partial copy: removed
-        self.assertTrue(os.path.exists(new))
-
-    def test_a_failed_swap_changes_nothing(self):
-        folder, cur, new = self._files()
-        with mock.patch.object(updater, "ensure_verified"), \
-                mock.patch.object(updater, "_atomic_replace", side_effect=OSError(5, "denied")):
-            with self.assertRaises(updater.UpdateError):
-                updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
-        with open(cur, "rb") as f:
-            self.assertEqual(f.read(), b"old version")
-        self.assertEqual(sorted(os.listdir(folder)), ["FrameMedic-Portable.exe", "download.exe"])
-
     def test_save_to_downloads_never_replaces_a_file(self):
-        from framemedic.gui import dialog_update
-        app = QApplication.instance() or QApplication([])
         home = tempfile.mkdtemp(prefix="fm-b10d-")
         os.makedirs(os.path.join(home, "Downloads"))
         with open(os.path.join(home, "Downloads", "FrameMedic-99.0.0.exe"), "wb") as f:
@@ -195,32 +142,14 @@ class TestPortableFilesAreOnlyEverTheUpdatersOwn(_Home):
         src = os.path.join(home, "dl.exe")
         with open(src, "wb") as f:
             f.write(b"new")
-        d = mock.MagicMock()
-        d.info, d.new_exe = {"version": "99.0.0"}, src
-        with mock.patch.object(dialog_update.os.path, "expanduser", return_value=home), \
-                mock.patch.object(dialog_update.updater, "ensure_verified"), \
-                mock.patch.object(dialog_update.updater, "_installed_version", return_value="99.0.0"):
-            try:
-                dialog_update.UpdateDialog.save_to_downloads(d)
-            except Exception:
-                pass                                                       # the dialog's own UI calls are mocked
+        with mock.patch.object(updater, "ensure_verified"), \
+                mock.patch.object(updater, "_installed_version", return_value="99.0.0"):
+            dest = updater.save_verified_copy(src, "99.0.0", "app", folder=os.path.join(home, "Downloads"))
         with open(os.path.join(home, "Downloads", "FrameMedic-99.0.0.exe"), "rb") as f:
             self.assertEqual(f.read(), b"yours")
-        with open(os.path.join(home, "Downloads", "FrameMedic-99.0.0 (2).exe"), "rb") as f:
+        self.assertEqual(os.path.basename(dest), "FrameMedic-99.0.0 (2).exe")
+        with open(dest, "rb") as f:
             self.assertEqual(f.read(), b"new")
-        del app
-
-
-class TestAllUsersInstallsAreLeftToYou(_Home):
-    def test_an_all_users_install_needs_admin_even_in_a_writable_folder(self):
-        with mock.patch.object(updater, "current_exe", return_value=r"C:\Apps\FrameMedic\FrameMedic.exe"), \
-                mock.patch.object(updater, "folder_writable", return_value=True), \
-                mock.patch.object(updater, "installed_for_all_users", return_value=True):
-            self.assertTrue(updater.needs_admin("setup"))
-        with mock.patch.object(updater, "current_exe", return_value=r"C:\Apps\FrameMedic\FrameMedic.exe"), \
-                mock.patch.object(updater, "folder_writable", return_value=True), \
-                mock.patch.object(updater, "installed_for_all_users", return_value=False):
-            self.assertFalse(updater.needs_admin("setup"))
 
 
 class TestAFailedAutomaticInstallIsShown(_Home):
@@ -279,15 +208,15 @@ class TestTheInstallIsDecidedAgainAtTheLastMoment(unittest.TestCase):
         s = settings.load()
         s["updates"].update(auto_install=False, include_betas=False)     # you changed your mind meanwhile
         settings.save(s)
-        w._auto_path = ("99.0.0", "exe", updater.current_exe(), path, "")
+        w._auto_path = ("99.0.0", "setup", updater.current_exe(), path, "x")
         with mock.patch.object(updater, "pending_update", return_value=found), \
-                mock.patch.object(updater, "install_mode", return_value="exe"), \
+                mock.patch.object(updater, "install_mode", return_value="setup"), \
                 mock.patch.object(updater, "needs_admin", return_value=False), \
-                mock.patch.object(updater, "apply") as apply, mock.patch.object(w, "restart_into") as restart, \
+                mock.patch.object(updater, "run_setup") as setup, mock.patch.object(w, "quit_app") as quit_, \
                 mock.patch.object(w, "_scan_running", return_value=False):
-            w._auto_install(found, "exe", path)
-        apply.assert_not_called()
-        restart.assert_not_called()
+            w._auto_install(found, "setup", path)
+        setup.assert_not_called()
+        quit_.assert_not_called()
         self.gapp.shutdown_window(w)
 
 

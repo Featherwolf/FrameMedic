@@ -97,26 +97,6 @@ class TestEachFileFromItsOwnName(_Home):
         with self.assertRaises(updater.UpdateError):
             updater.download(info, opener=lambda u: (_ for _ in ()).throw(AssertionError("downloaded")))
 
-    def test_the_app_and_its_installer_are_told_apart(self):
-        exe = os.path.join(tempfile.mkdtemp(prefix="fm-b15r5-k-"), "download.exe")
-        open(exe, "wb").close()
-        with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater, "_exe_kind", return_value="setup"):
-            with self.assertRaises(updater.UpdateError):
-                updater.apply(exe, exe, expected_sha="x")
-        with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater, "_exe_kind", return_value="app"), \
-                mock.patch.object(updater, "current_exe", return_value=None):
-            with self.assertRaises(updater.UpdateError):
-                updater.run_setup(exe)
-        self.assertEqual(updater._exe_kind(exe), "")              # a file without version information is neither
-
-    def test_force_reinstalls_the_same_version_on_the_portable_path(self):
-        sentinel = RuntimeError("got past the version guard")
-        with mock.patch.object(updater, "ensure_verified", side_effect=sentinel):
-            with self.assertRaises(RuntimeError):
-                updater.apply("x.exe", "y.exe", expected_sha="x", new_version=updater.__version__, allow_same=True)
-            with self.assertRaises(updater.UpdateError):
-                updater.apply("x.exe", "y.exe", expected_sha="x", new_version=updater.__version__)
-
     def test_a_saved_beta_offer_needs_betas_on(self):
         info = updater.parse_release(self._rel("v99.0.0-beta.1"))
         info["prerelease"] = False                                # as an earlier version saved it

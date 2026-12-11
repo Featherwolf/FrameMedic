@@ -49,7 +49,7 @@ def _windows_disks() -> list[dict]:
         op = d.get("OperationalStatus")
         ops = " ".join(_text(x) for x in op) if isinstance(op, list) else _text(op)
         status, notes = "healthy", []
-        if health in ("unhealthy", "2") or re.search(r"(?i)predictive failure|\bfailed\b|hardware error", ops):
+        if health in ("unhealthy", "2") or re.search(r"(?i)predictive failure|\bfailed\b|hardware error|non-recoverable error", ops):
             status = "failing"
             notes.append("Windows reports the disk as " + ("unhealthy" if health in ("unhealthy", "2")
                                                             else f"'{ops.strip()[:40]}'"))
