@@ -13,7 +13,8 @@ from framemedic import clients, engine, health, settings, store  # noqa: E402
 from framemedic.util import key_of  # noqa: E402
 
 OLD = "2025-01-01T00:00:00.0000000Z"
-NEW = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+# Jellyfin's real format: seven decimals and a Z
+NEW = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S.%f") + "1Z"
 
 
 def _item(path, created=OLD, ticks=36_000_000_000, streams=(("Video", "hevc"), ("Audio", "eac3")), **kw):
@@ -106,6 +107,13 @@ class TestClient(unittest.TestCase):
             c = clients.MediaBrowser("jellyfin", "http://j", "k")
             self.assertEqual(c.transcoding(), 1)
             self.assertEqual(c.library_folders(), ["/media/tv"])           # music libraries are left out
+
+    def test_server_times(self):
+        t = clients.parse_server_time("2026-12-11T04:03:50.4935332Z")
+        self.assertEqual((t.year, t.hour, t.second, t.microsecond), (2026, 4, 50, 493533))
+        self.assertEqual(clients.parse_server_time("2026-12-11T05:03:50+01:00").hour, 4)
+        self.assertEqual(clients.parse_server_time("2026-12-11T04:03:50").hour, 4)
+        self.assertIsNone(clients.parse_server_time("yesterday"))
 
     def test_a_key_inside_jellyfins_header_is_redacted(self):
         h = {"Authorization": 'MediaBrowser Client="FrameMedic", Token="TOPSECRETKEY"'}
