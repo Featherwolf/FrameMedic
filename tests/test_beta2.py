@@ -203,6 +203,7 @@ class TestPurgeNeedsAGoodReplacementNow(_Rules):
         self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=?, verified_size=?, "
                          "verified_mtime=?, verified_qid=?", (new, time.time() - 30 * 86400, st.st_size, st.st_mtime,
                                                               quick_id(new)))
+        _testenv.prove_verified(self.con)   # verified the way this version does
         self.con.commit()
         self.arr.listed = new                          # Sonarr/Radarr confirm it's the item's file
         return a, new

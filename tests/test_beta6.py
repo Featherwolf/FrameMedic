@@ -75,6 +75,7 @@ class TestNoFingerprintNoAutomaticDeletion(_Rules):
         self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=?, verified_size=?, "
                          "verified_mtime=?, verified_qid=?, quarantine_qid=NULL",
                          (new, time.time() - 60 * 86400, st.st_size, st.st_mtime, quick_id(new)))
+        _testenv.prove_verified(self.con)   # verified the way this version does
         self.con.commit()
         self.arr.listed = new
         engine.follow_up_actions(self.con, self.ctx)

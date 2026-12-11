@@ -44,6 +44,7 @@ class TestDeletionRisk(_Rules):
         from framemedic.util import quick_id
         self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=1, verified_size=?, "
                          "verified_mtime=?, verified_qid=?", (new, st.st_size, st.st_mtime, quick_id(new)))
+        _testenv.prove_verified(self.con)   # verified the way this version does
         self.con.commit()
         a = self.con.execute("SELECT * FROM actions").fetchone()
         self.assertEqual(engine.deletion_risk(self.con, a), "")

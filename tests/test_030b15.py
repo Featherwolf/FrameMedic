@@ -1,0 +1,127 @@
+"""0.3.0-beta.15: the fixes from the beta.14 review.
+
+A verification only this version records is needed before an original is deleted; the replacement is held during
+the last checks and the deletion; the decoder reads exactly the held file; an update reads the installed build's
+own version under a lock every session shares; a server's IDs and titles never shape a message; tools are only
+ever started from a full path."""
+import os
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
+
+from framemedic import clients, engine, proc, settings, store, updater  # noqa: E402
+from framemedic.util import quick_id  # noqa: E402
+
+_KEEP = []
+
+
+class _Home(unittest.TestCase):
+    def setUp(self):
+        self._old = os.environ.get("FRAMEMEDIC_HOME")
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-b15-")
+
+    def tearDown(self):
+        if self._old is None:
+            os.environ.pop("FRAMEMEDIC_HOME", None)
+        else:
+            os.environ["FRAMEMEDIC_HOME"] = self._old
+
+
+class TestOnlyThisVersionsVerificationAllowsADeletion(_Home):
+    def _verified(self, proof: bool):
+        con = store.connect()
+        _KEEP.append(con)
+        folder = tempfile.mkdtemp(prefix="fm-b15-v-")
+        new, q = os.path.join(folder, "New.mkv"), os.path.join(folder, "q.mkv")
+        for p in (new, q):
+            with open(p, "wb") as f:
+                f.write(os.urandom(4096))
+        st = os.stat(new)
+        arrival, seq = store.next_seq(con), store.next_seq(con)
+        con.execute("INSERT INTO files(pkey, path, verdict, size, mtime, local_deep_qid, local_deep_seq) "
+                    "VALUES(?,?,?,?,?,?,?)", (store.key_of(new), new, "ok", st.st_size, st.st_mtime, quick_id(new), seq))
+        con.execute("INSERT INTO actions(pkey, path, status, new_path, quarantine_path, quarantine_qid, arrival_seq, "
+                    "verified_at, verified_size, verified_mtime, verified_qid, created, updated, service) "
+                    "VALUES('o', 'o.mkv', 'verified', ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 'c1')",
+                    (new, q, quick_id(q), arrival, time.time() - 60 * 86400, st.st_size, st.st_mtime, quick_id(new)))
+        if proof:
+            aid = con.execute("SELECT id FROM actions").fetchone()[0]
+            con.execute("UPDATE actions SET verified_proof=?",
+                        (store.verification_proof(aid, arrival, seq, quick_id(new)),))
+        con.commit()
+        return con, q
+
+    def _purge(self, con):
+        with mock.patch.object(engine, "_still_its_file", return_value=True), \
+                mock.patch.object(engine, "brake_message", return_value=""), \
+                mock.patch.object(engine, "signature_brake", return_value=False):
+            engine.follow_up_actions(con, engine.Context(settings.load()), purge=True)
+
+    def test_an_older_versions_verification_never_deletes(self):
+        con, q = self._verified(proof=False)            # verified by beta.13 after going back
+        self._purge(con)
+        self.assertTrue(os.path.exists(q))
+        self.assertEqual(con.execute("SELECT status FROM actions").fetchone()[0], "replaced")   # checked again
+
+    def test_this_versions_verification_does(self):
+        con, q = self._verified(proof=True)
+        self._purge(con)
+        self.assertFalse(os.path.exists(q))
+
+    @unittest.skipUnless(os.name == "nt", "Windows")
+    def test_the_replacement_is_held_through_the_deletion(self):
+        con, q = self._verified(proof=True)
+        new = con.execute("SELECT new_path FROM actions").fetchone()[0]
+        tried = {}
+        real = engine._quarantine_unchanged
+
+        def meanwhile(c, a, clicked=False):
+            try:
+                os.replace(q, new)                      # something tries to put another file in its place
+                tried["replaced"] = True
+            except PermissionError:
+                tried["replaced"] = False
+            return real(c, a, clicked)
+        with mock.patch.object(engine, "_quarantine_unchanged", side_effect=meanwhile):
+            self._purge(con)
+        self.assertFalse(tried["replaced"])
+
+    def test_a_replacement_that_cant_be_held_keeps_the_original(self):
+        con, q = self._verified(proof=True)
+        with mock.patch.object(engine, "_hold_unchanged", return_value=None):
+            if os.name == "nt":
+                self._purge(con)
+                self.assertTrue(os.path.exists(q))
+
+
+class TestTheDecoderReadsTheHeldFile(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows")
+    def test_the_held_files_own_path(self):
+        p = os.path.join(tempfile.mkdtemp(prefix="fm-b15-h-"), "x.mkv")
+        with open(p, "wb") as f:
+            f.write(b"A" * 100)
+        h = engine._hold_unchanged(p)
+        try:
+            self.assertEqual(os.path.normcase(os.path.realpath(engine._held_path(h, p))),
+                             os.path.normcase(os.path.realpath(p)))
+        finally:
+            engine._release(h)
+
+    def test_no_identity_when_the_exact_file_cant_be_named(self):
+        p = os.path.join(tempfile.mkdtemp(prefix="fm-b15-h2-"), "x.mkv")
+        with open(p, "wb") as f:
+            f.write(b"A" * 100)
+        with mock.patch.object(engine, "_held_path", return_value=None), \
+                mock.patch.object(engine.checks, "deep_check", return_value={"status": "ok", "detail": ""}):
+            self.assertIsNone(engine._deep_check_of_this_file({}, p, 0, {}, False)["qid"])
+
+
+if __name__ == "__main__":
+    unittest.main()

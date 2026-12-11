@@ -46,6 +46,7 @@ class TestFingerprints(_Rules):
         self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=?, verified_size=?, "
                          "verified_mtime=?, verified_qid=?", (new, time.time() - 30 * 86400, st.st_size, st.st_mtime,
                                                               quick_id(new)))
+        _testenv.prove_verified(self.con)   # verified the way this version does
         self.con.commit()
         self.arr.listed = new                          # Sonarr/Radarr confirm it's the item's file
         return self.con.execute("SELECT * FROM actions").fetchone(), new
@@ -111,6 +112,7 @@ class TestExactDownload(_Rules):
         self.arr.mark_failed = lambda grab: self.arr.writes.append(("blocklist", grab["id"])) or "blocklisted"
         self.con.execute("INSERT INTO actions(pkey, path, item_key, status, created, updated) "
                          "VALUES('x', 'x', 'c1:100', 'verified', 0, 0)")    # an earlier try: strike 2
+        _testenv.prove_verified(self.con)   # verified the way this version does
         self.con.commit()
         self.plan(limit=50)
         self.assertEqual(seen[:1], [True])                         # looked up while the file was in place

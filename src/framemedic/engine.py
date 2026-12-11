@@ -1114,8 +1114,10 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                      a["new_path"])
         elif f and checked_after and f["verdict"] == "ok":
             con.execute("UPDATE actions SET status='verified', verified_at=?, verified_size=?, verified_mtime=?, "
-                        "verified_qid=?, updated=? WHERE id=?",
-                        (now(), f["size"], f["mtime"], f["local_deep_qid"], now(), a["id"]))
+                        "verified_qid=?, verified_proof=?, updated=? WHERE id=?",
+                        (now(), f["size"], f["mtime"], f["local_deep_qid"],
+                         store.verification_proof(a["id"], a["arrival_seq"], f["local_deep_seq"], f["local_deep_qid"]),
+                         now(), a["id"]))
             log.info("action %d: the new copy passed its check: %s", a["id"], a["new_path"])
         elif a["status"] == "replaced" and f and \
                 max(f["probe_at"] or 0, f["deep_at"] or 0, f["hash_at"] or 0) >= arrived and f["verdict"] == "corrupt":
@@ -1164,42 +1166,58 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         if not _still_its_file(ctx, good, good["new_path"]):          # asked first: it can take a moment
             log.info("action %d: not deleting the original: Sonarr/Radarr can't confirm its replacement", a["id"])
             continue
-        fine, why = _replacement_still_fine(con, good)                  # then the files themselves, last
-        if not fine and why in ("changed since its check", NOT_CHECKED_HERE) and a["status"] == "verified":
-            # another file took its place: it has to pass its own check, and the period starts again
-            con.execute("UPDATE actions SET status='replaced', verified_at=NULL, arrived_at=?, arrival_seq=?, "
-                        "updated=? WHERE id=?", (now(), store.next_seq(con), now(), a["id"]))
-            con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
-                        (now(), key_of(good["new_path"] or "")))
-        if not fine:                          # it must still be there, unchanged and good, right now
-            if why == "gone" and a["status"] == "verified":
-                con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? "
-                            "WHERE id=?", ("; the replacement has gone from the library, so the original stays "
-                                           "in quarantine", now(), a["id"]))
-            log.info("action %d: not deleting the original yet: the replacement is %s", a["id"], why)
-            continue
-        q = a["quarantine_path"]
-        if not os.path.exists(q):
-            continue                          # gone, or its drive is offline: nothing is decided now
-        if not _quarantine_unchanged(con, a):
-            if a["quarantine_qid"]:
-                con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? "
-                            "WHERE id=?", ("; the file in quarantine isn't the one FrameMedic put there, so it wasn't "
-                                           "deleted", now(), a["id"]))
-            continue                          # older entries without a fingerprint: Ready to delete is yours
+        # from here to the deletion the replacement is held: nothing can change, move or replace it meanwhile
+        present = os.path.exists(good["new_path"] or "")
+        held = _hold_unchanged(good["new_path"]) if present else None
+        if present and os.name == "nt" and not held:
+            log.info("action %d: not deleting the original: its replacement can't be held unchanged", a["id"])
+            continue                          # (a replacement that's gone is noted below; nothing is deleted)
         try:
-            log.info("deleting %s (quarantine period over)", q)
-            os.remove(q)                      # the same check just proved this is FrameMedic's file
-            log_deletion(q, f"original of {a['path']}; replaced by {good['new_path']}, which passed its check "
-                            f"on {fmt_ts(good['verified_at'])}; kept {rc['quarantine_days']} days after that")
-            _remove_sidecar(q, a)
-            con.execute("UPDATE actions SET status='purged', updated=? WHERE id=?", (now(), a["id"]))
-            out["purged"] += 1
-        except OSError as e:
-            log.warning("action %d: cannot delete %s: %s", a["id"], q, e)
+            _purge_one(con, ctx, a, good, rc, out)
+        finally:
+            _release(held)
     prune_quarantine_dirs(ctx.cfg)
     con.commit()
     return out
+
+
+def _purge_one(con, ctx, a, good, rc, out) -> None:
+    """The last checks and the deletion of one original, while its replacement is held."""
+    fine, why = _replacement_still_fine(con, good)                  # then the files themselves, last
+    if not fine and why in ("changed since its check", NOT_CHECKED_HERE) and a["status"] == "verified":
+        # another file took its place: it has to pass its own check, and the period starts again
+        con.execute("UPDATE actions SET status='replaced', verified_at=NULL, verified_proof=NULL, arrived_at=?, "
+                    "arrival_seq=?, updated=? WHERE id=?", (now(), store.next_seq(con), now(), a["id"]))
+        con.execute("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL WHERE pkey=?",
+                    (key_of(good["new_path"] or ""),))
+        con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
+                    (now(), key_of(good["new_path"] or "")))
+    if not fine:                          # it must still be there, unchanged and good, right now
+        if why == "gone" and a["status"] == "verified":
+            con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? "
+                        "WHERE id=?", ("; the replacement has gone from the library, so the original stays "
+                                       "in quarantine", now(), a["id"]))
+        log.info("action %d: not deleting the original yet: the replacement is %s", a["id"], why)
+        return
+    q = a["quarantine_path"]
+    if not os.path.exists(q):
+        return                            # gone, or its drive is offline: nothing is decided now
+    if not _quarantine_unchanged(con, a):
+        if a["quarantine_qid"]:
+            con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? "
+                        "WHERE id=?", ("; the file in quarantine isn't the one FrameMedic put there, so it wasn't "
+                                       "deleted", now(), a["id"]))
+        return                            # older entries without a fingerprint: Ready to delete is yours
+    try:
+        log.info("deleting %s (quarantine period over)", q)
+        os.remove(q)                      # the same check just proved this is FrameMedic's file
+        log_deletion(q, f"original of {a['path']}; replaced by {good['new_path']}, which passed its check "
+                        f"on {fmt_ts(good['verified_at'])}; kept {rc['quarantine_days']} days after that")
+        _remove_sidecar(q, a)
+        con.execute("UPDATE actions SET status='purged', updated=? WHERE id=?", (now(), a["id"]))
+        out["purged"] += 1
+    except OSError as e:
+        log.warning("action %d: cannot delete %s: %s", a["id"], q, e)
 
 
 def _still_its_file(ctx, a, path: str) -> bool:
@@ -1253,7 +1271,7 @@ def _replacement_still_fine(con, a) -> tuple[bool, str]:
     p = a["new_path"]
     if not p or not os.path.exists(p):
         return False, "gone"
-    f = con.execute("SELECT verdict, size, mtime, local_deep_at, local_deep_qid FROM files WHERE pkey=?",
+    f = con.execute("SELECT verdict, size, mtime, local_deep_at, local_deep_qid, local_deep_seq FROM files WHERE pkey=?",
                     (key_of(p),)).fetchone()
     try:
         st = os.stat(p)
@@ -1271,9 +1289,15 @@ def _replacement_still_fine(con, a) -> tuple[bool, str]:
             return False, "changed since its check"       # not the exact file that passed
     if "verified_qid" in keys and (not a["verified_qid"] or quick_id(p) != a["verified_qid"]):
         return False, "changed since its check"           # no fingerprint yet, or a different file
-    # the deep check that passed must be one this PC made of this exact file
+    # the deep check that passed must be one this PC made of this exact file, after it arrived, and this version
+    # must have recorded that verification itself (an older version, or a later check, leaves no matching proof)
     if not f["local_deep_qid"] or ("verified_qid" in keys and f["local_deep_qid"] != a["verified_qid"]):
         return False, NOT_CHECKED_HERE
+    if "verified_proof" in keys:
+        arrival = a["arrival_seq"] if "arrival_seq" in keys else None
+        if not arrival or not f["local_deep_seq"] or f["local_deep_seq"] <= arrival or a["verified_proof"] != \
+                store.verification_proof(a["id"], arrival, f["local_deep_seq"], f["local_deep_qid"]):
+            return False, NOT_CHECKED_HERE
     return True, ""
 
 
@@ -1296,6 +1320,37 @@ def _hold_unchanged(path):
     return h
 
 
+def _held_path(h, path: str) -> str | None:
+    """The path to open while h is held so that the opener gets exactly the held file: Windows' final path for
+    the handle (every link and junction resolved; a folder holding an open file can't be renamed). Where Windows
+    can't give it, the path itself if nothing on it is a link or junction; otherwise None."""
+    import ctypes
+    import ctypes.wintypes as W
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetFinalPathNameByHandleW.argtypes = [W.HANDLE, W.LPWSTR, W.DWORD, W.DWORD]
+    k32.GetFinalPathNameByHandleW.restype = W.DWORD
+    buf = ctypes.create_unicode_buffer(32768)
+    n = k32.GetFinalPathNameByHandleW(h, buf, 32768, 0)        # FILE_NAME_NORMALIZED | VOLUME_NAME_DOS
+    if 0 < n < 32768:
+        p = buf.value
+        if p.startswith("\\\\?\\UNC\\"):
+            return "\\\\" + p[8:]
+        if p.startswith("\\\\?\\") and len(p) > 6 and p[5] == ":":
+            return p[4:]
+        return p
+    try:
+        d = os.path.abspath(path)
+        while True:
+            if os.path.lexists(d) and getattr(os.lstat(d), "st_file_attributes", 0) & 0x400:   # a link or junction
+                return None
+            parent = os.path.dirname(d)
+            if parent == d:
+                return path
+            d = parent
+    except OSError:
+        return None
+
+
 def _release(h) -> None:
     if h:
         import ctypes
@@ -1310,14 +1365,16 @@ def _deep_check_of_this_file(cfg, path, duration, info, is_new):
     can change, rename or replace it (the decoder only reads); the fingerprint is taken before and after and kept
     only if the file was held and both match."""
     held = _hold_unchanged(path)
+    exact = _held_path(held, path) if held else None
+    read = exact or path
     try:
-        before = quick_id(path)
-        res = checks.deep_check(cfg, path, duration, info, is_new)
-        after = quick_id(path)
+        before = quick_id(read)
+        res = checks.deep_check(cfg, read, duration, info, is_new)
+        after = quick_id(read)
     finally:
         _release(held)
     res = dict(res)
-    res["qid"] = before if held and before and before == after else None
+    res["qid"] = before if held and exact and before and before == after else None
     return res
 
 
