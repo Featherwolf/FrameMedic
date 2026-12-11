@@ -5,7 +5,7 @@ import os
 import sys
 
 from . import APP_ID
-from .proc import run_tool
+from .proc import run_tool, system_powershell
 
 TASK_NAME = APP_ID
 
@@ -22,7 +22,7 @@ def launch_command() -> tuple[str, str, str]:
 
 
 def _ps(script: str, timeout: float = 60) -> tuple[bool, str]:
-    rc, out, err, _ = run_tool(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], timeout,
+    rc, out, err, _ = run_tool([system_powershell(), "-NoProfile", "-NonInteractive", "-Command", script], timeout,
                                low_priority=False, abortable=False)
     return rc == 0, (out + err).strip()
 

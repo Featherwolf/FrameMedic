@@ -47,6 +47,11 @@ VERSION_RE = r"\d+(\.\d+){0,4}([-+][0-9A-Za-z.]{1,20})?"
 NAME_RE = r"[A-Za-z0-9][A-Za-z0-9 ._()'-]{0,59}"
 
 
+def _year(v) -> str:
+    """A release year as Sonarr/Radarr sent it, shown only if it is one."""
+    return str(v) if isinstance(v, int) and not isinstance(v, bool) and 1870 <= v <= 2200 else "?"
+
+
 def has_key_run(text: str, secret: str) -> bool:
     """True if text contains the key or any run of 8 of its characters (ignoring case). A "key" shorter than 6
     characters isn't a real API key; it's ignored rather than matched everywhere."""
@@ -329,21 +334,21 @@ class Arr:
             label = self._safe_title(best.get("title")) + " " + ", ".join(
                 f"S{e['seasonNumber']:02d}E{e['episodeNumber']:02d}" for e in eps
                 if isinstance(e.get("seasonNumber"), int) and isinstance(e.get("episodeNumber"), int))
-            return {"parent_id": sid, "file_id": ef["id"], "item_ids": [e["id"] for e in eps],
-                    "monitored": all(e.get("monitored") for e in eps), "label": label, "size": ef.get("size"),
-                    "remote_path": ef.get("path")}
+            return self._checked_match({"parent_id": sid, "file_id": ef["id"], "item_ids": [e["id"] for e in eps],
+                                        "monitored": all(e.get("monitored") for e in eps), "label": label,
+                                        "size": ef.get("size"), "remote_path": ef.get("path")})
         found = []
         for m in self.movies():
             mf = m.get("movieFile") or {}
             p = mf.get("path") or (os.path.join(m["path"], mf["relativePath"]) if mf.get("relativePath") else "")
             if p and key_of(self.to_local(p)) == k:
-                found.append({"parent_id": m["id"], "file_id": mf["id"], "item_ids": [m["id"]],
+                found.append({"parent_id": m.get("id"), "file_id": mf.get("id"), "item_ids": [m.get("id")],
                               "monitored": bool(m.get("monitored")),
-                              "label": f"{self._safe_title(m.get('title'))} ({m.get('year') if isinstance(m.get('year'), int) else '?'})",
+                              "label": f"{self._safe_title(m.get('title'))} ({_year(m.get('year'))})",
                               "size": mf.get("size"), "remote_path": p})
         if len(found) > 1:
             return {"ambiguous": True, "label": found[0]["label"]}
-        return found[0] if found else None
+        return self._checked_match(found[0]) if found else None
 
     # ---- actions
     def delete_file(self, file_id: int):
@@ -379,6 +384,21 @@ class Arr:
             return None
         mf = m.get("movieFile") or {}
         return self.to_local(mf.get("path") or os.path.join(m["path"], mf.get("relativePath", "")))
+
+    def _checked_match(self, m: dict) -> dict | None:
+        """A match as Sonarr/Radarr described it, kept only if its IDs are what they must be (positive whole
+        numbers) and nothing in it carries part of this connection's key."""
+        def ok_id(v):
+            return isinstance(v, int) and not isinstance(v, bool) and v > 0
+        if not (ok_id(m.get("parent_id")) and ok_id(m.get("file_id")) and isinstance(m.get("item_ids"), list)
+                and m["item_ids"] and all(ok_id(i) for i in m["item_ids"])):
+            raise ApiError(f"{self.name} described this file with IDs FrameMedic can't use, so nothing was done")
+        m["label"] = self._safe_title(m.get("label"))
+        if not isinstance(m.get("size"), int) or isinstance(m.get("size"), bool):
+            m["size"] = None
+        if not isinstance(m.get("remote_path"), str) or has_key_run(m["remote_path"], self._key):
+            m["remote_path"] = None
+        return m
 
     def _safe_title(self, title) -> str:
         """A series or movie title as Sonarr/Radarr sent it, made fit to store and log: text only, no control
