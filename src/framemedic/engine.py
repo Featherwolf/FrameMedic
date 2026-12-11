@@ -152,8 +152,8 @@ def walk_roots(cfg: dict, junk: list | None = None, failed: list | None = None):
                     elif junk is not None:
                         kind = junk_kind(e.name, cfg)
                         if kind:
-                            st = e.stat()
-                            junk.append((root, e.path, kind, st.st_size, st.st_mtime))
+                            st = os.stat(e.path, follow_symlinks=False)     # with its file ID (as listed)
+                            junk.append((root, e.path, kind, st.st_size, st.st_mtime, str(st.st_ino)))
                 except OSError:
                     continue
 
@@ -166,7 +166,7 @@ def sync_inventory(con, ctx: Context) -> dict:
         why = settings_mod.folder_overlap({"connections": [], "folders": [], "replace": cfg["replace"]}, root)
         if why:
             offline.append(root)
-            log.warning("library folder %s isn't scanned: %s", _root_label(root), why)
+            log.warning("library folder %d isn't scanned: %s", _root_no(cfg, root), why)
             continue
         try:
             with os.scandir(root) as it:
@@ -175,11 +175,11 @@ def sync_inventory(con, ctx: Context) -> dict:
             empty = None
         if empty is None or empty:
             offline.append(root)
-            log.warning("library folder %s is %s - skipping it this run (its files are kept as they are)",
-                        _root_label(root), "not reachable" if empty is None else "empty")
+            log.warning("library folder %d is %s - skipping it this run (its files are kept as they are; "
+                        "Settings > Libraries lists them in order)", _root_no(cfg, root),
+                        "not reachable" if empty is None else "empty")
     if offline and len(offline) == len(cfg["general"]["roots"]):
-        raise SetupError("None of the library folders can be reached (" + ", ".join(_root_label(r) for r in offline)
-                         + "). Are the drives online?")
+        raise SetupError(f"None of the {len(offline)} library folders can be reached. Are the drives online?")
     if offline:
         cfg = {**cfg, "general": {**cfg["general"],
                                   "roots": {r: c for r, c in cfg["general"]["roots"].items() if r not in offline}}}
@@ -222,8 +222,9 @@ def sync_inventory(con, ctx: Context) -> dict:
         con.execute("DELETE FROM files WHERE pkey=?", (k,))
     first = {r[0]: r[1] for r in con.execute("SELECT pkey, first_seen FROM junk")}
     con.execute("DELETE FROM junk")
-    con.executemany("INSERT OR REPLACE INTO junk(pkey,path,root,kind,size,mtime,first_seen) VALUES(?,?,?,?,?,?,?)",
-                    [(key_of(p), p, r, kind, sz, mt, first.get(key_of(p), ts)) for r, p, kind, sz, mt in junk])
+    con.executemany("INSERT OR REPLACE INTO junk(pkey,path,root,kind,size,mtime,first_seen,file_id) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    [(key_of(p), p, r, kind, sz, mt, first.get(key_of(p), ts), fid) for r, p, kind, sz, mt, fid in junk])
     con.commit()
     stats = {"files": len(seen), "new": new, "changed": changed, "gone": len(gone), "junk": len(junk),
              "walk_seconds": round(now() - t0), "offline": offline, "unreadable_folders": len(failed)}
@@ -884,7 +885,7 @@ def mark_quarantine_dir(cfg, qpath: str) -> None:
     os.makedirs(os.path.dirname(qpath), exist_ok=True)
 
 
-def safe_move(src: str, dst: str) -> None:
+def safe_move(src: str, dst: str, expect_qid: str | None = None, expect: tuple | None = None) -> None:
     """Move a file, never overwriting anything. On the same drive it's a rename. Across drives the copy is
     written under a temporary name and its size checked, then published (failing if something appeared
     at the destination meanwhile), and the original is removed only if it's unchanged.
@@ -892,14 +893,14 @@ def safe_move(src: str, dst: str) -> None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if os.path.exists(dst):
         raise FileExistsError(f"already exists: {dst}")
+    if os.name == "nt":
+        return _move_held(src, dst, expect_qid, expect)
     try:
         os.rename(src, dst)                   # Windows never overwrites with rename
         return
     except OSError as e:
         if getattr(e, "winerror", None) != 17 and e.errno != 18:      # ERROR_NOT_SAME_DEVICE / EXDEV
             raise
-    if os.name == "nt":
-        return _move_across_drives(src, dst)
     import shutil
     before = os.stat(src)
     tmp = f"{dst}.{os.getpid()}.partial"
@@ -928,19 +929,42 @@ def safe_move(src: str, dst: str) -> None:
         raise SourceNotRemoved(f"copied to quarantine, but {src} couldn't be removed ({e.strerror})", True) from None
 
 
-def _move_across_drives(src: str, dst: str) -> None:
-    """Windows: the original is held from the start (nobody can write to, rename, replace or delete it), copied
-    through that hold, the copy checked against it and published without replacing anything, then exactly the
-    held file is deleted through the same hold."""
+def _move_held(src: str, dst: str, expect_qid: str | None = None, expect: tuple | None = None) -> None:
+    """Windows: the original is opened once and held (nobody can write to, rename, replace or delete it; a link
+    is refused, never followed), checked through that hold against what was checked or listed (expect_qid: its
+    fingerprint; expect: (size, mtime, file ID) as listed), then moved through the same hold: renamed on the
+    same drive; across drives copied (its extra data streams too), the copy checked against it and published
+    without replacing anything, and exactly the held file deleted."""
     from . import winfile
     from .util import quick_id_of
     with winfile.Handle(src, winfile.GENERIC_READ | winfile.DELETE, winfile.SHARE_READ) as f:
         ident = f.identity()
+        if expect is not None and (ident[2] != expect[0] or abs(ident[3] / 1e9 - (expect[1] or 0)) > 1e-3
+                                   or (len(expect) > 2 and expect[2] and str(ident[1]) != str(expect[2]))):
+            raise OSError("it isn't the file that was listed, so it wasn't moved")
+        if expect_qid and quick_id_of(ident[2], f.read_at) != expect_qid:
+            raise OSError("it isn't the file that was checked, so it wasn't moved")
+        try:
+            f.rename(dst, replace=False)      # the same drive: one step, never over a file
+            return
+        except OSError as e:
+            if getattr(e, "winerror", None) != 17 and getattr(e, "errno", None) not in (17, 18):
+                raise                          # 17: not the same drive (copied below); anything else stops it
+        streams = winfile.named_streams(src)
         tmp = f"{dst}.{os.getpid()}.partial"
         try:
             with open(tmp, "xb") as out:
                 for b in f.chunks():
                     out.write(b)
+            for name, size in streams:        # extra data (such as where a download came from) goes along
+                sname = name[:-len(":$DATA")] if name.endswith(":$DATA") else name
+                with winfile.Handle(src + sname, winfile.GENERIC_READ,
+                                    winfile.SHARE_READ | winfile.SHARE_WRITE | winfile.SHARE_DELETE, no_links=False) as s, \
+                        open(tmp + sname, "xb") as out:
+                    for b in s.chunks():
+                        out.write(b)
+                if os.path.getsize(tmp + sname) != size:
+                    raise OSError(f"the copy to {dst} couldn't keep all of the original's data")
             os.utime(tmp, ns=(os.fstat(f.fd).st_atime_ns, ident[3]))
             if os.path.getsize(tmp) != ident[2] or quick_id(tmp) != quick_id_of(ident[2], f.read_at):
                 raise OSError(f"the copy to {dst} didn't match the original")
@@ -956,6 +980,27 @@ def _move_across_drives(src: str, dst: str) -> None:
         except OSError as e:
             raise SourceNotRemoved(f"copied to quarantine, but {src} couldn't be removed ({e.strerror or e})",
                                    True) from None
+
+
+def _failing_drive(con, ctx) -> list:
+    """Disks reported failing (the last saved scan and this run's), when replacements pause for them."""
+    sc = ctx.cfg.get("smart") or {}
+    if not (sc.get("enabled") and sc.get("pause_replacements_if_failing")):
+        return []
+    return [d for d in list(smart.latest(con)) + list(getattr(ctx, "fresh_disks", None) or [])
+            if isinstance(d, dict) and d.get("status") == "failing"]
+
+
+def _path_not_free(p: str) -> str:
+    """Why Sonarr/Radarr must not be asked to delete its record now: a file at the original path, or a path
+    that can't be checked; "" only when it's certainly empty."""
+    try:
+        os.stat(p)
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return "the original path couldn't be checked"
+    return "a file appeared at the original path"
 
 
 def _move_incomplete(con, aid: int, qpath: str, e: SourceNotRemoved) -> dict:
@@ -1143,6 +1188,12 @@ def _shares_key(text: str) -> bool:
     return shares_saved_key(text)
 
 
+def _root_no(cfg, root) -> int:
+    """A library folder's number (1, 2, ... in the order they're listed), for messages."""
+    roots = list(cfg["general"]["roots"])
+    return roots.index(root) + 1 if root in roots else 0
+
+
 def _root_label(root: str) -> str:
     """A library folder as written in messages: its path, unless it looks like it holds part of a saved key."""
     from .clients import shares_saved_key
@@ -1230,7 +1281,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             # the re-check queued when it arrived is used up by this check (one you asked for later is kept)
             con.execute("UPDATE files SET queued=NULL, queued_at=NULL WHERE pkey=? AND queued='recheck' AND "
                         "queued_at <= ?", (key_of(a["new_path"]), (a["arrived_at"] or 0) + 5))
-            log.info("action %d: the new copy passed its check: %s", a["id"], a["new_path"])
+            log.info("action %d: the new copy passed its check (%s)", a["id"], os.path.basename(a["new_path"] or ""))
         elif a["status"] == "replaced" and f and \
                 max(f["probe_at"] or 0, f["deep_at"] or 0, f["hash_at"] or 0) >= arrived and f["verdict"] == "corrupt":
             # never replace again automatically: both copies failing (often the same way) usually means the
@@ -1252,6 +1303,10 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         return out
     if brake_message() or signature_brake(con, ctx):
         log.info("safety brake is on: no quarantined files are deleted until it's released")
+        con.commit()
+        return out
+    if _failing_drive(con, ctx):
+        log.info("a drive reports failing: no quarantined files are deleted until it doesn't")
         con.commit()
         return out
     cutoff = now() - 86400 * rc["quarantine_days"]
@@ -1389,6 +1444,44 @@ def _write_note(con, aid: int, q: str, note: dict) -> None:
     except OSError:
         return
     con.execute("UPDATE actions SET note_hash=? WHERE id=?", (hashlib.sha256(data).hexdigest(), aid))
+
+
+def repair_notes(con) -> int:
+    """Notes FrameMedic wrote beside quarantined files (only those whose recorded fingerprint proves they're its
+    own, unchanged): a label an earlier version took from a server is replaced by your own file's name."""
+    import hashlib
+    n = 0
+    for a in con.execute("SELECT id, path, quarantine_path, note_hash FROM actions "
+                         "WHERE note_hash IS NOT NULL AND quarantine_path IS NOT NULL").fetchall():
+        p = a["quarantine_path"] + ".json"
+        try:
+            with open(p, "rb") as fh:
+                data = fh.read()
+            if hashlib.sha256(data).hexdigest() != a["note_hash"]:
+                continue                          # not exactly the note FrameMedic wrote: left alone
+            note = json.loads(data)
+        except (OSError, ValueError):
+            continue
+        own = os.path.splitext(os.path.basename(a["path"] or ""))[0]
+        if not isinstance(note, dict) or "label" not in note or note["label"] == own:
+            continue
+        note["label"] = own
+        new = json.dumps(note, indent=2).encode("utf-8")
+        tmp = p + f".{os.getpid()}.tmp"
+        try:
+            with open(tmp, "xb") as fh:
+                fh.write(new)
+            os.replace(tmp, p)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            continue
+        con.execute("UPDATE actions SET note_hash=? WHERE id=?", (hashlib.sha256(new).hexdigest(), a["id"]))
+        n += 1
+    con.commit()
+    return n
 
 
 def _remove_sidecar(q: str, a) -> None:
@@ -1855,8 +1948,7 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         return [{"outcome": "braked", "note": "Automatic replacement is paused by the safety brake. "
                                               "Release it on the Dashboard once you've checked."}]
     if act and cfg["smart"].get("enabled") and cfg["smart"].get("pause_replacements_if_failing"):
-        bad = [d for d in list(smart.latest(con)) + list(getattr(ctx, "fresh_disks", None) or [])
-               if isinstance(d, dict) and d.get("status") == "failing"]
+        bad = _failing_drive(con, ctx)
         if bad:
             names = ", ".join(sorted({f"{d.get('model') or ''} ({d.get('disk') or ''})" for d in bad}))
             return [{"outcome": "braked", "note": f"Replacements paused: drive health reports a failing disk: {names}"}]
@@ -2180,6 +2272,12 @@ def _arr_changed(arr, m, f) -> str:
                     (m["parent_id"], None if getattr(arr, "kind", "") == "radarr" else m["parent_id"]):
                 return f"{arr.name}'s record changed (another file, size or item)"
             if getattr(arr, "kind", "") == "sonarr" and hasattr(arr, "call"):
+                eps = arr.call("GET", "/episode", seriesId=m["parent_id"])     # every episode now on this file
+                if not isinstance(eps, list) or any(not isinstance(e, dict) for e in eps):
+                    return f"couldn't confirm with {arr.name} (its episode list couldn't be read)"
+                on_file = [e.get("id") for e in eps if e.get("episodeFileId") == m["file_id"]]
+                if sorted(on_file) != sorted(set(m["item_ids"])) or len(on_file) != len(set(on_file)):
+                    return f"{arr.name}'s episodes for this file changed"
                 for i in m["item_ids"]:                # each episode still belongs to this series and this file
                     ep = arr.call("GET", f"/episode/{i}")
                     if not isinstance(ep, dict) or ep.get("id") != i or ep.get("seriesId") != m["parent_id"] \
@@ -2224,7 +2322,7 @@ def hold_one(con, ctx, f, reason, stamp, auto: bool = False, checked_qid: str | 
         con.commit()
     try:
         mark_quarantine_dir(ctx.cfg, qpath)
-        safe_move(f["path"], qpath)
+        safe_move(f["path"], qpath, expect_qid=checked_qid or quick_id(f["path"]))
     except SourceNotRemoved as e:
         return _move_incomplete(con, aid, qpath, e)
     except OSError as e:
@@ -2235,8 +2333,7 @@ def hold_one(con, ctx, f, reason, stamp, auto: bool = False, checked_qid: str | 
     _write_note(con, aid, qpath, {"original_path": f["path"], "reason": reason, "held": True,
                                   "quarantined": dt.datetime.now().isoformat(timespec="seconds")})
     note = "held in quarantine: no Sonarr/Radarr to replace it. Restore it, or replace it yourself"
-    con.execute("UPDATE actions SET status='held', stage='held', note=?, quarantine_qid=?, updated=? WHERE id=?",
-                (note, quick_id(qpath), now(), aid))
+    con.execute("UPDATE actions SET status='held', stage='held', note=?, updated=? WHERE id=?", (note, now(), aid))
     con.execute("DELETE FROM files WHERE pkey=?", (f["pkey"],))
     con.commit()
     log.warning("HELD in quarantine %s -> %s (%s)", f["path"], qpath, reason)
@@ -2288,10 +2385,8 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
     try:
         set_stage("quarantining")
         mark_quarantine_dir(ctx.cfg, qpath)
-        safe_move(f["path"], qpath)
+        safe_move(f["path"], qpath, expect_qid=checked_qid)
         set_stage("quarantined")
-        con.execute("UPDATE actions SET quarantine_qid=? WHERE id=?", (quick_id(qpath), aid))
-        con.commit()
     except SourceNotRemoved as e:
         return _move_incomplete(con, aid, qpath, e)
     except OSError as e:
@@ -2326,15 +2421,14 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
                 note.append(grab or "couldn't identify its download, so nothing was blocklisted")
         except ApiError as e:
             note.append(f"blocklisting failed: {e}")
-        # blocklisting took a moment: the record, the queue and the original path are checked once more, last
-        changed = _arr_changed(arr, m, f) or ("a file appeared at the original path" if os.path.exists(f["path"]) else "")
-        if changed:
-            con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
-                        (f"{changed} after blocklisting; nothing was deleted and the original stays in quarantine",
-                         now(), aid))
-            con.commit()
-            return {"outcome": "skipped", "note": f"{changed}; nothing was deleted"}
-    set_stage("deleting")
+    set_stage("deleting")                # journaled first: the last checks come after it, right before the delete
+    changed = _arr_changed(arr, m, f) or _path_not_free(f["path"])
+    if changed:
+        con.execute("UPDATE actions SET status='needs_attention', stage='quarantined', note=?, updated=? WHERE id=?",
+                    (f"{changed} right before the delete; nothing was deleted and the original stays in quarantine",
+                     now(), aid))
+        con.commit()
+        return {"outcome": "skipped", "note": f"{changed}; nothing was deleted"}
     try:
         arr.delete_file(m["file_id"])
     except ApiError as e:
@@ -2560,7 +2654,7 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
             while os.path.exists(dest):
                 dest, n = f"{base}.restored-{n}{ext}", n + 1
         try:
-            safe_move(q, dest)
+            safe_move(q, dest, expect_qid=a["quarantine_qid"])
         except SourceNotRemoved as e:
             if not e.identical:
                 raise ValueError(str(e)) from None
@@ -2696,6 +2790,10 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                     smart.record(con, ctx.fresh_disks)                              # saving it fails
                 except Exception as e:
                     log.warning("drive health check failed: %s", e)
+            try:
+                repair_notes(con)
+            except Exception as e:                  # noqa: BLE001
+                log.warning("couldn't tidy the notes beside quarantined files: %s", e)
             if mode == "replace":
                 recover_interrupted_replacements(con, ctx)
             stats["deleted_by_you"] = delete_requested(con, ctx)["deleted"]      # what you marked, any mode
@@ -2802,7 +2900,7 @@ def quarantine_junk(cfg, path: str, expect: tuple | None = None) -> str:
     q = unique_path(quarantine_path_for(cfg, path, os.path.join("junk", stamp)))
     mark_quarantine_dir(cfg, q)
     try:
-        safe_move(path, q)
+        safe_move(path, q, expect=tuple(expect))      # through a hold, against the file as it was listed
     except SourceNotRemoved as e:
         if e.identical:
             try:

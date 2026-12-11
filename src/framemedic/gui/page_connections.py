@@ -190,7 +190,7 @@ class ConnectionDialog(QDialog):
             st = st if isinstance(st, dict) else {}
             app = self.conn["kind"].capitalize()                 # a fixed name, never one from the reply
             ver = safe_field(st.get("version"), key, VERSION_RE, 40)
-            notes = [f"Connected: {app} {'' if shares_saved_key(ver) else ver}".rstrip() + "."]
+            notes = [f"Connected: {app} {'' if shares_saved_key(ver, (url,)) else ver}".rstrip() + "."]
             if not mm.get("recycleBin"):
                 notes.append("Its recycle bin is off; that's fine, files are quarantined here before any delete.")
             if self.conn["kind"] == "radarr" and mm.get("autoUnmonitorPreviouslyDownloadedMovies"):
@@ -823,8 +823,8 @@ class ConnectionsPage(QWidget):
             return
         self.plex_status.setText("Connecting...")
         run_job(self, lambda: Plex(url, tok).identity(), key="plex-test", busy=self.plex_test_btn,
-                on_done=lambda r: self.plex_status.setText(
-                    f"Connected: Plex {safe_field((r if isinstance(r, dict) else {}).get('version'), tok, VERSION_RE, 40)}"),
+                on_done=lambda r: self.plex_status.setText(          # (screened by Plex.identity)
+                    f"Connected: Plex {(r if isinstance(r, dict) else {}).get('version') or ''}".rstrip()),
                 on_fail=lambda e: self.plex_status.setText(f"Couldn't connect: {e}"))
 
 

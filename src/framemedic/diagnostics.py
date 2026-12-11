@@ -324,8 +324,12 @@ def _secrets(s: dict) -> list[str]:
     from . import credstore
     out = []
     try:
-        for name, _label, _url in credstore.key_names(s):
+        from .clients import url_secrets
+        for name, _label, url in credstore.key_names(s):
             out += credstore.every_key_strict(name)   # one strict read each: a failed read stops the export
+            out += url_secrets(url)                   # and the sign-in parts of its saved address
+        for c in s.get("connections") or []:
+            out += url_secrets(c.get("url", "") if isinstance(c, dict) else "")
     except Exception as e:                       # noqa: BLE001
         raise ExportError(f"the saved keys couldn't be read ({type(e).__name__}), so nothing was exported") from None
     return [x for x in out if x]

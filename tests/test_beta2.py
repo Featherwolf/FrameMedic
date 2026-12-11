@@ -32,6 +32,16 @@ def cross_drive_rename(src, dst):
     return _real_rename(src, dst)
 
 
+def _not_same_drive(self, dest, replace=False):
+    raise OSError(17, "not the same device")       # ERROR_NOT_SAME_DEVICE, as Windows answers across drives
+
+
+def across_drives():
+    """A move as if the library and quarantine were on different drives (Windows tries a same-drive rename
+    through the held file first; the copy across drives follows)."""
+    return mock.patch.object(winfile.Handle, "rename", _not_same_drive)
+
+
 class TestSafeMove(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="fm-move-")
@@ -42,7 +52,7 @@ class TestSafeMove(unittest.TestCase):
         self.dst = os.path.join(self.d, "q", "a.mkv")
 
     def test_cross_drive_move(self):
-        with mock.patch.object(engine.os, "rename", cross_drive_rename):
+        with across_drives():
             engine.safe_move(self.src, self.dst)
         self.assertFalse(os.path.exists(self.src))
         self.assertEqual(os.path.getsize(self.dst), 5000)
@@ -61,7 +71,7 @@ class TestSafeMove(unittest.TestCase):
     def test_disk_full_leaves_the_original_and_no_partial(self):
         def full():
             raise OSError(errno.ENOSPC, "No space left on device")
-        with mock.patch.object(engine.os, "rename", cross_drive_rename), self._chunks_then(full):
+        with across_drives(), self._chunks_then(full):
             with self.assertRaises(OSError):
                 engine.safe_move(self.src, self.dst)
         self.assertTrue(os.path.exists(self.src))
@@ -72,7 +82,7 @@ class TestSafeMove(unittest.TestCase):
         def someone_writes():
             with open(self.dst, "wb") as fh:
                 fh.write(b"someone else's")
-        with mock.patch.object(engine.os, "rename", cross_drive_rename), self._chunks_then(someone_writes):
+        with across_drives(), self._chunks_then(someone_writes):
             with self.assertRaises(OSError):
                 engine.safe_move(self.src, self.dst)
         self.assertEqual(open(self.dst, "rb").read(), b"someone else's")
@@ -80,7 +90,7 @@ class TestSafeMove(unittest.TestCase):
         self.assertFalse([n for n in os.listdir(os.path.dirname(self.dst)) if n.endswith(".partial")])
 
     def test_original_that_cant_be_removed(self):
-        with mock.patch.object(engine.os, "rename", cross_drive_rename), \
+        with across_drives(), \
                 mock.patch.object(winfile.Handle, "delete", side_effect=PermissionError(errno.EACCES, "in use")):
             with self.assertRaises(engine.SourceNotRemoved) as cm:
                 engine.safe_move(self.src, self.dst)
@@ -96,7 +106,7 @@ class TestSafeMove(unittest.TestCase):
                     fh.write(b"new episode")
             except PermissionError:
                 blocked.append(True)
-        with mock.patch.object(engine.os, "rename", cross_drive_rename), self._chunks_then(new_import):
+        with across_drives(), self._chunks_then(new_import):
             engine.safe_move(self.src, self.dst)
         self.assertEqual(blocked, [True])
         self.assertEqual(open(self.dst, "rb").read(), b"v" * 5000)      # exactly what was there, moved whole
@@ -106,7 +116,7 @@ class TestMovesInReplacements(_Rules):
     def test_locked_original_leaves_nothing_behind(self):
         self.confirm(CORRUPT)
         target = self.files[0]
-        with mock.patch.object(engine.os, "rename", cross_drive_rename), \
+        with across_drives(), \
                 mock.patch.object(winfile.Handle, "delete", side_effect=PermissionError(errno.EACCES, "in use")):
             out = self.plan()
         self.assertEqual(out[0]["outcome"], "error")

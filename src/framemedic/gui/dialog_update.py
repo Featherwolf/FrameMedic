@@ -180,24 +180,28 @@ class UpdateDialog(QDialog):
         self._set_buttons(("Later", self.reject, False), ("Install and restart", self.install, True))
 
     def save_to_downloads(self):
-        try:                                     # the same checks as installing it, right before it's saved
-            updater.ensure_verified(self.new_exe)
-            v = updater._installed_version(self.new_exe)
-            if os.name == "nt" and v != self.info.get("version"):
-                raise updater.UpdateError(f"the download is {v or 'an unknown version'}, not {self.info.get('version')}")
+        folder = os.path.join(os.path.expanduser("~"), "Downloads")
+        n, dest = 1, None
+        try:
+            # the same checks as installing it; the download is held (nobody can change it) and copied through
+            # that hold, so the copy is exactly the checked file
+            with updater.held(self.new_exe, "setup" if self.kind == "setup" else "app") as f:
+                v = updater._installed_version(self.new_exe)
+                if os.name == "nt" and v != self.info.get("version"):
+                    raise updater.UpdateError(f"the download is {v or 'an unknown version'}, not {self.info.get('version')}")
+                while dest is None and n < 1000:          # never replace a file that's already there
+                    name = (f"FrameMedic-{self.info['version']}.exe" if n == 1
+                            else f"FrameMedic-{self.info['version']} ({n}).exe")
+                    try:
+                        with open(os.path.join(folder, name), "xb") as fo:
+                            for b in (f.chunks() if f else iter(lambda fi=open(self.new_exe, "rb"): fi.read(1 << 20), b"")):
+                                fo.write(b)
+                        dest = os.path.join(folder, name)
+                    except FileExistsError:
+                        n += 1
         except (OSError, updater.UpdateError) as e:
             self._error(f"The download didn't pass its checks, so it wasn't saved: {e}")
             return
-        folder = os.path.join(os.path.expanduser("~"), "Downloads")
-        n, dest = 1, None
-        while dest is None and n < 1000:                  # never replace a file that's already there
-            name = f"FrameMedic-{self.info['version']}.exe" if n == 1 else f"FrameMedic-{self.info['version']} ({n}).exe"
-            try:
-                with open(self.new_exe, "rb") as fi, open(os.path.join(folder, name), "xb") as fo:
-                    shutil.copyfileobj(fi, fo, 1 << 20)
-                dest = os.path.join(folder, name)
-            except FileExistsError:
-                n += 1
         if dest is None:
             self._error("Couldn't find a free file name in Downloads.")
             return
@@ -221,6 +225,18 @@ class UpdateDialog(QDialog):
             lock.__exit__(None, None, None)
 
     def _install_locked(self):
+        # the download is checked (held: the published file, its kind, signer and version) before anything else
+        # changes, so a download that fails its checks never costs a setting or a saved key
+        try:
+            with updater.held(self.new_exe, "setup" if self.kind == "setup" else "app"):
+                v = updater._installed_version(self.new_exe)
+                if os.name == "nt" and v != self.info.get("version"):
+                    raise updater.UpdateError(f"the download is {v or 'an unknown version'}, "
+                                              f"not {self.info.get('version')}")
+        except (OSError, updater.UpdateError) as e:
+            self._error(f"The download didn't pass its checks, so nothing was changed: {e}")
+            return
+        undo = None
         if self.chosen and not updater.is_newer(self.info["version"]):
             # going back: older versions don't know scan-only connections, plain folders or the newer rules
             # for deleting quarantined files, so they start in Report only (they respect it), and the
@@ -241,6 +257,13 @@ class UpdateDialog(QDialog):
                                 "Manager first.")
                     return
             s = settings_mod.load()
+            before_mode, before_skip = s["mode"], updater.load_state().get("skipped")
+
+            def undo():                       # going back didn't happen: the preparation is put back
+                t = settings_mod.load()
+                t["mode"] = before_mode
+                settings_mod.save(t)
+                updater._save_state(skipped=before_skip)
             if s["mode"] != "report":
                 s["mode"] = "report"
                 settings_mod.save(s)
@@ -250,6 +273,8 @@ class UpdateDialog(QDialog):
                 updater.run_setup(self.new_exe, silent=True, restart_app=True, new_version=self.info.get("version"),
                                   allow_older=bool(self.chosen))
             except (OSError, updater.UpdateError) as e:
+                if undo:
+                    undo()
                 self._error(f"Couldn't start the installer: {e}")
                 return
             self.quit_requested.emit()
@@ -259,6 +284,8 @@ class UpdateDialog(QDialog):
             updater.apply(self.new_exe, updater.current_exe(), expected_sha=updater.started_sha(),
                           new_version=self.info.get("version"), allow_older=bool(self.chosen))
         except (OSError, updater.UpdateError) as e:
+            if undo:
+                undo()
             self._error(f"Installing failed and nothing was changed: {e}")
             # only a download that passed every check, which just couldn't be put in place here, is offered
             if isinstance(e, updater.PublishError) and self.new_exe and os.path.exists(self.new_exe):

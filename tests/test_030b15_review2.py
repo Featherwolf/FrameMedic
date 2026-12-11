@@ -161,7 +161,7 @@ class TestUpdates(_Home):
         from framemedic.gui import dialog_update, shell
         src = open(dialog_update.__file__, encoding="utf-8").read()
         self.assertIn("isinstance(e, updater.PublishError)", src)
-        self.assertIn("updater.ensure_verified(self.new_exe)", src[src.index("def save_to_downloads"):])
+        self.assertIn("updater.held(self.new_exe", src[src.index("def save_to_downloads"):])
         if os.name == "nt":
             self.assertTrue(os.path.isabs(shell._explorer()))
 
@@ -222,6 +222,21 @@ class TestWhatIsWrittenOut(_Home):
             self.assertEqual(f.read(), b"theirs")
         self.assertTrue(p.endswith("(2).zip"))
         self.assertEqual(sorted(os.listdir(out)), sorted(["FrameMedic-logs-x-deidentified.zip", os.path.basename(p)]))
+
+
+
+_FAKE_VERIFIED = None
+
+
+def setUpModule():
+    """Hand-made download stand-ins count as checked as they are."""
+    global _FAKE_VERIFIED
+    _FAKE_VERIFIED = _testenv.checked_downloads()
+    _FAKE_VERIFIED.start()
+
+
+def tearDownModule():
+    _FAKE_VERIFIED.stop()
 
 
 if __name__ == "__main__":

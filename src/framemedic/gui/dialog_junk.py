@@ -59,7 +59,7 @@ class JunkDialog(QDialog):
                 it = QTableWidgetItem(v)
                 it.setToolTip(v)
                 it.setData(Qt.UserRole, j["path"])
-                it.setData(Qt.UserRole + 1, (j["size"], j["mtime"]))   # the file as it was listed
+                it.setData(Qt.UserRole + 1, (j["size"], j["mtime"], j["file_id"]))   # the file as it was listed
                 self.t.setItem(i, c, it)
 
     def selected(self) -> list[str]:

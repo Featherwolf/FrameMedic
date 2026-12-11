@@ -13,6 +13,7 @@ DELETE = 0x00010000
 FILE_READ_ATTRIBUTES = 0x80
 SHARE_READ, SHARE_WRITE, SHARE_DELETE = 0x1, 0x2, 0x4
 _OPEN_EXISTING = 3
+_OPEN_REPARSE_POINT = 0x00200000            # open a link or junction itself, never what it points to
 
 
 def _k32():
@@ -32,11 +33,12 @@ class Handle:
     """An open file. share: what others may still do with it while it's open (SHARE_READ alone: nobody can
     write to, rename, replace or delete it meanwhile). Raises OSError if it can't be opened."""
 
-    def __init__(self, path: str, access: int, share: int):
+    def __init__(self, path: str, access: int, share: int, no_links: bool = True):
+        """no_links (the default): a link or junction is opened as itself and refused, never followed."""
         import ctypes
         import msvcrt
         k32, W = _k32()
-        h = k32.CreateFileW(path, access, share, None, _OPEN_EXISTING, 0, None)
+        h = k32.CreateFileW(path, access, share, None, _OPEN_EXISTING, _OPEN_REPARSE_POINT if no_links else 0, None)
         if not h or h == W.HANDLE(-1).value:
             raise OSError(ctypes.get_last_error(), f"couldn't open {path}")
         try:
@@ -46,6 +48,9 @@ class Handle:
             raise
         self.h = h
         self.path = path
+        if no_links and getattr(os.fstat(self.fd), "st_file_attributes", 0) & 0x400:   # a link or junction
+            self.close()
+            raise OSError(0, f"{path} is a link, not a file; it's left as it is")
 
     def __enter__(self):
         return self
@@ -128,3 +133,36 @@ def delete_if_same(path: str, ident) -> bool:
             return True
     except OSError:
         return False
+
+
+def named_streams(path: str) -> list[tuple[str, int]]:
+    """The extra (named) data streams of a file, as (":name:$DATA", size); [] if it has none. Raises OSError if
+    they can't be listed."""
+    import ctypes
+    import ctypes.wintypes as W
+
+    class _StreamData(ctypes.Structure):
+        _fields_ = [("StreamSize", ctypes.c_longlong), ("cStreamName", ctypes.c_wchar * 296)]
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.FindFirstStreamW.argtypes = [W.LPCWSTR, ctypes.c_int, ctypes.c_void_p, W.DWORD]
+    k32.FindFirstStreamW.restype = W.HANDLE
+    k32.FindNextStreamW.argtypes = [W.HANDLE, ctypes.c_void_p]
+    k32.FindNextStreamW.restype = W.BOOL
+    k32.FindClose.argtypes = [W.HANDLE]
+    data = _StreamData()
+    h = k32.FindFirstStreamW(path, 0, ctypes.byref(data), 0)
+    if not h or h == W.HANDLE(-1).value:
+        err = ctypes.get_last_error()
+        if err == 38:                            # ERROR_HANDLE_EOF: no streams at all
+            return []
+        raise OSError(err, f"couldn't list the data streams of {path}")
+    out = []
+    try:
+        while True:
+            if data.cStreamName != "::$DATA":
+                out.append((data.cStreamName, int(data.StreamSize)))
+            if not k32.FindNextStreamW(h, ctypes.byref(data)):
+                break
+    finally:
+        k32.FindClose(h)
+    return out
