@@ -479,6 +479,29 @@ class TestPortableName(unittest.TestCase):
             updater.parse_release(self._rel(["FrameMedic-Setup.exe"]))
 
 
+class TestPortableBackups(_Home):
+    def test_an_existing_file_is_never_deleted_and_only_our_backups_are_tidied(self):
+        from framemedic import updater
+        folder = tempfile.mkdtemp(prefix="fm-portable-")
+        cur = os.path.join(folder, "FrameMedic-Portable.exe")
+        keep = os.path.join(folder, "FrameMedic-Portable.old.exe")       # a copy you kept
+        new = os.path.join(folder, "download.exe")
+        for p, data in ((cur, b"old version"), (keep, b"yours"), (new, b"new version")):
+            with open(p, "wb") as f:
+                f.write(data)
+        with mock.patch.object(updater, "ensure_verified"):
+            backup = updater.apply(new, cur)
+        self.assertNotEqual(backup, keep)
+        with open(keep, "rb") as f:
+            self.assertEqual(f.read(), b"yours")
+        with open(cur, "rb") as f:
+            self.assertEqual(f.read(), b"new version")
+        with mock.patch.object(updater, "current_exe", return_value=cur):
+            updater.cleanup_after_update()
+        self.assertFalse(os.path.exists(backup))                          # ours: tidied
+        self.assertTrue(os.path.exists(keep))                             # yours: left alone
+
+
 class TestNewFilesFirst(_Home):
     def test_asked_then_new_then_old_flagged(self):
         con = store.connect()
