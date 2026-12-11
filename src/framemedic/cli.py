@@ -391,7 +391,7 @@ def main(argv: list[str]) -> int:
     a = build_parser().parse_args(argv)
     engine.setup_logging(console=a.cmd in ("run",))
     try:                                   # 0.3.0-beta.3's key records: move them where older versions can't read them
-        credstore.migrate_saved_keys(settings_mod.load())
+        credstore.start_up(settings_mod)
     except Exception:
         pass
     if a.cmd != "update":

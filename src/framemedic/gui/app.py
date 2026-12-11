@@ -1028,7 +1028,7 @@ def main() -> int:
         pass
     try:                                   # 0.3.0-beta.3's key records: move them where older versions can't read them
         from .. import credstore
-        credstore.migrate_saved_keys(settings_mod.load())
+        credstore.start_up(settings_mod)
     except Exception:
         pass
     app = QApplication(sys.argv)
