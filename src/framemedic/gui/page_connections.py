@@ -13,6 +13,8 @@ from ..util import key_of
 
 MOVED_UI = ("The address changed, so enter the API key again: FrameMedic only ever sends a key to the address it "
             "was saved for.")
+UNCONFIRMED_UI = ("This key was saved by an older version: confirm its address on the Connections page, or enter "
+                  "the key again here.")
 from .tables import setup_table
 from .widgets import Card, FormCard, alert_row, banner, confirm, error, info, page_header, page_scroll
 from .worker import run_job
@@ -152,10 +154,15 @@ class ConnectionDialog(QDialog):
         return bool(not self.key.text().strip() and self.conn.get("id") and credstore.connection_key(self.conn["id"])
                     and credstore.connection_key_for(self.conn["id"], self.url.text().strip())[1] == "moved")
 
+    def _unconfirmed(self) -> bool:
+        return bool(not self.key.text().strip() and self.conn.get("id") and
+                    credstore.connection_key_for(self.conn["id"], self.url.text().strip())[1] == "unconfirmed")
+
     def test(self):
         url, key = self.url.text().strip(), self._key()
         if not url or not key:
-            self.status.setText(MOVED_UI if url and self._moved() else "Enter the URL and API key first.")
+            self.status.setText(MOVED_UI if url and self._moved() else UNCONFIRMED_UI if self._unconfirmed()
+                                else "Enter the URL and API key first.")
             return
         self.test_btn.setEnabled(False)
         self.status.setText("Connecting...")
@@ -341,7 +348,9 @@ class MediaServerCard(FormCard):
         url = self.url.text().strip()
         key = self.key.text().strip() or credstore.media_key_for(self.kind, url)[0]
         if not key:
-            self.status.setText(MOVED_UI if credstore.media_key(self.kind) else f"Enter the {self.name} API key first.")
+            state = credstore.media_key_for(self.kind, url)[1]
+            self.status.setText(MOVED_UI if state == "moved" else UNCONFIRMED_UI if state == "unconfirmed"
+                                else f"Enter the {self.name} API key first.")
             return None
         return MediaBrowser(self.kind, url, key)
 
@@ -585,6 +594,13 @@ class ConnectionsPage(QWidget):
             if w:
                 w.hide()
                 w.deleteLater()
+        demo = bool(os.environ.get("FRAMEMEDIC_DEMO"))
+        old = [] if demo else credstore.unconfirmed(s)
+        if old:
+            self.alerts.addWidget(alert_row(
+                "Keys saved by an older version aren't used until you confirm the address each belongs to: " +
+                ", ".join(f"{label} ({url})" for _, label, url in old) + ".",
+                [("Confirm addresses", self.confirm_keys)]))
         bad = health.failing(s, self.health)
         for r in bad:
             self.alerts.addWidget(alert_row(health.message(r), [("Try again", lambda: self.retry and self.retry())]))
@@ -725,7 +741,31 @@ class ConnectionsPage(QWidget):
         if demo:
             return "saved"
         state = credstore.connection_key_for(conn["id"], conn.get("url", ""))[1]
-        return {"ok": "saved", "moved": "address changed: enter it again"}.get(state, "missing")
+        return {"ok": "saved", "moved": "address changed: enter it again",
+                "unconfirmed": "confirm its address"}.get(state, "missing")
+
+    def confirm_keys(self):
+        """Keys saved by an older version: you confirm, once, the address each belongs to."""
+        s = settings_mod.load()
+        old = credstore.unconfirmed(s)
+        if not old:
+            self.reload()
+            return
+        lines = "\n".join(f"\u2022 {label}: {url}" for _, label, url in old)
+        if not confirm(self, "Confirm addresses",
+                       "These keys were saved by an older version of FrameMedic. Confirm that each one belongs to "
+                       f"the address shown:\n\n{lines}\n\nIf an address isn't yours, cancel, then edit that "
+                       "connection and enter its key again.", "Confirm"):
+            return
+        for name, _, url in old:
+            try:
+                credstore.confirm(name, url)
+            except ValueError as e:
+                error(self, "Confirm addresses", f"{name}: {e}.")
+        self.reload()
+        self.changed.emit()
+        if self.retry:
+            self.retry()
 
     def save_plex(self):
         url = self.plex_url.text().strip() or "http://127.0.0.1:32400"
@@ -752,8 +792,10 @@ class ConnectionsPage(QWidget):
         url = self.plex_url.text().strip()
         tok = self.plex_tok.text().strip() or credstore.plex_token_for(url)[0]
         if not tok:
+            state = credstore.plex_token_for(url)[1]
             self.plex_status.setText(MOVED_UI.replace("API key", "Plex token").replace("a key", "a token")
-                                     if credstore.plex_token() else "Enter the Plex token first.")
+                                     if state == "moved" else UNCONFIRMED_UI.replace("key", "token")
+                                     if state == "unconfirmed" else "Enter the Plex token first.")
             return
         self.plex_status.setText("Connecting...")
         run_job(self, lambda: Plex(url, tok).identity(), key="plex-test", busy=self.plex_test_btn,

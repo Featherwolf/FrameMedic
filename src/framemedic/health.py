@@ -67,6 +67,9 @@ def check_connection(conn: dict) -> dict:
     if state == "moved":
         res["problem"], res["advice"] = credstore.MOVED[0], "Edit the connection and enter its API key again."
         return res
+    if state == "unconfirmed":
+        res["problem"], res["advice"] = credstore.UNCONFIRMED
+        return res
     if not key:
         res["problem"], res["advice"] = "no API key is saved", "Add the API key under Connections (Edit)."
         return res
@@ -94,6 +97,9 @@ def check_plex(plex: dict) -> dict:
         res["problem"], res["advice"] = credstore.MOVED[0].replace("key", "token"), \
             "Enter the Plex token again under Connections."
         return res
+    if state == "unconfirmed":
+        res["problem"], res["advice"] = credstore.UNCONFIRMED[0].replace("key", "token"), credstore.UNCONFIRMED[1]
+        return res
     if not tok:
         res["problem"], res["advice"] = "no Plex token is saved", "Add the token under Connections."
         return res
@@ -115,6 +121,9 @@ def check_media_server(kind: str, conf: dict) -> dict:
     key, state = credstore.media_key_for(kind, url)
     if state == "moved":
         res["problem"], res["advice"] = credstore.MOVED
+        return res
+    if state == "unconfirmed":
+        res["problem"], res["advice"] = credstore.UNCONFIRMED
         return res
     if not key:
         res["problem"], res["advice"] = f"no {name} API key is saved", "Add the API key under Connections."

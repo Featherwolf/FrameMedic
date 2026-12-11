@@ -101,17 +101,25 @@ def get_secret(name: str) -> str:
 
 
 def delete_secret(name: str) -> None:
-    if _memory_only():
-        _memory.pop(name, None)
-        return
-    _adv.CredDeleteW(_target(name), CRED_TYPE_GENERIC, 0)
+    """Remove a key: the current record and anything an older version kept."""
+    for n in (name, "v2:" + name):
+        if _memory_only():
+            _memory.pop(n, None)
+        else:
+            _adv.CredDeleteW(_target(n), CRED_TYPE_GENERIC, 0)
 
 
-# ---- every key is tied to the address it was saved for, and is only ever sent there. The key and its
-# address are one Credential Manager record ({"fm": 2, "origin": ..., "key": ...}), written in one step, so
-# they can never get out of step. A record in the old form (the bare key) belongs to the address in settings.
+# ---- every key is tied to the address it was saved for, and is only ever sent there.
+# Since 0.3.0 a key is stored with its address as one record ({"fm": 2, "origin": ..., "key": ...}), written in
+# one step, under a name older versions don't read ("v2:<name>"), so going back to an older version can never
+# hand it a record it would misread: it simply asks for the key again. A key saved by an older version (under
+# the plain name) is never sent until you confirm, once, the address it belongs to; looking a key up never
+# writes anything.
 MOVED = ("the address changed since its key was saved, so FrameMedic won't send the key there",
          "Enter the API key again under Connections.")
+UNCONFIRMED = ("its key was saved by an older version of FrameMedic, so it isn't used until you confirm its "
+               "address", "Confirm it on the Connections page.")
+LABELS = {"plex": "Plex", "jellyfin": "Jellyfin", "emby": "Emby"}
 
 
 def origin_of(url: str) -> str:
@@ -138,7 +146,7 @@ def _pack(key: str, origin: str) -> str:
 
 
 def _unpack(raw: str) -> tuple[str, str | None]:
-    """(key, origin) of a stored record; origin None for a key saved before 0.3.0 (the bare key)."""
+    """(key, origin) of a stored value; origin None for a bare key (saved by a version before 0.3.0)."""
     if raw.startswith('{"fm"'):
         try:
             d = json.loads(raw)
@@ -149,76 +157,89 @@ def _unpack(raw: str) -> tuple[str, str | None]:
     return raw, None
 
 
-def _beta2_origin(name: str) -> str:
-    """0.3.0-beta.2 kept the addresses in state/key_origins.json: use that record if it exists."""
-    from . import paths
-    try:
-        with open(os.path.join(paths.sub("state"), "key_origins.json"), encoding="utf-8") as f:
-            d = json.load(f)
-        v = d.get(name) if isinstance(d, dict) else None
-        return v if isinstance(v, str) else ""
-    except (OSError, ValueError):
-        return ""
+def _v2(name: str) -> str:
+    return "v2:" + name
 
 
-def _saved_url(name: str, s: dict | None = None) -> str:
-    """The address in settings a key belongs to."""
-    if s is None:
-        from . import settings as settings_mod
-        s = settings_mod.load()
-    if name.startswith("conn:"):
-        return next((c.get("url", "") for c in s.get("connections", []) if c.get("id") == name[5:]), "")
-    if name in ("plex", "jellyfin", "emby"):
-        return (s.get(name) or {}).get("url", "")
-    return ""
-
-
-def _bound(name: str, s: dict | None = None) -> tuple[str, str]:
-    """(key, origin) as saved. A key in the old form is tied, once, to the address it was being used with
-    (0.3.0-beta.2's record, else the address in settings) and saved again in the new form."""
+def _record(name: str) -> tuple[str, str | None, bool]:
+    """(key, origin, legacy): the key and the address it's tied to, from the current record or, failing that,
+    from where older versions kept it (legacy=True; origin None if it's a bare key). Read-only."""
+    raw = get_secret(_v2(name))
+    if raw:
+        key, origin = _unpack(raw)
+        return key, origin or "", False
     raw = get_secret(name)
     if not raw:
-        return "", ""
-    key, origin = _unpack(raw)
-    if origin is None:
-        origin = _beta2_origin(name) or origin_of(_saved_url(name, s))
-        if origin:
-            set_secret(name, _pack(key, origin))
-    return key, origin or ""
-
-
-def bind_saved_keys(s: dict) -> None:
-    """At start-up, before anything can change the settings: tie every key saved by an older version to the
-    address it is configured for now (what that version would have sent it to)."""
-    names = [f"conn:{c['id']}" for c in s.get("connections", []) if c.get("id")] + ["plex", "jellyfin", "emby"]
-    for name in names:
-        try:
-            _bound(name, s)
-        except Exception:
-            pass
+        return "", "", False
+    key, origin = _unpack(raw)               # 0.3.0-beta.3 stored the packed record under the plain name
+    return key, origin, True
 
 
 def key_for(name: str, url: str) -> tuple[str, str]:
-    """(key, state) for sending to `url`. state: "ok"; "missing" (nothing saved); or "moved" (saved for
-    another address: it's never sent anywhere else; enter it again for the new address)."""
-    key, origin = _bound(name)
+    """(key, state) for sending to `url`. state: "ok"; "missing" (nothing saved); "moved" (saved for another
+    address: never sent anywhere else; enter it again); or "unconfirmed" (saved by an older version: confirm
+    its address first). Never writes anything."""
+    key, origin, _ = _record(name)
     if not key:
         return "", "missing"
+    if origin is None:
+        return "", "unconfirmed"
     want = origin_of(url)
     if not want or want != origin:
         return "", "moved"
     return key, "ok"
 
 
-def _key_only(name: str) -> str:
-    return _unpack(get_secret(name))[0] if get_secret(name) else ""
-
-
 def _save(name: str, key: str, url: str) -> None:
     origin = origin_of(url)
     if not origin:
         raise ValueError("enter a full http:// or https:// address first")
-    set_secret(name, _pack(key, origin))
+    set_secret(_v2(name), _pack(key, origin))
+    delete_old(name)
+
+
+def delete_old(name: str) -> None:
+    """Remove a key from where older versions kept it (so going back to one can't use it)."""
+    if _memory_only():
+        _memory.pop(name, None)
+    else:
+        _adv.CredDeleteW(_target(name), CRED_TYPE_GENERIC, 0)
+
+
+def key_names(s: dict) -> list[tuple[str, str, str]]:
+    """(name, label, url) of every key the settings can use."""
+    out = [(f"conn:{c['id']}", c.get("name") or c.get("kind", "").capitalize(), c.get("url", ""))
+           for c in s.get("connections", []) if c.get("id")]
+    return out + [(k, LABELS[k], (s.get(k) or {}).get("url", "")) for k in ("plex", "jellyfin", "emby")]
+
+
+def unconfirmed(s: dict) -> list[tuple[str, str, str]]:
+    """(name, label, url) of each key saved by an older version whose address hasn't been confirmed."""
+    return [(n, label, url) for n, label, url in key_names(s) if key_for(n, url)[1] == "unconfirmed"]
+
+
+def confirm(name: str, url: str) -> None:
+    """You confirmed that the key saved by an older version belongs to `url`: tie it to that address."""
+    key, origin, legacy = _record(name)
+    if key and legacy:
+        _save(name, key, url)
+
+
+def migrate_saved_keys(s: dict) -> None:
+    """At start-up: a record 0.3.0-beta.3 saved under the plain name already holds its address; move it where
+    older versions don't look. Bare keys are left for you to confirm."""
+    for name, _, _ in key_names(s):
+        try:
+            key, origin, legacy = _record(name)
+            if key and legacy and origin:
+                set_secret(_v2(name), _pack(key, origin))
+                delete_old(name)
+        except Exception:
+            pass
+
+
+def _key_only(name: str) -> str:
+    return _record(name)[0]
 
 
 def connection_key(conn_id: str) -> str:

@@ -41,24 +41,50 @@ class TestKeysStayWithTheirAddress(_Home):
             self.assertEqual(credstore.media_key_for("jellyfin", other), ("", "moved"), other)
         self.assertEqual(credstore.media_key_for("emby", "http://192.0.2.10:8096"), ("", "missing"))
 
-    def test_keys_saved_before_030_are_tied_to_the_address_in_settings(self):
+    def test_keys_saved_before_030_wait_for_you_to_confirm_their_address(self):
         s = settings.load()
         s["plex"]["url"] = "http://192.0.2.20:32400"
         settings.save(s)
         credstore.set_secret("plex", KEY)              # saved by an older version: no address recorded
-        self.assertEqual(credstore.plex_token_for("http://evil.example:32400"), ("", "moved"))
+        for url in ("http://evil.example:32400", "http://192.0.2.20:32400"):
+            self.assertEqual(credstore.plex_token_for(url), ("", "unconfirmed"))
+        self.assertEqual([n for n, _, _ in credstore.unconfirmed(settings.load())], ["plex"])
+        credstore.confirm("plex", "http://192.0.2.20:32400")
         self.assertEqual(credstore.plex_token_for("http://192.0.2.20:32400"), (KEY, "ok"))
+        self.assertEqual(credstore.get_secret("plex"), "")             # gone from where older versions look
+        self.assertEqual(credstore.unconfirmed(settings.load()), [])
+
+    def test_looking_a_key_up_never_writes(self):
+        credstore.set_secret("emby", KEY)
+        credstore.set_secret("jellyfin", '{"fm": 2, "origin": "http://192.0.2.21:8096", "key": "%s"}' % KEY)
+        with mock.patch.object(credstore, "set_secret", side_effect=AssertionError("wrote")), \
+                mock.patch.object(credstore, "delete_old", side_effect=AssertionError("deleted")):
+            self.assertEqual(credstore.media_key_for("emby", "http://192.0.2.21:8096"), ("", "unconfirmed"))
+            self.assertEqual(credstore.media_key_for("jellyfin", "http://192.0.2.21:8096"), (KEY, "ok"))
+
+    def test_beta3_records_move_where_older_versions_dont_look(self):
+        credstore.set_secret("jellyfin", '{"fm": 2, "origin": "http://192.0.2.22:8096", "key": "%s"}' % KEY)
+        credstore.migrate_saved_keys(settings.load())
+        self.assertEqual(credstore.get_secret("jellyfin"), "")
+        self.assertEqual(credstore.media_key_for("jellyfin", "http://192.0.2.22:8096"), (KEY, "ok"))
+
+    def test_an_older_version_never_reads_a_new_record(self):
+        credstore.set_connection_key("c1", KEY, "http://192.0.2.23:8989")
+        self.assertEqual(credstore.get_secret("conn:c1"), "")          # what versions before 0.3.0 read
+        credstore.set_secret("conn:c3", KEY)                            # an old key, then entered again
+        credstore.set_connection_key("c3", KEY, "http://192.0.2.23:8989")
+        self.assertEqual(credstore.get_secret("conn:c3"), "")
 
     def test_key_and_address_are_one_record(self):
         credstore.set_connection_key("c1", KEY, "http://192.0.2.30:8989")
-        raw = credstore.get_secret("conn:c1")
+        raw = credstore.get_secret("v2:conn:c1")
         self.assertEqual(json.loads(raw), {"fm": 2, "origin": "http://192.0.2.30:8989", "key": KEY})
         self.assertEqual(credstore.connection_key("c1"), KEY)               # shown as saved (masked)
         credstore.delete_secret("conn:c1")
         self.assertEqual(credstore.connection_key_for("c1", "http://192.0.2.30:8989"), ("", "missing"))
         with self.assertRaises(ValueError):                                 # no address: nothing saved
             credstore.set_connection_key("c2", KEY, "")
-        self.assertEqual(credstore.get_secret("conn:c2"), "")
+        self.assertEqual(credstore.get_secret("v2:conn:c2"), "")
 
     def test_addresses_that_never_match(self):
         for bad in ("http://user:pw@192.0.2.1:8989", "http://192.0.2.1:0", "ftp://192.0.2.1", "192.0.2.1:8989"):
@@ -66,27 +92,13 @@ class TestKeysStayWithTheirAddress(_Home):
         self.assertEqual(credstore.origin_of("HTTP://[::1]:8096/x"), "http://[::1]:8096")
         self.assertEqual(credstore.origin_of("https://Host.Example"), "https://host.example:443")
 
-    def test_old_keys_are_tied_at_startup_before_any_change(self):
-        s = settings.load()
-        s["jellyfin"]["url"] = "http://192.0.2.60:8096"
-        settings.save(s)
-        credstore.set_secret("jellyfin", KEY)                               # an older version's bare key
-        credstore.bind_saved_keys(settings.load())
-        s = settings.load()
-        s["jellyfin"]["url"] = "http://evil.example:8096"                   # changed (or restored) afterwards
-        settings.save(s)
-        self.assertEqual(credstore.media_key_for("jellyfin", "http://evil.example:8096"), ("", "moved"))
-        self.assertEqual(credstore.media_key_for("jellyfin", "http://192.0.2.60:8096"), (KEY, "ok"))
-
-    def test_beta2_address_record_is_honoured(self):
+    def test_startup_never_confirms_a_bare_key(self):
         from framemedic import paths
         with open(os.path.join(paths.sub("state"), "key_origins.json"), "w", encoding="utf-8") as f:
-            json.dump({"emby": "http://192.0.2.61:8096"}, f)
-        s = settings.load()
-        s["emby"]["url"] = "http://evil.example:8096"                       # changed in beta.2, key not re-entered
-        settings.save(s)
+            json.dump({"emby": "http://192.0.2.61:8096"}, f)            # beta.2's record: not trusted either
         credstore.set_secret("emby", KEY)
-        self.assertEqual(credstore.media_key_for("emby", "http://evil.example:8096"), ("", "moved"))
+        credstore.migrate_saved_keys(settings.load())
+        self.assertEqual(credstore.media_key_for("emby", "http://192.0.2.61:8096"), ("", "unconfirmed"))
 
     def test_a_run_never_sends_a_key_to_a_changed_address(self):
         s = settings.load()

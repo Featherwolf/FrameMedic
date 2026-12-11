@@ -177,6 +177,22 @@ def cmd_set_key(a):
     print("saved to Windows Credential Manager")
 
 
+def cmd_confirm_keys(a):
+    """Keys saved by an older version: confirm, one by one, the address each belongs to."""
+    s = settings_mod.load()
+    old = credstore.unconfirmed(s)
+    if not old:
+        print("no keys need confirming")
+        return
+    for name, label, url in old:
+        ans = input(f"{label}: is {url} the address this key belongs to? [y/N] ").strip().lower()
+        if ans in ("y", "yes"):
+            credstore.confirm(name, url)
+            print("  confirmed")
+        else:
+            print("  left unconfirmed (it isn't used); edit the connection and enter its key again")
+
+
 def cmd_tools(a):
     """Show where ffmpeg/ffprobe/smartctl are taken from, or set/clear custom locations."""
     from . import proc
@@ -360,6 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true")
     p = sub.add_parser("set-key", help="store an API key / token in Windows Credential Manager")
     p.add_argument("target", help="connection name or id, or 'plex', 'jellyfin' or 'emby'")
+    sub.add_parser("confirm-keys", help="confirm the addresses of keys saved by an older version")
     return ap
 
 
@@ -367,8 +384,8 @@ def main(argv: list[str]) -> int:
     attach_console()
     a = build_parser().parse_args(argv)
     engine.setup_logging(console=a.cmd in ("run",))
-    try:                                   # keys saved by an older version: tie them to their addresses now
-        credstore.bind_saved_keys(settings_mod.load())
+    try:                                   # 0.3.0-beta.3's key records: move them where older versions can't read them
+        credstore.migrate_saved_keys(settings_mod.load())
     except Exception:
         pass
     if a.cmd != "update":
@@ -380,7 +397,7 @@ def main(argv: list[str]) -> int:
     handlers = {"run": cmd_run, "check": cmd_check, "status": cmd_status, "export": cmd_export,
                 "quarantine": cmd_quarantine, "restore": cmd_restore, "recheck": cmd_recheck,
                 "unbrake": cmd_unbrake, "import-db": cmd_import_db, "schedule": cmd_schedule,
-                "set-key": cmd_set_key, "update": cmd_update, "tools": cmd_tools,
+                "set-key": cmd_set_key, "confirm-keys": cmd_confirm_keys, "update": cmd_update, "tools": cmd_tools,
                 "uninstall-cleanup": cmd_uninstall_cleanup,
                 "ignore": lambda x: cmd_mark(x, "ignore"), "replace": lambda x: cmd_mark(x, "replace"),
                 "unmark": lambda x: cmd_mark(x, None)}
