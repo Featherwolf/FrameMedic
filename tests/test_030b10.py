@@ -213,5 +213,84 @@ class TestPortableFilesAreOnlyEverTheUpdatersOwn(_Home):
         del app
 
 
+class TestAllUsersInstallsAreLeftToYou(_Home):
+    def test_an_all_users_install_needs_admin_even_in_a_writable_folder(self):
+        with mock.patch.object(updater, "current_exe", return_value=r"C:\Apps\FrameMedic\FrameMedic.exe"), \
+                mock.patch.object(updater, "folder_writable", return_value=True), \
+                mock.patch.object(updater, "installed_for_all_users", return_value=True):
+            self.assertTrue(updater.needs_admin("setup"))
+        with mock.patch.object(updater, "current_exe", return_value=r"C:\Apps\FrameMedic\FrameMedic.exe"), \
+                mock.patch.object(updater, "folder_writable", return_value=True), \
+                mock.patch.object(updater, "installed_for_all_users", return_value=False):
+            self.assertFalse(updater.needs_admin("setup"))
+
+
+class TestAFailedAutomaticInstallIsShown(_Home):
+    def test_attempt_and_notice(self):
+        self.assertEqual(updater.auto_failure_notice(), "")
+        updater.record_auto_attempt("99.0.0")
+        self.assertTrue(updater.auto_failed_recently("99.0.0"))
+        self.assertIn("99.0.0", updater.auto_failure_notice())
+        updater.record_auto_attempt(updater.__version__)                   # that's this version: installed
+        self.assertEqual(updater.auto_failure_notice(), "")
+
+
+class TestTheBrakeOffWarningInEveryMode(_Home):
+    def test_warns_in_report_only_too(self):
+        from framemedic import advisor
+        s = settings.load()
+        s["mode"] = "report"
+        s["replace"]["brake_enabled"] = False
+        settings.save(s)
+        from framemedic import reports
+        s = settings.load()
+        ctx = engine.Context(s)
+        texts = [f["text"] for f in advisor.findings(s, ctx, reports.summary(store.connect(), ctx), check_task=False)]
+        self.assertTrue(any("safety brake is off" in t for t in texts))
+
+
+class TestTheInstallIsDecidedAgainAtTheLastMoment(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        self._env = {k: os.environ.get(k) for k in ("FRAMEMEDIC_HOME", "FRAMEMEDIC_DEMO")}
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-b10-win-")
+        os.environ["FRAMEMEDIC_DEMO"] = "1"
+        from framemedic.gui import app as gapp
+        self.gapp = gapp
+        self._hint = gapp.MainWindow.first_run_hint
+        gapp.MainWindow.first_run_hint = lambda self: None
+
+    def tearDown(self):
+        self.gapp.MainWindow.first_run_hint = self._hint
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_turning_automatic_install_off_during_the_countdown_stops_it(self):
+        w = self.gapp.MainWindow()
+        _KEEP.append(w)
+        found = {"version": "99.0.0", "prerelease": True}
+        path = os.path.join(os.environ["FRAMEMEDIC_HOME"], "new.exe")
+        open(path, "wb").close()
+        s = settings.load()
+        s["updates"].update(auto_install=False, include_betas=False)     # you changed your mind meanwhile
+        settings.save(s)
+        with mock.patch.object(updater, "pending_update", return_value=found), \
+                mock.patch.object(updater, "install_mode", return_value="exe"), \
+                mock.patch.object(updater, "needs_admin", return_value=False), \
+                mock.patch.object(updater, "apply") as apply, mock.patch.object(w, "restart_into") as restart, \
+                mock.patch.object(w, "_scan_running", return_value=False):
+            w._auto_install(found, "exe", path)
+        apply.assert_not_called()
+        restart.assert_not_called()
+        self.gapp.shutdown_window(w)
+
+
 if __name__ == "__main__":
     unittest.main()

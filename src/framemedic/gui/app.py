@@ -223,6 +223,9 @@ class MainWindow(QMainWindow):
     def go_to(self, key: str):
         """Open a page; 'settings:tools' opens Settings scrolled to the Tools section."""
         page, _, section = key.partition(":")
+        if page == "about":                                   # the last item, after the pages
+            self.nav.setCurrentRow(self.nav.count() - 1)
+            return
         self.nav.setCurrentRow([p[0] for p in PAGES].index(page))
         if page == "settings" and section == "tools":
             QTimer.singleShot(50, self.pages["settings"].focus_tools)
@@ -937,22 +940,47 @@ class MainWindow(QMainWindow):
 
     def _auto_install(self, info: dict, mode: str, path: str):
         from .. import updater
-        if self._scan_running():
-            engine.log.info("automatic update to %s waits: a scan is running", info["version"])
-            return                                   # the next check tries again; the download is kept
+        # everything is decided again now, from the settings and release as they are at this moment: you may
+        # have turned automatic install or betas off, skipped this version, or a newer one may be out
+        now_info = updater.pending_update()
+        now_mode = updater.install_mode()
+        decision, why = updater.auto_install_decision(
+            settings_mod.load(), now_info, scan_running=self._scan_running(), mode=now_mode,
+            admin=bool(now_info) and updater.needs_admin(now_mode), declined=self._auto_declined)
+        if decision == "install" and QApplication.activeModalWidget() is not None:
+            decision, why = "wait", "a dialog is open"           # never while you're in the middle of something
+        if decision != "install" or not now_info or now_info.get("version") != info.get("version") \
+                or now_mode != mode:
+            engine.log.info("automatic update to %s not installed now (%s)", info["version"],
+                            why if decision != "install" else "the release or install mode changed")
+            return                                   # the next check decides again; the download is kept
+        lock = engine.RunLock()
+        try:
+            lock.__enter__()                         # no scan can start while the files are swapped
+        except Exception:
+            engine.log.info("automatic update to %s waits: a scan is starting", info["version"])
+            return
         engine.log.info("installing FrameMedic %s automatically", info["version"])
+        updater.record_auto_attempt(info["version"])          # an unfinished install waits a day before retrying
         try:
             if mode == "setup":
+                lock.__exit__(None, None, None)      # the installer waits for FrameMedic itself
+                lock = None
                 updater.run_setup(path, silent=True, restart_app=True)
                 self.quit_app(force=True)
                 return
             exe = updater.current_exe()
             updater.apply(path, exe)
+            lock.__exit__(None, None, None)
+            lock = None
             self.restart_into(exe)
         except Exception as e:
             updater.record_auto_failure(info["version"], str(e))
             engine.log.warning("automatic update to %s failed: %s", info["version"], e)
             self.status.showMessage(f"Couldn't update automatically: {e}. Press Update to try.", 15000)
+        finally:
+            if lock is not None:
+                lock.__exit__(None, None, None)
 
     def show_whats_new(self):
         from .dialog_versions import WhatsNewDialog

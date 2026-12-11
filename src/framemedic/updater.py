@@ -493,12 +493,32 @@ def install_mode() -> str:
     return "setup" if install_dir() else "exe"
 
 
+def installed_for_all_users() -> bool:
+    """This copy was installed by the installer for all users (registered under HKEY_LOCAL_MACHINE)."""
+    exe = current_exe()
+    if not exe or os.name != "nt":
+        return False
+    import winreg
+    key = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_ID}_is1"
+    for view in (0, winreg.KEY_WOW64_64KEY):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key, 0, winreg.KEY_READ | view) as k:
+                loc, _ = winreg.QueryValueEx(k, "InstallLocation")
+        except OSError:
+            continue
+        if loc and os.path.normcase(os.path.normpath(loc)) == os.path.normcase(os.path.dirname(exe)):
+            return True
+    return False
+
+
 def needs_admin(mode: str) -> bool:
-    """Installing would need Windows' admin approval: an installation for all users (a folder this user
-    can't write), or a portable copy in such a folder."""
+    """Installing would need Windows' admin approval: an installation for all users, or a copy in a folder
+    this user can't write."""
     exe = current_exe()
     if not exe:
         return False
+    if mode == "setup" and installed_for_all_users():
+        return True
     return not folder_writable(os.path.dirname(exe))
 
 
@@ -507,6 +527,24 @@ AUTO_FAILURE_WAIT_HOURS = 24
 
 def record_auto_failure(version: str, why: str) -> None:
     _save_state(auto_failed={"version": version, "at": time.time(), "why": str(why)[:300]})
+
+
+def record_auto_attempt(version: str) -> None:
+    """Written before an automatic install starts: if it doesn't finish (the installer fails after this copy
+    has closed, or the swap is interrupted), the next start sees a failed attempt and waits a day. Once the
+    version is installed the record no longer matters (that version isn't newer)."""
+    record_auto_failure(version, "the automatic install was started but not confirmed")
+
+
+def auto_failure_notice() -> str:
+    """Text for the Dashboard when an automatic install of a still-newer version failed in the last day."""
+    f = load_state().get("auto_failed")
+    if not isinstance(f, dict) or not f.get("version"):
+        return ""
+    if not auto_failed_recently(f["version"]) or not is_newer(f["version"], __version__):
+        return ""
+    return (f"FrameMedic couldn't update itself to {f['version']} ({f.get('why') or 'no reason given'}). "
+            f"It tries again after a day; press Update on the About page to install it now.")
 
 
 def auto_failed_recently(version: str, now_ts: float | None = None) -> bool:

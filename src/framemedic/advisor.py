@@ -178,9 +178,17 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     if not s["checks"].get("hwaccel"):
         add_tip("gpu_off", "GPU decoding is off. Turning it on makes HD/4K checks several times faster and leaves the "
                    "CPU free for your media server.", "settings")
-    if s["mode"] == "replace" and not s["replace"].get("brake_enabled", True):
-        add("warning", "The safety brake is off: automatic replacement carries on even if a run finds unusually "
-            "many problems. Turn it back on in Settings > Replacement.", "settings")
+    try:
+        from . import updater
+        msg = updater.auto_failure_notice()
+    except Exception:
+        msg = ""
+    if msg:
+        add("warning", msg, "about")
+    if not s["replace"].get("brake_enabled", True):
+        add("warning", "The safety brake is off: in Auto-replace, replacement carries on even if a run finds "
+            "unusually many problems, and findings made while it's off aren't counted later. Turn it back on in "
+            "Settings > Replacement.", "settings")
     # --- replacement mode
     corrupt = (summary.get("counts") or {}).get("corrupt", 0)
     if s["mode"] != "replace" and corrupt and conns:

@@ -187,6 +187,15 @@ class TestTheWindowChecksAndInstalls(unittest.TestCase):
     def test_install_now_installs_unless_a_scan_started(self):
         w = self._window()
         found = {"version": "99.0.0"}
+        s = settings.load()
+        s["updates"]["auto_install"] = True
+        settings.save(s)
+        decided = mock.patch.multiple(updater, pending_update=mock.DEFAULT, install_mode=mock.DEFAULT,
+                                      needs_admin=mock.DEFAULT)
+        m = decided.start()
+        self.addCleanup(decided.stop)
+        m["pending_update"].return_value, m["install_mode"].return_value = found, "exe"
+        m["needs_admin"].return_value = False
         path = os.path.join(os.environ["FRAMEMEDIC_HOME"], "new.exe")
         open(path, "wb").close()
         with mock.patch.object(updater, "apply") as apply, mock.patch.object(w, "restart_into") as restart, \
