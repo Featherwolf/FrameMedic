@@ -49,6 +49,9 @@ class TestOnlyACheckMadeHereVerifies(_Home):
         con.execute("INSERT INTO actions(pkey, path, status, new_path, arrived_at, created, updated, service) "
                     "VALUES('old', 'D:\\Lib\\Old.mkv', 'replaced', ?, ?, ?, ?, 'c1')",
                     (new, arrived or t - 600, t - 900, t - 600))
+        if local:                                        # a check made here after the arrival, in event order
+            con.execute("UPDATE actions SET arrival_seq=1")
+            con.execute("UPDATE files SET local_deep_seq=2")
         con.commit()
         return new
 

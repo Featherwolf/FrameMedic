@@ -51,9 +51,9 @@ class TestPausedItemsComplete(_Rules):
         self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
                          "VALUES(?,?,?,?,?,'ok','ok',?,'ok')", (key_of(new), new, self.lib, st.st_size, st.st_mtime,
                                                                 time.time() + 5))
-        _testenv.mark_checked_here(self.con)                 # a deep check made on this PC
         self.con.execute("UPDATE actions SET status='needs_attention', stage='searched', new_path=?, arrived_at=?",
                          (new, time.time()))
+        _testenv.mark_checked_here(self.con)                 # a deep check made on this PC, after it arrived
         self.con.commit()
         self.arr.listed = new                          # Sonarr/Radarr confirm it's the item's file
         engine.follow_up_actions(self.con, self.ctx, purge=False)

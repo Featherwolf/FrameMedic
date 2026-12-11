@@ -41,7 +41,7 @@ VERDICTS = ("ok", "pending", "suspect", "corrupt", "ignored")
 _MIGRATIONS = {
     "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL"),
              ("imported", "INTEGER")],
-    "actions": [("stage", "TEXT"), ("arrived_at", "REAL"), ("verified_at", "REAL"), ("delete_requested", "REAL"),
+    "actions": [("arrival_seq", "INTEGER"), ("stage", "TEXT"), ("arrived_at", "REAL"), ("verified_at", "REAL"), ("delete_requested", "REAL"),
                 ("verified_size", "INTEGER"), ("verified_mtime", "REAL"), ("delete_risk_ok", "INTEGER"),
                 ("verified_qid", "TEXT"), ("quarantine_qid", "TEXT"), ("auto_attempt", "REAL"), ("delete_qid", "TEXT"),
                 ("imported", "INTEGER"), ("note_hash", "TEXT")],
@@ -50,11 +50,12 @@ _MIGRATIONS = {
               ("queued", "TEXT"), ("queued_at", "REAL"),
               ("imported", "INTEGER"),           # 1: came from an imported database; a check here clears it
               ("local_deep_at", "REAL"),         # when a deep check made on this PC (0.3.0-beta.12 on) ran
-              ("local_deep_qid", "TEXT")],       # the fingerprint of the exact file that check read
+              ("local_deep_qid", "TEXT"),        # the fingerprint of the exact file that check read
+              ("local_deep_seq", "INTEGER")],    # its place in this database's own order of events
 }
 
 
-SCHEMA_VERSION = 12         # the last one-off repair below
+SCHEMA_VERSION = 13         # the last one-off repair below
 
 
 def _up_to_date(con) -> bool:
@@ -111,6 +112,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         _repair_v11(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 12:
         _repair_v12(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 13:
+        _repair_v13(con)
     con.commit()
     return con
 
@@ -209,8 +212,36 @@ def _repair_v12(con) -> None:
     con.execute("PRAGMA user_version=12")
 
 
+def next_seq(con) -> int:
+    """The next number in this database's own order of events (never a clock: a check counts for a replacement
+    only if it came after the replacement arrived, in this order)."""
+    con.execute("CREATE TABLE IF NOT EXISTS counters(name TEXT PRIMARY KEY, value INTEGER)")
+    con.execute("INSERT INTO counters(name, value) VALUES('events', 1) "
+                "ON CONFLICT(name) DO UPDATE SET value=value+1")
+    return con.execute("SELECT value FROM counters WHERE name='events'").fetchone()[0]
+
+
+def _repair_v13(con) -> None:
+    """Once: from 0.3.0-beta.14 a replacement is verified only by a deep check this PC made of that exact file,
+    held so nothing could change it during the check, after the replacement's arrival in this database's own
+    order of events. Every verified replacement goes back to waiting; every replacement waiting for its check
+    gets an arrival in that order now, so the check it needs is one made from now on. Nothing is deleted or
+    moved by this."""
+    for r in con.execute("SELECT id, new_path FROM actions WHERE status='verified' AND imported IS NULL").fetchall():
+        con.execute("UPDATE actions SET status='replaced', verified_at=NULL, verified_size=NULL, verified_mtime=NULL, "
+                    "verified_qid=NULL, note=COALESCE(note,'')||? WHERE id=?",
+                    ("; checked again after an update (a check now has to follow its arrival)", r[0]))
+    for r in con.execute("SELECT id, new_path FROM actions WHERE imported IS NULL AND new_path IS NOT NULL AND "
+                         "(status IN ('replaced','superseded') OR (status='needs_attention' AND stage='searched'))"
+                         ).fetchall():
+        con.execute("UPDATE actions SET arrival_seq=? WHERE id=?", (next_seq(con), r[0]))
+        con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
+                    (now(), key_of(r[1])))
+    con.execute("PRAGMA user_version=13")
+
+
 # never copied from another database: they record what was done on this PC
-LOCAL_ONLY = {"local_deep_at", "local_deep_qid"}
+LOCAL_ONLY = {"local_deep_at", "local_deep_qid", "local_deep_seq", "arrival_seq"}
 
 
 FALSE_ALARM = "%Consider increasing the value for the 'analyzeduration'%"

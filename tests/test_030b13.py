@@ -71,11 +71,18 @@ class TestACheckCountsOnlyForTheFileItRead(_Home):
             self.assertEqual(engine._deep_check_of_this_file({}, p, 0, {}, False)["qid"], quick_id(p))
 
         def changes(*a):
-            with open(p, "wb") as f:
+            with open(p, "wb") as f:                           # held: nothing can write to it during the check
                 f.write(b"B" * 4096)
             return {"status": "ok", "detail": ""}
-        with mock.patch.object(engine.checks, "deep_check", side_effect=changes):
-            self.assertIsNone(engine._deep_check_of_this_file({}, p, 0, {}, False)["qid"])
+        if os.name == "nt":
+            with mock.patch.object(engine.checks, "deep_check", side_effect=changes):
+                with self.assertRaises(PermissionError):
+                    engine._deep_check_of_this_file({}, p, 0, {}, False)
+            with open(p, "rb") as f:
+                self.assertEqual(f.read(), b"A" * 4096)
+        with mock.patch.object(engine, "_hold_unchanged", return_value=None), \
+                mock.patch.object(engine.checks, "deep_check", return_value={"status": "ok", "detail": ""}):
+            self.assertIsNone(engine._deep_check_of_this_file({}, p, 0, {}, False)["qid"])   # not held: no identity
 
     def test_repair_v12_reopens_verified_replacements(self):
         con = store.connect()
