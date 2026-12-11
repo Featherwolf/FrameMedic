@@ -504,7 +504,7 @@ class MediaBrowser:
         uid = (admin or (users[0] if users else {})).get("Id")
         if uid is None:
             return None
-        if not isinstance(uid, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", uid):
+        if not isinstance(uid, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,64}", uid) or has_key_run(uid, self._key):
             raise ApiError(f"{self.name} sent a user id FrameMedic didn't expect")
         return uid
 

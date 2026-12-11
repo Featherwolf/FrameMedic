@@ -8,9 +8,17 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDial
                                QRadioButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import credstore, settings as settings_mod
-from ..clients import (NAME_RE, VERSION_RE, ApiError, Arr, MediaBrowser, Plex, read_kometa_section, safe_field,
-                       safe_path)
+from ..clients import (NAME_RE, VERSION_RE, ApiError, Arr, MediaBrowser, Plex, has_key_run, read_kometa_section,
+                       safe_field, safe_path)
 from ..util import key_of
+
+def _shown_libraries(conn: dict) -> list[dict]:
+    """A connection's saved library folders, leaving out any that share a run of its key (an older version
+    could have saved one from a server's reply)."""
+    key = credstore.connection_key(conn["id"]) if conn.get("id") else ""
+    return [lib for lib in conn.get("libraries", []) if isinstance(lib, dict)
+            and not has_key_run(str(lib.get("path", "")) + " " + str(lib.get("local", "")), key)]
+
 
 MOVED_UI = ("The address changed, so enter the API key again: FrameMedic only ever sends a key to the address it "
             "was saved for.")
@@ -95,6 +103,7 @@ class ConnectionDialog(QDialog):
 
     def _fill_libs(self):
         self.libs.setRowCount(0)
+        self.conn["libraries"] = _shown_libraries(self.conn)
         for lib in self.conn["libraries"]:
             i = self.libs.rowCount()
             self.libs.insertRow(i)
@@ -542,8 +551,9 @@ class ConnectionsPage(QWidget):
         for conn in s["connections"]:
             i = self.t.rowCount()
             self.t.insertRow(i)
-            libs = [(l.get("local") or l["path"]) for l in conn.get("libraries", []) if l.get("enabled", True)]
-            h = self.health.get(conn["id"])
+            libs = [(l.get("local") or l["path"]) for l in _shown_libraries(conn) if l.get("enabled", True)]
+            from .. import health as health_mod
+            h = health_mod.result_for(self.health, conn["id"], conn.get("url", ""))
             demo = os.environ.get("FRAMEMEDIC_DEMO") == "1"        # screenshots: invented connections
             if demo:
                 h = {"ok": True, "name": conn["kind"].capitalize(), "version": "4.0"}
@@ -584,7 +594,9 @@ class ConnectionsPage(QWidget):
             self.plex_tok.setPlaceholderText(f"saved ({credstore.mask(tok)})" if tok else "Plex token")
         for card in self.media_cards.values():
             card.reload(s)
-            card.show_health(self.health.get(card.kind), bool(s.get(card.kind, {}).get("enabled")))
+            from .. import health as health_mod
+            card.show_health(health_mod.result_for(self.health, card.kind, s.get(card.kind, {}).get("url", "")),
+                             bool(s.get(card.kind, {}).get("enabled")))
 
     def show_health(self, results: dict):
         self.health = results or {}
@@ -607,7 +619,7 @@ class ConnectionsPage(QWidget):
         bad = health.failing(s, self.health)
         for r in bad:
             self.alerts.addWidget(alert_row(health.message(r), [("Try again", lambda: self.retry and self.retry())]))
-        p = self.health.get("plex")
+        p = health.result_for(self.health, "plex", s["plex"].get("url", ""))
         if s["plex"].get("enabled") and p:
             from . import theme
             if p.get("ok"):

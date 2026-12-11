@@ -185,7 +185,7 @@ class TestRepliesNeverLeakTheKey(unittest.TestCase):
             from framemedic import paths
             old = {"c1": {"id": "c1", "name": "Sonarr", "ok": False, "problem": f"that address is {KEY}",
                           "advice": "", "url": "http://192.0.2.72:8989"}}
-            with open(os.path.join(paths.sub("state"), "health.json"), "w", encoding="utf-8") as f:
+            with open(health._state_path(), "w", encoding="utf-8") as f:
                 json.dump(old, f)                                        # saved by an earlier version
             self.assertEqual(health.load(), {})
             health.save({"c1": {**old["c1"], "problem": "nothing answered"}})
@@ -337,6 +337,21 @@ class TestBadServerReplies(unittest.TestCase):
         with mock.patch.object(c, "get", return_value=[]):
             with self.assertRaises(clients.ApiError):
                 c.media_problems([r"D:\TV"], stop=lambda: True)
+
+    def test_a_user_id_like_the_key_is_refused(self):
+        c = clients.MediaBrowser("jellyfin", "http://127.0.0.1:1", KEY)
+        with mock.patch.object(c, "get", return_value=[{"Id": KEY[:20], "Policy": {"IsAdministrator": True}}]):
+            with self.assertRaises(clients.ApiError):
+                c.media_problems([r"D:\TV"])
+
+    def test_stop_after_the_last_page_keeps_earlier_flags(self):
+        c = clients.MediaBrowser("jellyfin", "http://127.0.0.1:1", "k", [("/tv", r"D:\TV")])
+        users = [{"Id": "abc", "Policy": {"IsAdministrator": True}}]
+        page = {"Items": [{"Path": "/tv/S/a.mkv"}], "TotalRecordCount": 1}
+        asked = []
+        with mock.patch.object(c, "get", side_effect=lambda path, **k: users if path == "/Users" else page):
+            with self.assertRaises(clients.ApiError):
+                c.media_problems([r"D:\TV"], stop=lambda: asked.append(1) or len(asked) > 2)
 
     def test_odd_emby_user_id_is_refused(self):
         c = clients.MediaBrowser("emby", "http://127.0.0.1:1", "k")
