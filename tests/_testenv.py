@@ -120,9 +120,11 @@ def mark_checked_here(con, qid=None) -> None:
     from framemedic.util import quick_id
     for r in con.execute("SELECT id FROM actions WHERE new_path IS NOT NULL AND arrival_seq IS NULL").fetchall():
         con.execute("UPDATE actions SET arrival_seq=? WHERE id=?", (store.next_seq(con), r[0]))
-    for r in con.execute("SELECT pkey, path FROM files").fetchall():
-        con.execute("UPDATE files SET local_deep_at=COALESCE(deep_at, ?), local_deep_qid=?, local_deep_seq=? "
-                    "WHERE pkey=?", (__import__("time").time(), qid or quick_id(r[1]), store.next_seq(con), r[0]))
+    for r in con.execute("SELECT pkey, path, deep_status FROM files").fetchall():
+        q, seq = qid or quick_id(r[1]), store.next_seq(con)
+        con.execute("UPDATE files SET local_deep_at=COALESCE(deep_at, ?), local_deep_qid=?, local_deep_seq=?, "
+                    "local_deep_proof=? WHERE pkey=?",
+                    (__import__("time").time(), q, seq, store.check_proof(seq, q, r[2]), r[0]))
 
 
 def prove_verified(con) -> None:
@@ -138,6 +140,7 @@ def prove_verified(con) -> None:
             continue
         qid = f["local_deep_qid"] or quick_id(a["new_path"])
         seq = f["local_deep_seq"] if (f["local_deep_seq"] or 0) > arrival else store.next_seq(con)
-        con.execute("UPDATE files SET local_deep_qid=?, local_deep_seq=? WHERE pkey=?", (qid, seq, f["pkey"]))
+        con.execute("UPDATE files SET local_deep_qid=?, local_deep_seq=?, local_deep_proof=? WHERE pkey=?",
+                    (qid, seq, store.check_proof(seq, qid, f["deep_status"]), f["pkey"]))
         con.execute("UPDATE actions SET verified_proof=? WHERE id=?",
                     (store.verification_proof(a["id"], arrival, seq, qid), a["id"]))

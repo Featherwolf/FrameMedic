@@ -51,7 +51,7 @@ class TestOnlyACheckMadeHereVerifies(_Home):
                     (new, arrived or t - 600, t - 900, t - 600))
         if local:                                        # a check made here after the arrival, in event order
             con.execute("UPDATE actions SET arrival_seq=1")
-            con.execute("UPDATE files SET local_deep_seq=2")
+            con.execute("UPDATE files SET local_deep_seq=2, local_deep_proof=?", (store.check_proof(2, "q", "ok"),))
         con.commit()
         return new
 

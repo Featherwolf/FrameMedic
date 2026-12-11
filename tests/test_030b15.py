@@ -45,8 +45,10 @@ class TestOnlyThisVersionsVerificationAllowsADeletion(_Home):
                 f.write(os.urandom(4096))
         st = os.stat(new)
         arrival, seq = store.next_seq(con), store.next_seq(con)
-        con.execute("INSERT INTO files(pkey, path, verdict, size, mtime, local_deep_qid, local_deep_seq) "
-                    "VALUES(?,?,?,?,?,?,?)", (store.key_of(new), new, "ok", st.st_size, st.st_mtime, quick_id(new), seq))
+        con.execute("INSERT INTO files(pkey, path, verdict, deep_status, size, mtime, local_deep_qid, local_deep_seq, "
+                    "local_deep_proof) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (store.key_of(new), new, "ok", "ok", st.st_size, st.st_mtime, quick_id(new), seq,
+                     store.check_proof(seq, quick_id(new), "ok")))
         con.execute("INSERT INTO actions(pkey, path, status, new_path, quarantine_path, quarantine_qid, arrival_seq, "
                     "verified_at, verified_size, verified_mtime, verified_qid, created, updated, service) "
                     "VALUES('o', 'o.mkv', 'verified', ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 'c1')",

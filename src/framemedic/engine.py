@@ -757,10 +757,12 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         stats["probed"] += 1
                     else:
                         t_here = now()
+                        seq = store.next_seq(con)
                         con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, imported=NULL, "
-                                    "local_deep_at=?, local_deep_qid=?, local_deep_seq=? WHERE pkey=?",
+                                    "local_deep_at=?, local_deep_qid=?, local_deep_seq=?, local_deep_proof=? WHERE pkey=?",
                                     (t_here, res["status"], res["detail"], res.get("errors"), t_here, res.get("qid"),
-                                     store.next_seq(con), k))
+                                     seq, store.check_proof(seq, res.get("qid"), res["status"]) if res.get("qid")
+                                     else None, k))
                         stats["deep_checked"] += 1
                     before = r["verdict"]
                     v = store.refresh_verdict(con, k)
@@ -1094,8 +1096,15 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                          "(status='needs_attention' AND stage='searched')) AND new_path IS NOT NULL "
                          "AND imported IS NULL").fetchall():
         con.commit()             # never hold the database while asking Sonarr/Radarr
+        if a["arrival_seq"] is None and a["new_path"]:
+            # an arrival recorded by an earlier version (after a downgrade): it gets one now, and a check after it
+            con.execute("UPDATE actions SET arrival_seq=? WHERE id=?", (store.next_seq(con), a["id"]))
+            con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
+                        (now(), key_of(a["new_path"])))
+            continue
         f = con.execute("SELECT verdict, deep_at, probe_at, hash_at, size, mtime, deep_detail, probe_detail, imported, "
-                        "local_deep_at, local_deep_qid, local_deep_seq FROM files WHERE pkey=?",
+                        "local_deep_at, local_deep_qid, local_deep_seq, local_deep_status, local_deep_proof FROM "
+                        "(SELECT *, deep_status AS local_deep_status FROM files) WHERE pkey=?",
                         (key_of(a["new_path"] or ""),)).fetchone()
         arrived = a["arrived_at"] or a["updated"] or 0
         # the verdict is about the new file, from a check made here (never one from an imported database)
@@ -1104,7 +1113,9 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         # and only one made after its arrival, in this database's own order of events (never a clock)
         checked_after = bool(f and not f["imported"] and f["local_deep_qid"]
                              and f["local_deep_qid"] == quick_id(a["new_path"])
-                             and a["arrival_seq"] and (f["local_deep_seq"] or 0) > a["arrival_seq"])
+                             and a["arrival_seq"] and (f["local_deep_seq"] or 0) > a["arrival_seq"]
+                             and f["local_deep_proof"] == store.check_proof(f["local_deep_seq"], f["local_deep_qid"],
+                                                                            f["local_deep_status"]))
         failed_here = f and f["imported"] == 2               # failed a quick check made here
         if f and not checked_after and not failed_here:
             con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
@@ -1167,13 +1178,10 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             log.info("action %d: not deleting the original: Sonarr/Radarr can't confirm its replacement", a["id"])
             continue
         # from here to the deletion the replacement is held: nothing can change, move or replace it meanwhile
-        present = os.path.exists(good["new_path"] or "")
-        held = _hold_unchanged(good["new_path"]) if present else None
-        if present and os.name == "nt" and not held:
-            log.info("action %d: not deleting the original: its replacement can't be held unchanged", a["id"])
-            continue                          # (a replacement that's gone is noted below; nothing is deleted)
+        held = _hold_unchanged(good["new_path"]) if good["new_path"] else None
         try:
-            _purge_one(con, ctx, a, good, rc, out)
+            # without a hold nothing is deleted (the checks still run, so a replacement that's gone is noted)
+            _purge_one(con, ctx, a, good, rc, out, held=held)
         finally:
             _release(held)
     prune_quarantine_dirs(ctx.cfg)
@@ -1181,9 +1189,11 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
     return out
 
 
-def _purge_one(con, ctx, a, good, rc, out) -> None:
-    """The last checks and the deletion of one original, while its replacement is held."""
-    fine, why = _replacement_still_fine(con, good)                  # then the files themselves, last
+def _purge_one(con, ctx, a, good, rc, out, held=None) -> None:
+    """The last checks and the deletion of one original, while its replacement is held: the checks read the held
+    file itself, and the original is deleted only if the library path still leads to that file."""
+    exact = _held_path(held, good["new_path"]) if held else None
+    fine, why = _replacement_still_fine(con, good, read=exact)      # then the files themselves, last
     if not fine and why in ("changed since its check", NOT_CHECKED_HERE) and a["status"] == "verified":
         # another file took its place: it has to pass its own check, and the period starts again
         con.execute("UPDATE actions SET status='replaced', verified_at=NULL, verified_proof=NULL, arrived_at=?, "
@@ -1208,6 +1218,9 @@ def _purge_one(con, ctx, a, good, rc, out) -> None:
                         "WHERE id=?", ("; the file in quarantine isn't the one FrameMedic put there, so it wasn't "
                                        "deleted", now(), a["id"]))
         return                            # older entries without a fingerprint: Ready to delete is yours
+    if os.name == "nt" and not (held and exact and _same_file(held, good["new_path"])):
+        log.info("action %d: not deleting the original: its replacement couldn't be held at its path", a["id"])
+        return
     try:
         log.info("deleting %s (quarantine period over)", q)
         os.remove(q)                      # the same check just proved this is FrameMedic's file
@@ -1266,19 +1279,21 @@ def _remove_sidecar(q: str, a) -> None:
             pass
 
 
-def _replacement_still_fine(con, a) -> tuple[bool, str]:
-    """Is the replacement still in the library, unchanged since it was checked, and still good?"""
+def _replacement_still_fine(con, a, read: str | None = None) -> tuple[bool, str]:
+    """Is the replacement still in the library, unchanged since it was checked, and still good? read: where to
+    read the file itself (the held file's own path), when it's held."""
     p = a["new_path"]
-    if not p or not os.path.exists(p):
+    if not p or not os.path.exists(read or p):
         return False, "gone"
-    f = con.execute("SELECT verdict, size, mtime, local_deep_at, local_deep_qid, local_deep_seq FROM files WHERE pkey=?",
-                    (key_of(p),)).fetchone()
+    f = con.execute("SELECT verdict, size, mtime, local_deep_at, local_deep_qid, local_deep_seq, local_deep_proof, "
+                    "deep_status FROM files WHERE pkey=?", (key_of(p),)).fetchone()
     try:
-        st = os.stat(p)
+        st = os.stat(read or p)
     except OSError:
         return False, "unreadable"
-    if not f or f["verdict"] != "ok":
+    if not f:
         return False, "not confirmed good any more"
+    # which file it is comes first (so a successor is noticed and checked afresh), then whether it's good
     if st.st_size != f["size"] or abs(st.st_mtime - (f["mtime"] or 0)) > 1:
         return False, "changed since its check"
     keys = a.keys() if hasattr(a, "keys") else a
@@ -1287,8 +1302,10 @@ def _replacement_still_fine(con, a) -> tuple[bool, str]:
             return False, "changed since its check"       # checked before 0.2: it has to pass again
         if st.st_size != a["verified_size"] or abs(st.st_mtime - (a["verified_mtime"] or 0)) > 1:
             return False, "changed since its check"       # not the exact file that passed
-    if "verified_qid" in keys and (not a["verified_qid"] or quick_id(p) != a["verified_qid"]):
+    if "verified_qid" in keys and (not a["verified_qid"] or quick_id(read or p) != a["verified_qid"]):
         return False, "changed since its check"           # no fingerprint yet, or a different file
+    if f["verdict"] != "ok":
+        return False, "not confirmed good any more"
     # the deep check that passed must be one this PC made of this exact file, after it arrived, and this version
     # must have recorded that verification itself (an older version, or a later check, leaves no matching proof)
     if not f["local_deep_qid"] or ("verified_qid" in keys and f["local_deep_qid"] != a["verified_qid"]):
@@ -1296,7 +1313,8 @@ def _replacement_still_fine(con, a) -> tuple[bool, str]:
     if "verified_proof" in keys:
         arrival = a["arrival_seq"] if "arrival_seq" in keys else None
         if not arrival or not f["local_deep_seq"] or f["local_deep_seq"] <= arrival or a["verified_proof"] != \
-                store.verification_proof(a["id"], arrival, f["local_deep_seq"], f["local_deep_qid"]):
+                store.verification_proof(a["id"], arrival, f["local_deep_seq"], f["local_deep_qid"]) or \
+                f["local_deep_proof"] != store.check_proof(f["local_deep_seq"], f["local_deep_qid"], f["deep_status"]):
             return False, NOT_CHECKED_HERE
     return True, ""
 
@@ -1349,6 +1367,34 @@ def _held_path(h, path: str) -> str | None:
             d = parent
     except OSError:
         return None
+
+
+def _same_file(h, path: str) -> bool:
+    """Does path lead, right now, to the file h holds (same volume and file ID)?"""
+    import ctypes
+    import ctypes.wintypes as W
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, ctypes.c_void_p, W.DWORD, W.DWORD, W.HANDLE]
+    k32.CreateFileW.restype = W.HANDLE
+    k32.GetFileInformationByHandle.argtypes = [W.HANDLE, ctypes.c_void_p]
+    k32.GetFileInformationByHandle.restype = W.BOOL
+    k32.CloseHandle.argtypes = [W.HANDLE]
+
+    class _Info(ctypes.Structure):
+        _fields_ = [("attr", W.DWORD), ("c", W.FILETIME), ("a", W.FILETIME), ("w", W.FILETIME), ("vol", W.DWORD),
+                    ("sizeh", W.DWORD), ("sizel", W.DWORD), ("links", W.DWORD), ("idh", W.DWORD), ("idl", W.DWORD)]
+
+    def ident(handle):
+        i = _Info()
+        return (i.vol, i.idh, i.idl) if k32.GetFileInformationByHandle(handle, ctypes.byref(i)) else None
+    other = k32.CreateFileW(path, 0x80, 0x7, None, 3, 0, None)    # FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING
+    if not other or other == W.HANDLE(-1).value:
+        return False
+    try:
+        a, b = ident(h), ident(other)
+        return a is not None and a == b
+    finally:
+        k32.CloseHandle(other)
 
 
 def _release(h) -> None:
@@ -2047,7 +2093,7 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
     set_stage("deleted")
     _write_note(con, aid, qpath, {"original_path": f["path"], "service": arr.name, "label": m["label"],
                                   "reason": reason, "quarantined": dt.datetime.now().isoformat(timespec="seconds"),
-                                  "ids": m})
+                                  "ids": {k: m.get(k) for k in ("parent_id", "file_id", "item_ids")}})
     status = "pending"
     try:
         arr.ensure_monitored(m["item_ids"])
