@@ -72,7 +72,7 @@ class TestDeidentifier(unittest.TestCase):
                      "fe80::1ff:fe23:4567:890a; mail jdoe@example.com at 10:11:27")
         for leak in ("nas.home", KEY, "172.16", "fe80", "jdoe@", "/api/v3"):
             self.assertNotIn(leak, out)
-        self.assertIn(":8989", out)
+        self.assertNotIn(":8989", out)                                    # nor the port
         self.assertIn("10:11:27", out)                                      # a time is not an address
         out = d.line("My Sonarr Box: report it on tracker.example; user jdoe on DESKTOP-JD; Sonarr ok")
         for leak in ("My Sonarr Box", "tracker.example", "jdoe", "DESKTOP-JD"):

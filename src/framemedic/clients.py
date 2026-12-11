@@ -79,8 +79,12 @@ def safe_field(value, secret: str = "", pattern: str = NAME_RE, limit: int = 60)
 
 
 _CREDENTIAL_PATTERNS = (
+    # a whole Authorization header value, whatever its scheme
+    (re.compile(r"(?i)\b((?:proxy-)?authorization)(\s*[:=]\s*)(?!\*\*\*)[^\r\n;]+"),
+     lambda m: m.group(1) + m.group(2) + "***"),
     # an Authorization-style value: Bearer/Basic/Digest/MediaBrowser ... token
-    (re.compile(r"(?i)\b(bearer|basic|digest|token|mediabrowser)(\s+)(?!\*\*\*)[A-Za-z0-9._~+/=:,\"-]{8,}"),
+    (re.compile(r"(?i)\b(bearer|basic|digest|token|mediabrowser|negotiate|ntlm|kerberos|hawk|hoba|mutual|"
+                r"scram-sha-1|scram-sha-256|aws4-hmac-sha256|vapid|privatetoken)(\s+)(?!\*\*\*)[A-Za-z0-9._~+/=:,\"-]{8,}"),
      lambda m: m.group(1) + m.group(2) + "***"),
     # a user name and password inside an address: scheme://user:pass@host
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,15}://)[^/\s@\"'<>]+@"), lambda m: m.group(1) + "***@"),
@@ -125,9 +129,14 @@ def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 
     except ApiError as e:
         raise ApiError(_redact(str(e), headers), e.status) from None
     except urllib.error.HTTPError as e:
-        # redact the whole answer first, then shorten it (a key cut in half couldn't be found)
-        detail = _redact(e.read(65536).decode("utf-8", "replace"), headers)[:300]
-        raise ApiError(f"{where} -> HTTP {e.code}: {detail}", e.code) from None
+        # only what FrameMedic itself knows: the request and the status. The answer's text is the server's (or
+        # a proxy's) and can carry anything, sign-in values included, so it never goes into a message or log.
+        import http
+        try:
+            phrase = http.HTTPStatus(e.code).phrase
+        except ValueError:
+            phrase = "error"
+        raise ApiError(f"{where} -> HTTP {e.code} {phrase}", e.code) from None
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
         reason = _redact(str(getattr(e, "reason", e)), headers)
         raise ApiError(f"{where} -> {reason}") from None
@@ -370,7 +379,8 @@ class Arr:
 
     def mark_failed(self, grab: dict) -> str:
         self.call("POST", f"/history/failed/{grab['id']}")
-        return f"blocklisted release: {grab.get('sourceTitle', '?')}"
+        # the release title comes from Sonarr/Radarr's history and can carry anything: it's never stored or logged
+        return "blocklisted the release it came from"
 
     def find_grab(self, path: str, parent_id: int, item_ids: list[int]) -> dict | str:
         """The history record of the download that produced local `path` (looked up while the file is still

@@ -251,6 +251,8 @@ def resolve_configured(name: str, configured: str) -> str:
     if not configured:
         return ""
     p = os.path.expandvars(os.path.expanduser(configured.strip().strip('"')))
+    if not os.path.isabs(p):
+        return ""                                # only a full path: a relative one depends on the current folder
     if os.path.isfile(p):
         return p
     if os.path.isdir(p):
@@ -320,7 +322,9 @@ def tool_report(tools_cfg: dict, check_versions: bool = True) -> dict[str, dict]
         version = tool_version(path) if (path and check_versions) else ""
         problem = ""
         if configured and not custom:
-            problem = f"{configured} doesn't contain {_exe(n)}"
+            expanded = os.path.expandvars(os.path.expanduser(configured.strip().strip('"')))
+            problem = (f"{configured} isn't a full path; choose {_exe(n)} again" if not os.path.isabs(expanded)
+                       else f"{configured} doesn't contain {_exe(n)}")
         elif custom and check_versions and not version:
             problem = f"{custom} didn't run"
         out[n] = {"path": path if (not check_versions or version or not path) else "",
