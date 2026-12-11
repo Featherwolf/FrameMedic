@@ -284,7 +284,7 @@ class TestTheInstallIsDecidedAgainAtTheLastMoment(unittest.TestCase):
         s = settings.load()
         s["updates"].update(auto_install=False, include_betas=False)     # you changed your mind meanwhile
         settings.save(s)
-        w._auto_path = ("99.0.0", "exe", updater.current_exe(), path)
+        w._auto_path = ("99.0.0", "exe", updater.current_exe(), path, "")
         with mock.patch.object(updater, "pending_update", return_value=found), \
                 mock.patch.object(updater, "install_mode", return_value="exe"), \
                 mock.patch.object(updater, "needs_admin", return_value=False), \
