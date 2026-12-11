@@ -24,6 +24,15 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: The tag is the code's version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $v = (python -c "import sys; sys.path.insert(0,'src'); import framemedic; print(framemedic.__version__)").Trim()
+          if ("v$v" -ne $env:TAG) { Write-Error "tag $env:TAG doesn't match the code's version $v"; exit 1 }
+
       - name: Build and test the app
         shell: pwsh
         env:

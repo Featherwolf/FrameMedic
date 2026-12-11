@@ -351,8 +351,14 @@ def apply(new_exe: str, current: str, expected_sha: str | None = None, new_versi
         if installed != __version__:
             raise UpdateError(f"the installed FrameMedic is {installed or 'an unknown version'}, not {__version__} "
                               "that is running; nothing was changed")
-        if new_version and not allow_older and parse_version(new_version) <= parse_version(installed):
-            raise UpdateError(f"{new_version} isn't newer than the installed {installed}; nothing was changed")
+        # and the download's own version information: the release it was offered as, and (unless going back was
+        # chosen) newer than the installed one
+        candidate = _installed_version(new_exe)
+        if not candidate or (new_version and candidate != new_version):
+            raise UpdateError(f"the download is {candidate or 'an unknown version'}, not {new_version or 'a known one'}; "
+                              "nothing was changed")
+        if not allow_older and parse_version(candidate) <= parse_version(installed):
+            raise UpdateError(f"{candidate} isn't newer than the installed {installed}; nothing was changed")
         return _apply(new_exe, current, expected_sha)
 
 
@@ -525,17 +531,21 @@ def _apply(new_exe: str, current: str, expected_sha: str) -> str:
     # 1. the complete new version is put beside the exe first (a rename, or across drives a copy into a new
     #    file) and checked; until then the exe you start is untouched, whatever happens
     staged = f"{base}.update-{os.getpid()}-{int(time.time())}.exe"
-    _place_new(new_exe, staged)
+    _place_new(new_exe, staged, keep_src=True)
 
     def give_back():
-        """The checked copy goes back where the download was (kept for another try), or is removed."""
-        try:
-            os.rename(staged, new_exe)
-        except OSError:
+        """The checked copy goes back where the download was (kept for another try); a copy across drives (the
+        download is still there) is removed."""
+        if os.path.exists(new_exe):
             try:
                 os.remove(staged)
             except OSError:
                 pass
+            return
+        try:
+            os.rename(staged, new_exe)
+        except OSError:
+            pass                                 # kept where it is rather than lose the verified copy
     if _sha256_of(staged) != new_sha:
         give_back()
         raise OSError("the copied update didn't match the verified download")
@@ -569,10 +579,15 @@ def _apply(new_exe: str, current: str, expected_sha: str) -> str:
         give_back()
         raise UpdateError(f"Windows couldn't replace the exe in one step ({e}); nothing was changed. Use Save to "
                           "Downloads and replace the exe by hand") from None
+    if os.path.exists(new_exe):                  # copied across drives: the download is no longer needed
+        try:
+            os.remove(new_exe)
+        except OSError:
+            pass
     return old
 
 
-def _place_new(src: str, dest: str) -> None:
+def _place_new(src: str, dest: str, keep_src: bool = False) -> None:
     """Put the downloaded exe at dest without ever replacing a file that's there: a rename on the same drive,
     otherwise a copy into a new file (exclusive create) and then the download is removed."""
     try:
@@ -598,7 +613,8 @@ def _place_new(src: str, dest: str) -> None:
         shutil.copystat(src, dest)
     except OSError:
         pass
-    os.remove(src)
+    if not keep_src:
+        os.remove(src)
 
 
 def relaunch(exe: str) -> None:

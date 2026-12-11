@@ -241,11 +241,15 @@ _FAKE_EXE_VERSION = None
 
 
 def setUpModule():
-    """The tests' exe files are stand-ins without Windows version information: they count as this version."""
+    """The tests' exe files are stand-ins without Windows version information."""
     global _FAKE_EXE_VERSION
     from unittest import mock as _mock
     from framemedic import updater as _u
-    _FAKE_EXE_VERSION = _mock.patch.object(_u, "_installed_version", return_value=_u.__version__)
+    # the installed stand-in (FrameMedic.exe, FrameMedic-Portable.exe) is this version; any other stand-in (a download) a newer one
+    _FAKE_EXE_VERSION = _mock.patch.object(
+        _u, "_installed_version",
+        side_effect=lambda p: _u.__version__ if __import__("os").path.basename(p).lower() in ("framemedic.exe", "framemedic-portable.exe")
+        else "99.9.9")
     _FAKE_EXE_VERSION.start()
 
 
