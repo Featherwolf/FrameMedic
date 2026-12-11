@@ -33,12 +33,19 @@ def _windows_disks(report: dict | None = None) -> list[dict]:
     disks = _ps_json("Get-PhysicalDisk | Select-Object DeviceId,FriendlyName,SerialNumber,HealthStatus,"
                      "OperationalStatus,Size,MediaType,BusType | ConvertTo-Json -Compress")
     try:                                         # extra counters: optional, never a reason to lose the health
-        rel = {str(r.get("DeviceId")): r for r in _ps_json(
+        rel_rows = _ps_json(
             "Get-PhysicalDisk | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue | "
             "Select-Object DeviceId,Temperature,ReadErrorsUncorrected,ReadErrorsTotal,Wear,PowerOnHours | "
-            "ConvertTo-Json -Compress") if isinstance(r, dict)}
+            "ConvertTo-Json -Compress")
+    except Exception:                            # noqa: BLE001 - couldn't be read: the check didn't finish
+        rel_rows = []
+        if report is not None:
+            report["complete"] = False
+    rel = {str(r.get("DeviceId")): r for r in rel_rows if isinstance(r, dict)}
+    try:
+        strict_rel = {str(r.get("DeviceId")): r for r in rel_rows}       # as beta.14 read them
     except Exception:                            # noqa: BLE001
-        rel = {}
+        strict_rel = None
     out = []
     if not isinstance(disks, (list, dict)) and report is not None:
         report["complete"] = False               # Windows' disk list couldn't be read
@@ -79,12 +86,111 @@ def _windows_disks(report: dict | None = None) -> list[dict]:
                 notes.append("detailed counters need administrator rights")
         except Exception:                        # noqa: BLE001
             pass
-        out.append({"disk": f"Disk {did}", "model": _text(d.get("FriendlyName")).strip(),
-                    "serial": _text(d.get("SerialNumber")).strip(), "status": status,
-                    "temperature": temp, "power_on_hours": hours,
-                    "size": _num(d.get("Size")), "source": "Windows",
-                    "detail": "; ".join(notes) or "no problems reported"})
+        out.append(_as_strict_as_beta14({"disk": f"Disk {did}", "model": _text(d.get("FriendlyName")).strip(),
+                                         "serial": _text(d.get("SerialNumber")).strip(), "status": status,
+                                         "temperature": temp, "power_on_hours": hours,
+                                         "size": _num(d.get("Size")), "source": "Windows",
+                                         "detail": "; ".join(notes) or "no problems reported"},
+                                        lambda d=d: _beta14_windows_row(d, strict_rel), report))
     return out
+
+
+def _as_strict_as_beta14(reading: dict, beta14, report: dict | None) -> dict:
+    """Never weaker than 0.3.0-beta.14: that version's reading of the same data is worked out too. A failure
+    either one finds counts; anything beta.14 couldn't read (it stopped the whole check, so no earlier failure
+    was cleared) or this version found malformed makes this disk "unknown" (unless it's failing) and marks the
+    check as not finished, so every earlier failure is kept."""
+    try:
+        old = beta14()
+    except Exception:                            # noqa: BLE001
+        old = None
+    if old is None or reading.get("unreadable"):
+        if report is not None:
+            report["complete"] = False
+    if old is None:
+        failing = reading.get("status") == "failing"
+        return {**reading, "status": "failing" if failing else "unknown", "unreadable": True,
+                "detail": reading.get("detail") if failing else
+                f"{reading.get('detail') or ''}; part of this disk's report couldn't be read".lstrip("; ")}
+    both = (old.get("status"), reading.get("status"))
+    status = ("failing" if "failing" in both else "unknown" if "unknown" in both else
+              "warning" if "warning" in both else "healthy")
+    out = {**reading, "status": status}
+    if status == "failing" and reading.get("status") != "failing":
+        out["detail"] = old.get("detail") or "failing"
+    return out
+
+
+def _beta14_windows_row(d: dict, rel: dict | None) -> dict:
+    """0.3.0-beta.14's reading of one Windows disk, unchanged (raises where it raised)."""
+    if rel is None:
+        raise ValueError("reliability counters unreadable")
+    did = str(d.get("DeviceId"))
+    r = rel.get(did, {})
+    health = str(d.get("HealthStatus") or "")
+    status, notes = "healthy", []
+    if health.lower() in ("unhealthy", "2"):
+        status = "failing"
+        notes.append("Windows reports the disk as unhealthy")
+    elif health.lower() in ("warning", "1"):
+        status = "warning"
+        notes.append("Windows reports a warning")
+    unc = r.get("ReadErrorsUncorrected")
+    if unc:
+        status = "warning" if status == "healthy" else status
+        notes.append(f"{unc} uncorrected read errors")
+    temp = r.get("Temperature")
+    if temp and temp >= 55:
+        status = "warning" if status == "healthy" else status
+        notes.append(f"running hot ({temp} C)")
+    (d.get("FriendlyName") or "").strip()
+    serial = (d.get("SerialNumber") or "").strip()
+    serial.strip().upper()
+    return {"status": status, "serial": serial, "detail": "; ".join(notes) or "no problems reported"}
+
+
+def _beta14_smartctl(name: str, j: dict) -> dict:
+    """0.3.0-beta.14's reading of one smartctl report, unchanged (raises where it raised)."""
+    " ".join(m.get("string", "") for m in j.get("smartctl", {}).get("messages", []))
+    attrs = {a.get("id"): a for a in (j.get("ata_smart_attributes") or {}).get("table", [])}
+
+    def raw(i):
+        a = attrs.get(i)
+        return (a.get("raw") or {}).get("value", 0) if a else 0
+
+    realloc, pending, offline, crc = raw(5), raw(197), raw(198), raw(199)
+    passed = (j.get("smart_status") or {}).get("passed")
+    nv = j.get("nvme_smart_health_information_log") or {}
+    temp = (j.get("temperature") or {}).get("current")
+    status, notes = "healthy", []
+    if passed is False:
+        status = "failing"
+        notes.append("SMART overall-health self-assessment FAILED")
+    if nv.get("critical_warning"):
+        status = "failing"
+        notes.append(f"NVMe critical warning {nv['critical_warning']}")
+    if realloc and realloc > 100:
+        status = "failing"
+        notes.append(f"{realloc} reallocated sectors")
+    elif realloc:
+        status = "warning" if status == "healthy" else status
+    for val in (pending, offline, crc):
+        if val:
+            status = "warning" if status == "healthy" else status
+    if nv.get("media_errors"):
+        status = "warning" if status == "healthy" else status
+    if nv.get("percentage_used", 0) >= 90:
+        status = "warning" if status == "healthy" else status
+    if temp and temp >= 55:
+        status = "warning" if status == "healthy" else status
+    if passed is None and not nv:
+        status = "unknown"
+    serial = j.get("serial_number") or ""
+    if serial:
+        serial.strip().upper()
+    (j.get("power_on_time") or {}).get("hours")
+    (j.get("user_capacity") or {}).get("bytes")
+    return {"status": status, "serial": serial, "detail": "; ".join(notes) or "no problems reported"}
 
 
 def _text(v) -> str:
@@ -133,6 +239,7 @@ def _smartctl_disks(smartctl: str, report: dict | None = None) -> list[dict] | N
             if report is not None:
                 report["complete"] = False
             continue
+        d = _as_strict_as_beta14(d, lambda name=name, j=j: _beta14_smartctl(name, j), report)
         try:
             raw = ((j.get("smartctl") or {}).get("messages") or []) if isinstance(j, dict) else []
             msgs = " ".join(str(m.get("string", "")) for m in raw if isinstance(m, dict)) if isinstance(raw, list) else ""
