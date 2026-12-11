@@ -80,7 +80,8 @@ class JunkDialog(QDialog):
         done, errs = 0, []
         for p in sel:
             try:
-                engine.quarantine_junk(self.ctx.cfg, p)
+                row = self.con.execute("SELECT size, mtime FROM junk WHERE path=?", (p,)).fetchone()
+                engine.quarantine_junk(self.ctx.cfg, p, (row["size"], row["mtime"]) if row else None)
                 self.con.execute("DELETE FROM junk WHERE path=?", (p,))
                 done += 1
             except OSError as e:

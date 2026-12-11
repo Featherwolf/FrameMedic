@@ -1192,7 +1192,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
 def _purge_one(con, ctx, a, good, rc, out, held=None) -> None:
     """The last checks and the deletion of one original, while its replacement is held: the checks read the held
     file itself, and the original is deleted only if the library path still leads to that file."""
-    exact = _held_path(held, good["new_path"]) if held else None
+    exact = _bound_path(held, good["new_path"]) if held else None
     fine, why = _replacement_still_fine(con, good, read=exact)      # then the files themselves, last
     if not fine and why in ("changed since its check", NOT_CHECKED_HERE) and a["status"] == "verified":
         # another file took its place: it has to pass its own check, and the period starts again
@@ -1338,6 +1338,29 @@ def _hold_unchanged(path):
     return h
 
 
+def _bound_path(h, path: str) -> str | None:
+    """Where to read the file h holds so the reader gets exactly that file: Windows' final path for the handle;
+    where Windows can't give one, the path itself, but only if nothing on it is a link or junction and it leads to
+    the held file right now. Otherwise None (then nothing counts as evidence)."""
+    p = _held_path(h, path)
+    if p is None:
+        return None
+    if _final_path_known(h):
+        return p
+    return p if _same_file(h, path) else None
+
+
+def _final_path_known(h) -> bool:
+    import ctypes
+    import ctypes.wintypes as W
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetFinalPathNameByHandleW.argtypes = [W.HANDLE, W.LPWSTR, W.DWORD, W.DWORD]
+    k32.GetFinalPathNameByHandleW.restype = W.DWORD
+    buf = ctypes.create_unicode_buffer(32768)
+    n = k32.GetFinalPathNameByHandleW(h, buf, 32768, 0)
+    return 0 < n < 32768
+
+
 def _held_path(h, path: str) -> str | None:
     """The path to open while h is held so that the opener gets exactly the held file: Windows' final path for
     the handle (every link and junction resolved; a folder holding an open file can't be renamed). Where Windows
@@ -1411,16 +1434,18 @@ def _deep_check_of_this_file(cfg, path, duration, info, is_new):
     can change, rename or replace it (the decoder only reads); the fingerprint is taken before and after and kept
     only if the file was held and both match."""
     held = _hold_unchanged(path)
-    exact = _held_path(held, path) if held else None
+    exact = _bound_path(held, path) if held else None
     read = exact or path
     try:
         before = quick_id(read)
         res = checks.deep_check(cfg, read, duration, info, is_new)
         after = quick_id(read)
+        # where the read path is the path itself (no final path from Windows), it must still lead to the held file
+        still = bool(exact) and (_final_path_known(held) or _same_file(held, path))
     finally:
         _release(held)
     res = dict(res)
-    res["qid"] = before if held and exact and before and before == after else None
+    res["qid"] = before if held and exact and still and before and before == after else None
     return res
 
 
@@ -1441,9 +1466,10 @@ def _quarantine_unchanged(con, a, clicked: bool = False) -> bool:
     return bool(recorded)
 
 
-def deletion_risk(con, a) -> str:
+def deletion_risk(con, a, ctx=None) -> str:
     """Why deleting this quarantined copy could lose the only good copy, or "" if a good replacement is in the
-    library right now."""
+    library right now. With ctx (at deletion time), Sonarr/Radarr must also confirm, right now, that the
+    replacement is still the item's file."""
     try:
         multi = len(json.loads(a["item_ids"] or "[]")) > 1
     except ValueError:
@@ -1458,6 +1484,8 @@ def deletion_risk(con, a) -> str:
         fine, why = _replacement_still_fine(con, a)
         if not fine:
             return f"its replacement is {why}"
+        if ctx is not None and not _still_its_file(ctx, a, a["new_path"]):
+            return "Sonarr/Radarr couldn't confirm its replacement is still the item's file"
         return "it held several episodes; check each has a new copy" if multi else ""
     if multi:
         return "it held several episodes; check each one has a new copy"
@@ -1466,6 +1494,8 @@ def deletion_risk(con, a) -> str:
             "SELECT * FROM actions WHERE item_key=? AND id>? AND status='verified' "
             "AND verified_at IS NOT NULL AND imported IS NULL", (a["item_key"], a["id"])).fetchall()
             if _replacement_still_fine(con, g)[0]), None)
+        if good and ctx is not None and not _still_its_file(ctx, good, good["new_path"]):
+            return "Sonarr/Radarr couldn't confirm its replacement is still the item's file"
         return "" if good else "no replacement has passed its check"
     return "no replacement has passed its check yet"
 
@@ -1960,8 +1990,18 @@ def _arr_changed(arr, m, f) -> str:
             if rec is None:
                 return f"{arr.name} no longer has that file record"
             p = arr.to_local(rec.get("path") or "") if hasattr(arr, "to_local") else rec.get("path") or ""
-            if key_of(p) != key_of(f["path"]) or int(rec.get("size") or 0) != int(f["size"] or 0):
-                return f"{arr.name}'s record changed (another file or size)"
+            size = rec.get("size")
+            if key_of(p) != key_of(f["path"]) or not isinstance(size, int) or size != int(f["size"] or 0) \
+                    or rec.get("id") != m["file_id"] \
+                    or rec.get("seriesId" if getattr(arr, "kind", "") == "sonarr" else "movieId") not in \
+                    (m["parent_id"], None if getattr(arr, "kind", "") == "radarr" else m["parent_id"]):
+                return f"{arr.name}'s record changed (another file, size or item)"
+            if getattr(arr, "kind", "") == "sonarr" and hasattr(arr, "call"):
+                for i in m["item_ids"]:                # each episode still belongs to this series and this file
+                    ep = arr.call("GET", f"/episode/{i}")
+                    if not isinstance(ep, dict) or ep.get("seriesId") != m["parent_id"] \
+                            or ep.get("episodeFileId") != m["file_id"]:
+                        return f"{arr.name}'s episodes for this file changed"
         if hasattr(arr, "queued_ids"):
             if hasattr(arr, "_queue"):
                 arr._queue = None                 # fetch the queue again, not the copy from earlier
@@ -2006,6 +2046,7 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
     search. The stage is saved before each step so an interruption can be rolled back or finished.
     Sonarr/Radarr is only ever asked to delete a record whose file is already safely in quarantine."""
     qpath = unique_path(quarantine_path_for(ctx.cfg, f["path"], stamp))
+    checked_qid = quick_id(f["path"])  # the file the fresh check just confirmed: it must be the one that moves
     grab = None
     if strikes:                         # which download is it? looked up while the file is still in place
         try:
@@ -2027,6 +2068,19 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
         return {"outcome": "error", "note": msg}
 
     note = []
+    # still that file, and still wanted: something may have taken its place, or you may have changed your mind,
+    # while Sonarr/Radarr was asked
+    try:
+        st = os.stat(f["path"])
+        fk = f.keys() if hasattr(f, "keys") else f
+        same = bool(checked_qid and quick_id(f["path"]) == checked_qid
+                    and ("size" not in fk or f["size"] is None or st.st_size == f["size"])
+                    and ("mtime" not in fk or not f["mtime"] or abs(st.st_mtime - f["mtime"]) <= 1))
+    except OSError:
+        same = False
+    row = con.execute("SELECT user_override FROM files WHERE pkey=?", (f["pkey"],)).fetchone()
+    if not same or (row and row["user_override"] == "ignore"):
+        return roll_back("the file changed or you marked it to keep while Sonarr/Radarr was asked; nothing was moved")
     try:
         set_stage("quarantining")
         mark_quarantine_dir(ctx.cfg, qpath)
@@ -2170,7 +2224,7 @@ def delete_requested(con, ctx: Context) -> dict:
     for a in con.execute("SELECT * FROM actions WHERE delete_requested IS NOT NULL AND quarantine_path IS NOT NULL "
                          f"AND status NOT IN {QUARANTINE_OPEN}").fetchall():
         q = a["quarantine_path"]
-        risk = deletion_risk(con, a)
+        risk = deletion_risk(con, a, ctx)
         if risk and not a["delete_risk_ok"]:  # it became risky since you asked: ask again
             con.execute("UPDATE actions SET delete_requested=NULL, note=COALESCE(note,'')||?, updated=? WHERE id=?",
                         (f"; not deleted: {risk} (press Ready to delete again if you're sure)", now(), a["id"]))
@@ -2246,6 +2300,9 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
         q, orig = a["quarantine_path"], a["path"]
         if not os.path.exists(q):
             raise ValueError(f"The quarantined file is gone: {q}")
+        if not os.path.isfile(q) or _is_link(q) or not a["quarantine_qid"] or quick_id(q) != a["quarantine_qid"]:
+            raise ValueError(f"The file at {q} isn't the one FrameMedic put in quarantine (or it can't tell), so it "
+                             "wasn't moved. Move it back by hand if it's the one you want.")
         dest = orig
         # a delete whose outcome was never settled, or an item imported from another database
         unsettled = a["stage"] in ("deleting", "imported") or bool(a["imported"])
@@ -2481,8 +2538,15 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             con.close()
 
 
-def quarantine_junk(cfg, path: str) -> str:
-    """Move a junk file into the quarantine folder (same drive), with a note of where it came from."""
+def quarantine_junk(cfg, path: str, expect: tuple | None = None) -> str:
+    """Move a junk file into the quarantine folder (same drive), with a note of where it came from. Only a plain
+    file (not a folder or a link), and with expect=(size, mtime) only the file that was listed."""
+    if not os.path.isfile(path) or _is_link(path):
+        raise OSError("it isn't a plain file any more, so it wasn't moved")
+    if expect:
+        st = os.stat(path)
+        if st.st_size != expect[0] or abs(st.st_mtime - (expect[1] or 0)) > 1:
+            raise OSError("it changed since it was listed, so it wasn't moved")
     stamp = dt.date.today().isoformat()
     q = unique_path(quarantine_path_for(cfg, path, os.path.join("junk", stamp)))
     mark_quarantine_dir(cfg, q)

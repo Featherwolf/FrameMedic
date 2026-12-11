@@ -139,17 +139,31 @@ def classify_smartctl(name: str, j: dict) -> dict:
             "detail": "; ".join(notes) or "no problems reported"}
 
 
+_SEVERITY = {"unknown": 0, "healthy": 1, "warning": 2, "failing": 3}
+
+
 def scan(smartctl: str = "") -> list[dict]:
     """Best available data per disk: smartctl where it could read SMART, Windows' view otherwise.
     (Without administrator rights smartctl can often read NVMe drives but not SATA disks.)"""
-    win = _windows_disks()
-    sc = (_smartctl_disks(smartctl) if smartctl else None) or []
+    try:
+        win = _windows_disks()
+    except Exception:                    # noqa: BLE001 - one source failing never hides the other
+        win = []
+    try:
+        sc = (_smartctl_disks(smartctl) if smartctl else None) or []
+    except Exception:                    # noqa: BLE001
+        sc = []
     good = {d["serial"].strip().upper(): d for d in sc if d["status"] != "unknown" and d.get("serial")}
     out, used = [], set()
     for w in win:
         hit = good.get((w.get("serial") or "").strip().upper())
         if hit:
-            out.append({**hit, "disk": w["disk"]})
+            merged = {**hit, "disk": w["disk"]}
+            # the worse of the two reports counts: a failure either one sees is never hidden by the other
+            if _SEVERITY.get(w.get("status"), 0) > _SEVERITY.get(hit.get("status"), 0):
+                merged.update(status=w["status"], detail=f"Windows: {w.get('detail') or w['status']}; "
+                                                         f"SMART: {hit.get('detail') or hit.get('status')}")
+            out.append(merged)
             used.add(id(hit))
         else:
             out.append(w)

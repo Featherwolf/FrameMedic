@@ -147,7 +147,7 @@ class TestMovesInReplacements(_Rules):
 
     def test_record_that_changed_is_not_deleted(self):
         self.confirm(CORRUPT)
-        self.arr.file_record = lambda fid: {"path": r"Z:\other.mkv", "size": 1}
+        self.arr.file_record = lambda fid: {"path": r"Z:\other.mkv", "size": 1, "id": fid, "seriesId": 1}
         out = self.plan()
         self.assertEqual(out[0]["outcome"], "skipped")
         self.assertNotIn("delete", [w[0] for w in self.arr.writes])
@@ -161,7 +161,8 @@ class TestMovesInReplacements(_Rules):
             raise clients.ApiError("HTTP 504", 504)           # a proxy gave up, but the delete went through
         self.arr.delete_file = delete
         self.arr.file_record = lambda fid: None if ("delete", fid) in self.arr.writes else \
-            {"path": self.files[0], "size": os.path.getsize(self.files[0]) if os.path.exists(self.files[0]) else 1000}
+            {"path": self.files[0], "size": os.path.getsize(self.files[0]) if os.path.exists(self.files[0]) else 1000,
+             "id": fid, "seriesId": 1}
         out = self.plan()
         self.assertEqual(out[0]["outcome"], "replaced")
         self.assertIn(("search", [100]), self.arr.writes)
