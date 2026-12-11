@@ -51,7 +51,8 @@ _MIGRATIONS = {
               ("imported", "INTEGER"),           # 1: came from an imported database; a check here clears it
               ("local_deep_at", "REAL"),         # when a deep check made on this PC (0.3.0-beta.12 on) ran
               ("local_deep_qid", "TEXT"),        # the fingerprint of the exact file that check read
-              ("local_deep_seq", "INTEGER")],    # its place in this database's own order of events
+              ("local_deep_seq", "INTEGER"),     # its place in this database's own order of events
+              ("local_deep_proof", "TEXT")],     # written by the check itself (0.3.0-beta.15 on)
 }
 
 
@@ -241,7 +242,16 @@ def _repair_v13(con) -> None:
 
 
 # never copied from another database: they record what was done on this PC
-LOCAL_ONLY = {"local_deep_at", "local_deep_qid", "local_deep_seq", "arrival_seq", "verified_proof"}
+LOCAL_ONLY = {"local_deep_at", "local_deep_qid", "local_deep_seq", "local_deep_proof", "arrival_seq",
+              "verified_proof"}
+
+
+def check_proof(seq, qid, status) -> str:
+    """Written by a deep check of this version as it finishes (the file held, read through its own final path):
+    its event number, the file's fingerprint and the result. A check an earlier version made has none, and any
+    later check changes what it should be."""
+    import hashlib
+    return hashlib.sha256(f"fm-check-1|{seq}|{qid}|{status}".encode()).hexdigest()[:32]
 
 
 def verification_proof(action_id, arrival_seq, deep_seq, deep_qid) -> str:
@@ -249,7 +259,7 @@ def verification_proof(action_id, arrival_seq, deep_seq, deep_qid) -> str:
     An older version never writes it, and a check it makes (or a new file at the path) changes what it should be,
     so a verification this version didn't make never allows an original to be deleted."""
     import hashlib
-    return hashlib.sha256(f"fm-verified-1|{action_id}|{arrival_seq}|{deep_seq}|{deep_qid}".encode()).hexdigest()[:32]
+    return hashlib.sha256(f"fm-verified-2|{action_id}|{arrival_seq}|{deep_seq}|{deep_qid}".encode()).hexdigest()[:32]
 
 
 FALSE_ALARM = "%Consider increasing the value for the 'analyzeduration'%"

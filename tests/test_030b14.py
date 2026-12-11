@@ -64,7 +64,9 @@ class TestTheCheckIsOfTheWholeFileAfterItArrived(_Home):
         with mock.patch.object(engine, "_still_its_file", return_value=True):
             engine.follow_up_actions(con, engine.Context(settings.load()), purge=False)
         self.assertEqual(con.execute("SELECT status FROM actions").fetchone()[0], "replaced")
-        con.execute("UPDATE files SET local_deep_seq=?", (store.next_seq(con),))   # a check after the arrival
+        seq = store.next_seq(con)
+        con.execute("UPDATE files SET local_deep_seq=?, local_deep_proof=?",          # a check after the arrival
+                    (seq, store.check_proof(seq, quick_id(p), "ok")))
         con.commit()
         with mock.patch.object(engine, "_still_its_file", return_value=True):
             engine.follow_up_actions(con, engine.Context(settings.load()), purge=False)

@@ -42,9 +42,10 @@ class TestEveryWaitingReplacementIsCheckedHere(_Home):
         new = rf"D:\Lib\{status}.mkv"
         con.execute("INSERT INTO files(pkey, path, verdict, deep_at, deep_status, size, mtime) "
                     "VALUES(?,?,?,?,?,1,1)", (store.key_of(new), new, "ok", t, "ok"))
-        con.execute("INSERT INTO actions(pkey, path, status, stage, new_path, arrived_at, created, updated, service) "
-                    "VALUES(?,?,?,?,?,?,?,?,'c1')", (status, rf"D:\Lib\{status}.old.mkv", status, stage, new,
-                                                     t - 600, t - 900, t - 600))
+        con.execute("INSERT INTO actions(pkey, path, status, stage, new_path, arrived_at, arrival_seq, created, "
+                    "updated, service) VALUES(?,?,?,?,?,?,?,?,?,'c1')",
+                    (status, rf"D:\Lib\{status}.old.mkv", status, stage, new, t - 600, store.next_seq(con), t - 900,
+                     t - 600))
         return new
 
     def test_repair_v10_covers_replaced_superseded_and_paused(self):
