@@ -234,7 +234,8 @@ def cmd_uninstall_cleanup(a):
     import fnmatch
     failed = []
     owned = {"state": ["library.db", "library.db-wal", "library.db-shm", "connections.json", "ui.json",
-                       "update.json", "health.json", "brake-accepted.json", "BRAKE.txt", "STOP-REQUEST", "run.lock"],
+                       "update.json", "health.json", "brake-accepted.json", "BRAKE.txt", "STOP-REQUEST", "run.lock",
+                       "brake.lock"],
              "logs": ["framemedic.log", "framemedic.log.*", "deletions.log"],
              "reports": ["[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].html",
                          "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].csv",

@@ -1006,7 +1006,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             good = a
         else:   # a bad replacement: delete the old original only once a LATER replacement was verified
             good = next((g for g in con.execute(
-                "SELECT * FROM actions WHERE item_key=? AND id>? AND status IN ('verified','purged') "
+                "SELECT * FROM actions WHERE item_key=? AND id>? AND status='verified' "
                 "AND verified_at IS NOT NULL AND verified_at<? AND imported IS NULL ORDER BY verified_at DESC",
                 (a["item_key"], a["id"], cutoff)).fetchall() if _replacement_still_fine(con, g)[0]), None)
             ok = good is not None
@@ -1078,7 +1078,7 @@ def _remove_sidecar(q: str, original: str | None = None) -> None:
     try:
         with open(p, encoding="utf-8") as fh:
             note = json.load(fh)
-        ours = isinstance(note, dict) and "original_path" in note and "quarantined" in note and \
+        ours = isinstance(note, dict) and {"original_path", "reason", "quarantined"} <= set(note) and \
             (original is None or key_of(note["original_path"]) == key_of(original))
     except (OSError, ValueError, TypeError):
         return
@@ -1138,6 +1138,10 @@ def deletion_risk(con, a) -> str:
         multi = len(json.loads(a["item_ids"] or "[]")) > 1
     except ValueError:
         multi = False
+    keys = a.keys() if hasattr(a, "keys") else a
+    if ("imported" in keys and a["imported"]) or (a["item_key"] or "").startswith("imported:") or \
+            a["stage"] == "imported":
+        return "it was imported from another database"
     if a["status"] == "held":
         return "held: there's no replacement"
     if a["status"] == "verified":
@@ -1149,8 +1153,8 @@ def deletion_risk(con, a) -> str:
         return "it held several episodes; check each one has a new copy"
     if a["status"] == "superseded":
         good = next((g for g in con.execute(
-            "SELECT * FROM actions WHERE item_key=? AND id>? AND status IN ('verified','purged') "
-            "AND verified_at IS NOT NULL", (a["item_key"], a["id"])).fetchall()
+            "SELECT * FROM actions WHERE item_key=? AND id>? AND status='verified' "
+            "AND verified_at IS NOT NULL AND imported IS NULL", (a["item_key"], a["id"])).fetchall()
             if _replacement_still_fine(con, g)[0]), None)
         return "" if good else "no replacement has passed its check"
     return "no replacement has passed its check yet"
@@ -1222,43 +1226,85 @@ def brake_message() -> str:
         return fh.read().strip()
 
 
+class BrakeLock:
+    """Brake writers and releasing the brake take turns, so a brake is never lost or overwritten unseen.
+    The OS releases it if the process dies; the brake file itself is never renamed or hidden."""
+
+    def __init__(self, wait: float = 15.0):
+        self.wait = wait
+        self.f = None
+
+    def __enter__(self):
+        if os.name != "nt":
+            return self
+        import msvcrt
+        self.f = open(os.path.join(paths.sub("state"), "brake.lock"), "a+")
+        until = time.time() + self.wait
+        while True:
+            try:
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+                return self
+            except OSError:
+                if time.time() >= until:
+                    self.f.close()
+                    raise SetupError("The safety brake is busy; try again in a moment.") from None
+                time.sleep(0.1)
+
+    def __exit__(self, *a):
+        if self.f is None:
+            return
+        import msvcrt
+        try:
+            self.f.seek(0)
+            msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+        self.f.close()
+
+
+def set_brake(text: str) -> None:
+    """Put on the safety brake (under the brake lock)."""
+    with BrakeLock():
+        with open(paths.brake_file(), "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+
 def release_brake(reviewed: str | None = None) -> bool:
     """Release the safety brake. A brake set for one kind of error message won't come back for that kind.
-    reviewed: the brake text you looked at; if a newer brake was set meanwhile, it stays on."""
+    reviewed: the brake text you looked at; if it changed (a newer brake), it stays on. If your acceptance
+    can't be saved, it stays on too. Nothing can set or clear the brake while this runs."""
     p = paths.brake_file()
-    aside = p + f".releasing-{os.getpid()}"
     try:
-        os.replace(p, aside)              # atomic: a brake written from now on is a new file at p
-    except OSError:
+        lock = BrakeLock()
+        lock.__enter__()
+    except SetupError:
         return False
     try:
-        with open(aside, encoding="utf-8") as fh:
-            text = fh.read()
-    except OSError:
-        text = ""
-    if reviewed is not None and text.strip() != reviewed.strip():
-        if not os.path.exists(p):         # not the one you reviewed: put it back (unless a newer one exists)
-            os.replace(aside, p)
-        else:
-            os.remove(aside)
-        return False
-    try:
+        try:
+            with open(p, encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            return False
+        if reviewed is not None and text.strip() != reviewed.strip():
+            return False
         sigs = [ln[len("signature: "):].strip() for ln in text.splitlines() if ln.startswith("signature: ")]
         if sigs:
-            brake_acknowledged()                  # converts an old list once
             try:
-                with open(os.path.join(paths.sub("state"), "brake-accepted.json"), encoding="utf-8") as fh:
-                    acc = dict(json.load(fh))
-            except (OSError, ValueError, TypeError):
-                acc = {}
-            acc.update({sig: now() for sig in sigs})          # this brake's kinds are renewed; others keep their time
-            _write_accepted(acc)
-    except OSError:
-        if not os.path.exists(p):
-            os.replace(aside, p)              # couldn't save your acceptance: the brake stays on
-        return False
-    os.remove(aside)
-    return True
+                brake_acknowledged()              # converts an old list once
+                try:
+                    with open(os.path.join(paths.sub("state"), "brake-accepted.json"), encoding="utf-8") as fh:
+                        acc = dict(json.load(fh))
+                except (OSError, ValueError, TypeError):
+                    acc = {}
+                acc.update({sig: now() for sig in sigs})      # this brake's kinds are renewed; others keep their time
+                _write_accepted(acc)
+            except OSError:
+                return False                      # couldn't save your acceptance: the brake stays on
+        os.remove(p)
+        return True
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def brake_text() -> str:
@@ -1276,8 +1322,7 @@ def apply_brake(ctx: Context, new_corrupt: int) -> bool:
         return False
     msg = (f"Safety brake: {new_corrupt} new corrupt files in one run (limit {limit}). Automatic replacement is "
            f"paused until you check the drives and release the brake.")
-    with open(paths.brake_file(), "w", encoding="utf-8") as fh:
-        fh.write(f"{dt.datetime.now():%Y-%m-%d %H:%M} {msg}\n")
+    set_brake(f"{dt.datetime.now():%Y-%m-%d %H:%M} {msg}\n")
     log.error(msg)
     return True
 
@@ -1529,8 +1574,7 @@ def signature_brake(con, ctx: Context) -> str:
             msg = (f"Safety brake: {n} files are flagged only for the same kind of error message (\"{sig[:90]}\"). "
                    "That's more likely a checking problem than damage, so nothing is replaced until you've looked "
                    "at a few of them and released the brake.")
-            with open(paths.brake_file(), "w", encoding="utf-8") as fh:
-                fh.write(f"{dt.datetime.now():%Y-%m-%d %H:%M} {msg}\nsignature: {sig}\n")
+            set_brake(f"{dt.datetime.now():%Y-%m-%d %H:%M} {msg}\nsignature: {sig}\n")
             log.error(msg)
             return msg
     return ""
@@ -1849,8 +1893,7 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
             if not e.identical:
                 raise ValueError(str(e)) from None
             log.warning("restored %s, but couldn't remove its copy in quarantine", dest)
-        if os.path.exists(q + ".json"):
-            os.remove(q + ".json")
+        _remove_sidecar(q, a["path"])
         con.execute("UPDATE actions SET status='restored', delete_requested=NULL, updated=?, "
                     "note=COALESCE(note,'')||'; restored by user' WHERE id=?", (now(), a["id"]))
         con.commit()
