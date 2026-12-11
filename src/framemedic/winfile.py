@@ -176,6 +176,9 @@ def named_streams(path: str) -> list[tuple[str, int]]:
             if data.cStreamName != "::$DATA":
                 out.append((data.cStreamName, int(data.StreamSize)))
             if not k32.FindNextStreamW(h, ctypes.byref(data)):
+                err = ctypes.get_last_error()
+                if err != 38:                    # only ERROR_HANDLE_EOF means the list is complete
+                    raise OSError(err, f"couldn't list all the data streams of {path}")
                 break
     finally:
         k32.FindClose(h)

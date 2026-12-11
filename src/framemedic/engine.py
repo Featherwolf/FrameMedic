@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import datetime as dt
+import hashlib
 import json
 import logging
 import logging.handlers
@@ -956,15 +957,27 @@ def _move_held(src: str, dst: str, expect_qid: str | None = None, expect: tuple 
             with open(tmp, "xb") as out:
                 for b in f.chunks():
                     out.write(b)
+            digests = {}
             for name, size in streams:        # extra data (such as where a download came from) goes along
                 sname = name[:-len(":$DATA")] if name.endswith(":$DATA") else name
+                h = hashlib.sha256()
                 with winfile.Handle(src + sname, winfile.GENERIC_READ,
                                     winfile.SHARE_READ | winfile.SHARE_WRITE | winfile.SHARE_DELETE, no_links=False) as s, \
                         open(tmp + sname, "xb") as out:
                     for b in s.chunks():
+                        h.update(b)
                         out.write(b)
+                digests[name] = h.hexdigest()
                 if os.path.getsize(tmp + sname) != size:
                     raise OSError(f"the copy to {dst} couldn't keep all of the original's data")
+            # every stream arrived, whole: the copy's list matches the original's, and each one reads back the same
+            if sorted(winfile.named_streams(tmp)) != sorted(streams) or sorted(winfile.named_streams(src)) != sorted(streams):
+                raise OSError(f"the copy to {dst} couldn't keep all of the original's data")
+            for name, want in digests.items():
+                sname = name[:-len(":$DATA")] if name.endswith(":$DATA") else name
+                with open(tmp + sname, "rb") as back:
+                    if hashlib.file_digest(back, "sha256").hexdigest() != want:
+                        raise OSError(f"the copy to {dst} couldn't keep all of the original's data")
             os.utime(tmp, ns=(os.fstat(f.fd).st_atime_ns, ident[3]))
             if os.path.getsize(tmp) != ident[2] or quick_id(tmp) != quick_id_of(ident[2], f.read_at):
                 raise OSError(f"the copy to {dst} didn't match the original")
