@@ -1,5 +1,6 @@
 """Dismissible tips, the tips switch, stop requests from another process, and the tray's run text."""
 import os
+import tempfile
 import sys
 import unittest
 
@@ -59,6 +60,16 @@ class TestStopRequest(_HomeCase):
 
 
 class TestTrayHelpers(unittest.TestCase):
+    def setUp(self):                                     # its own data folder: never the window you have open
+        self._old = os.environ.get("FRAMEMEDIC_HOME")
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-tray-")
+
+    def tearDown(self):
+        if self._old is None:
+            os.environ.pop("FRAMEMEDIC_HOME", None)
+        else:
+            os.environ["FRAMEMEDIC_HOME"] = self._old
+
     def test_desktop_and_window_checks_answer(self):
         self.assertIsInstance(proc.interactive_desktop(), bool)
         self.assertIsInstance(proc.gui_running(), bool)

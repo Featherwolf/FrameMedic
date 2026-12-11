@@ -1,22 +1,94 @@
 """Loaded by every test module: one temporary folder per test run, under which every temporary file and folder
-the tests make goes (tempfile, and TEMP/TMP for anything they start), removed when the run ends. A run's folder
-left behind by a crash is removed by a later run once it's six hours old."""
+the tests make goes (tempfile, and TEMP/TMP for anything they start), removed when the run ends.
+
+A run that was killed or crashed can't remove its folder, so each run also records its folder, with a random
+token written inside it and its process ID, in fm-tests-runs.json. A later run removes a recorded folder only
+if it still holds that token and its process has ended: never a folder this suite can't prove it made, and
+never one a run is still using."""
 import atexit
+import json
 import os
+import secrets
 import shutil
 import tempfile
-import time
+
+_REGISTRY = "fm-tests-runs.json"
+_MARKER = ".framemedic-tests"
+
+
+def _alive(pid) -> bool:
+    """Is that process still running? (True when it can't be told, so nothing is removed.)"""
+    if not isinstance(pid, int) or pid <= 0:
+        return True
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32")
+    k32.OpenProcess.restype = ctypes.c_void_p
+    h = k32.OpenProcess(0x1000, False, pid)              # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False                                     # no such process
+    code = ctypes.c_ulong()
+    ok = k32.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
+    k32.CloseHandle(ctypes.c_void_p(h))
+    return not ok or code.value == 259                   # STILL_ACTIVE
+
+
+def _read_runs(base: str) -> list:
+    try:
+        with open(os.path.join(base, _REGISTRY), encoding="utf-8") as f:
+            runs = json.load(f)
+        return [r for r in runs if isinstance(r, dict)] if isinstance(runs, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _write_runs(base: str, runs: list) -> None:
+    path = os.path.join(base, _REGISTRY)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(runs, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def sweep(base: str) -> None:
+    """Remove the folders of earlier runs that ended without removing them (see the module text)."""
+    keep = []
+    for r in _read_runs(base):
+        root, token = r.get("root"), r.get("token")
+        if not isinstance(root, str) or not os.path.isdir(root):
+            continue                                     # already gone
+        if _alive(r.get("pid")):
+            keep.append(r)                               # still running (or can't tell)
+            continue
+        try:
+            with open(os.path.join(root, _MARKER), encoding="utf-8") as f:
+                mine = bool(token) and f.read().strip() == token
+        except OSError:
+            mine = False
+        if not mine:
+            continue                                     # not provably this suite's: forget it, never delete it
+        shutil.rmtree(root, ignore_errors=True)
+        if os.path.isdir(root):
+            keep.append(r)                               # something still held a file: next time
+    _write_runs(base, keep)
+
 
 if not getattr(tempfile, "_framemedic_tests_root", None):
     _base = tempfile.gettempdir()
-    try:
-        for _n in os.listdir(_base):
-            _p = os.path.join(_base, _n)
-            if _n.startswith("fm-tests-") and os.path.isdir(_p) and time.time() - os.path.getmtime(_p) > 6 * 3600:
-                shutil.rmtree(_p, ignore_errors=True)
-    except OSError:
-        pass
+    sweep(_base)
     _root = tempfile.mkdtemp(prefix="fm-tests-")
+    _token = secrets.token_hex(16)
+    with open(os.path.join(_root, _MARKER), "w", encoding="utf-8") as _f:
+        _f.write(_token)
+    _write_runs(_base, _read_runs(_base) + [{"root": _root, "pid": os.getpid(), "token": _token}])
     tempfile.tempdir = _root
     tempfile._framemedic_tests_root = _root
     os.environ["TEMP"] = os.environ["TMP"] = _root
@@ -34,6 +106,8 @@ if not getattr(tempfile, "_framemedic_tests_root", None):
         import logging
         logging.shutdown()               # FrameMedic's own log file, kept open until now
         shutil.rmtree(_root, ignore_errors=True)
+        if not os.path.isdir(_root):
+            _write_runs(_base, [r for r in _read_runs(_base) if r.get("root") != _root])
     atexit.register(_clean)
 
 
