@@ -112,7 +112,7 @@ class TestThePortableSwap(_Home):
         seen = []
         real = updater._atomic_replace
 
-        def watch(src, dest):
+        def watch(src, dest, **kw):
             seen.append(os.path.exists(dest))                     # the exe is still there right before
             real(src, dest)
             seen.append(os.path.exists(dest))

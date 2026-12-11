@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
 sys.path.insert(0, os.path.dirname(__file__))
 
-from framemedic import checks, clients, engine, paths, settings, store, whatsnew  # noqa: E402
+from framemedic import checks, clients, engine, paths, settings, store, whatsnew, winfile  # noqa: E402
 from framemedic.util import key_of  # noqa: E402
 from test_replace_rules import CORRUPT, Arr, _Rules  # noqa: E402
 from test_resume import _HomeCase  # noqa: E402
@@ -48,70 +48,66 @@ class TestSafeMove(unittest.TestCase):
         self.assertEqual(os.path.getsize(self.dst), 5000)
         self.assertFalse(os.path.exists(self.dst + ".partial"))
 
+    # On Windows the original is held from the start of a move across drives (nobody else can change it), copied
+    # through that hold and deleted through it: these stand in for the copy and the delete at those steps.
+    def _chunks_then(self, after):
+        real = winfile.Handle.chunks
+
+        def chunks(handle, size=1 << 20):
+            yield from real(handle, size)
+            after()
+        return mock.patch.object(winfile.Handle, "chunks", chunks)
+
     def test_disk_full_leaves_the_original_and_no_partial(self):
-        def full(src, dst, **kw):
-            with open(dst, "wb") as fh:
-                fh.write(b"v" * 10)
+        def full():
             raise OSError(errno.ENOSPC, "No space left on device")
-        with mock.patch.object(engine.os, "rename", cross_drive_rename), mock.patch("shutil.copy2", full):
+        with mock.patch.object(engine.os, "rename", cross_drive_rename), self._chunks_then(full):
             with self.assertRaises(OSError):
                 engine.safe_move(self.src, self.dst)
         self.assertTrue(os.path.exists(self.src))
-        self.assertFalse(os.path.exists(self.dst + ".partial"))
+        self.assertFalse([n for n in os.listdir(os.path.dirname(self.dst)) if n.endswith(".partial")])
         self.assertFalse(os.path.exists(self.dst))
 
     def test_never_overwrites_a_file_that_appears_meanwhile(self):
-        real_copy = shutil.copy2
-
-        def copy_then_someone_writes(src, dst, **kw):
-            real_copy(src, dst)
+        def someone_writes():
             with open(self.dst, "wb") as fh:
                 fh.write(b"someone else's")
-        with mock.patch.object(engine.os, "rename", cross_drive_rename), mock.patch("shutil.copy2", copy_then_someone_writes):
+        with mock.patch.object(engine.os, "rename", cross_drive_rename), self._chunks_then(someone_writes):
             with self.assertRaises(OSError):
                 engine.safe_move(self.src, self.dst)
         self.assertEqual(open(self.dst, "rb").read(), b"someone else's")
         self.assertTrue(os.path.exists(self.src))
-        self.assertFalse(os.path.exists(self.dst + ".partial"))
+        self.assertFalse([n for n in os.listdir(os.path.dirname(self.dst)) if n.endswith(".partial")])
 
     def test_original_that_cant_be_removed(self):
-        real_remove = os.remove
-
-        def locked(p):
-            if p == self.src:
-                raise PermissionError(errno.EACCES, "in use")
-            return real_remove(p)
-        with mock.patch.object(engine.os, "rename", cross_drive_rename), mock.patch.object(engine.os, "remove", locked):
+        with mock.patch.object(engine.os, "rename", cross_drive_rename), \
+                mock.patch.object(winfile.Handle, "delete", side_effect=PermissionError(errno.EACCES, "in use")):
             with self.assertRaises(engine.SourceNotRemoved) as cm:
                 engine.safe_move(self.src, self.dst)
         self.assertTrue(cm.exception.identical)
         self.assertTrue(os.path.exists(self.src) and os.path.exists(self.dst))
 
-    def test_original_replaced_during_the_copy_is_kept(self):
-        real_copy = shutil.copy2
+    def test_nobody_can_change_the_original_while_its_copied(self):
+        blocked = []
 
-        def copy_then_new_import(src, dst, **kw):
-            real_copy(src, dst)
-            with open(self.src, "wb") as fh:          # a new download lands at the same path
-                fh.write(b"new episode")
-        with mock.patch.object(engine.os, "rename", cross_drive_rename), mock.patch("shutil.copy2", copy_then_new_import):
-            with self.assertRaises(engine.SourceNotRemoved) as cm:
-                engine.safe_move(self.src, self.dst)
-        self.assertFalse(cm.exception.identical)
-        self.assertEqual(open(self.src, "rb").read(), b"new episode")
+        def new_import():                             # a new download trying to land at the same path
+            try:
+                with open(self.src, "wb") as fh:
+                    fh.write(b"new episode")
+            except PermissionError:
+                blocked.append(True)
+        with mock.patch.object(engine.os, "rename", cross_drive_rename), self._chunks_then(new_import):
+            engine.safe_move(self.src, self.dst)
+        self.assertEqual(blocked, [True])
+        self.assertEqual(open(self.dst, "rb").read(), b"v" * 5000)      # exactly what was there, moved whole
 
 
 class TestMovesInReplacements(_Rules):
     def test_locked_original_leaves_nothing_behind(self):
         self.confirm(CORRUPT)
-        real_remove = os.remove
         target = self.files[0]
-
-        def locked(p):
-            if os.path.normcase(p) == os.path.normcase(target):
-                raise PermissionError(errno.EACCES, "in use")
-            return real_remove(p)
-        with mock.patch.object(engine.os, "rename", cross_drive_rename), mock.patch.object(engine.os, "remove", locked):
+        with mock.patch.object(engine.os, "rename", cross_drive_rename), \
+                mock.patch.object(winfile.Handle, "delete", side_effect=PermissionError(errno.EACCES, "in use")):
             out = self.plan()
         self.assertEqual(out[0]["outcome"], "error")
         a = self.con.execute("SELECT * FROM actions").fetchone()

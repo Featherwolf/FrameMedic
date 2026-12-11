@@ -477,9 +477,14 @@ class Arr:
         if not isinstance(m, dict) or m.get("id") != parent_id or not m.get("hasFile"):
             return None
         mf = m.get("movieFile") or {}
-        if mf.get("movieId") not in (None, parent_id):
+        if not isinstance(mf, dict) or not _ok_id(mf.get("id")) or mf.get("movieId") not in (None, parent_id):
             return None
-        return self.to_local(mf.get("path") or os.path.join(m["path"], mf.get("relativePath", "")))
+        rec = self.call("GET", f"/moviefile/{mf['id']}")      # the file record itself: this movie's, this file
+        if not isinstance(rec, dict) or rec.get("id") != mf["id"] or rec.get("movieId") != parent_id:
+            return None
+        p = rec.get("path") or mf.get("path") or (os.path.join(m["path"], mf["relativePath"])
+                                                  if m.get("path") and mf.get("relativePath") else "")
+        return self.to_local(p) if p else None
 
     def _checked_match(self, m: dict) -> dict | None:
         """A match as Sonarr/Radarr described it, kept only if its IDs are what they must be (positive whole

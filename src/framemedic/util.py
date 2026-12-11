@@ -39,6 +39,18 @@ def compact(n: float) -> str:
     return f"{n / 1_000_000:.1f}M"
 
 
+def quick_id_of(size: int, read_at) -> str:
+    """quick_id, from a reader read_at(position, count) of a file of this size (an open handle)."""
+    import hashlib
+    h = hashlib.sha256(str(size).encode())
+    if size <= 2 << 20:
+        h.update(read_at(0, size))
+    else:
+        h.update(read_at(0, 1 << 20))
+        h.update(read_at(size - (1 << 20), 1 << 20))
+    return h.hexdigest()[:32]
+
+
 def quick_id(path: str) -> str | None:
     """A cheap fingerprint of a file: its size plus the first and last megabyte (all of it up to 2 MB). Tells
     one file from another at the same path (two different video files essentially never match). None if

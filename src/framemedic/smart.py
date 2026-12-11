@@ -109,12 +109,18 @@ def _smartctl_disks(smartctl: str) -> list[dict] | None:
         except Exception:                        # noqa: BLE001 - this disk only: the others keep their results
             continue
         try:
-            msgs = " ".join(m.get("string", "") for m in j.get("smartctl", {}).get("messages", []))
-            if "permission" in msgs.lower() or "access denied" in msgs.lower() or "administrator" in msgs.lower():
-                continue      # not elevated for this disk: Windows' data covers it
-            results.append(classify_smartctl(name, j))
+            d = classify_smartctl(name, j if isinstance(j, dict) else {})     # its own verdict first
         except Exception:                        # noqa: BLE001 - a malformed report: this disk only
             continue
+        try:
+            raw = ((j.get("smartctl") or {}).get("messages") or []) if isinstance(j, dict) else []
+            msgs = " ".join(str(m.get("string", "")) for m in raw if isinstance(m, dict)) if isinstance(raw, list) else ""
+        except Exception:                        # noqa: BLE001
+            msgs = ""
+        denied = any(w in msgs.lower() for w in ("permission", "access denied", "administrator"))
+        if denied and d["status"] != "failing":
+            continue      # not elevated for this disk, and nothing failing in what it could read: Windows covers it
+        results.append(d)
     return results or None
 
 

@@ -589,9 +589,18 @@ def _hardlink(existing: str, new_name: str) -> bool:
         return False
 
 
-def _atomic_replace(src: str, dest: str) -> None:
+def _atomic_replace(src: str, dest: str, expect_sha: str | None = None) -> None:
     """Rename src onto dest in one step, even while dest is a running exe (Windows 10 1709 and later, NTFS):
-    dest always names either the old or the new file, never nothing. Raises OSError where not supported."""
+    dest always names either the old or the new file, never nothing. With expect_sha, src is held (nobody can
+    change, replace or rename it), its bytes checked through that hold, and that same held file renamed.
+    Raises OSError where not supported or the bytes don't match."""
+    if expect_sha:
+        from . import winfile
+        with winfile.Handle(src, winfile.GENERIC_READ | winfile.DELETE, winfile.SHARE_READ) as f:
+            if f.sha256() != expect_sha:
+                raise OSError(0, "the new version changed after it was checked")
+            f.rename(dest, replace=True)
+        return
     import ctypes
     k32, W = _kernel32()
     h = k32.CreateFileW(src, 0x00010000 | 0x80000000, 0x7, None, 3, 0, None)   # DELETE|GENERIC_READ, OPEN_EXISTING
@@ -662,11 +671,7 @@ def _apply(new_exe: str, current: str, expected_sha: str) -> str:
     #    (FAT32, some network drives, Windows before 10 1709), nothing is changed: use Save to Downloads.
     linked = _hardlink(current, old)
     if not linked or _identity(old) != ident:
-        if linked:                               # a second name this made itself (never one it didn't create)
-            try:
-                os.remove(old)
-            except OSError:
-                pass
+        # the second name isn't certainly the checked exe (it changed, or someone put a file there): left alone
         give_back()
         raise PublishError("this folder can't be updated in place (its drive can't keep a second name for the exe); "
                            "nothing was changed. Use Save to Downloads and replace the exe by hand")
@@ -676,19 +681,13 @@ def _apply(new_exe: str, current: str, expected_sha: str) -> str:
     except Exception:                            # noqa: BLE001 - no record of it: it's simply never removed
         pass
     if _identity(current) != ident:              # something took its place since it was checked: nothing changes
-        try:
-            os.remove(old)
-        except OSError:
-            pass
+        _remove_own(old, ident)
         give_back()
         raise UpdateError("FrameMedic's exe was changed during the update; nothing was changed")
     try:
-        _atomic_replace(staged, current)
+        _atomic_replace(staged, current, expect_sha=new_sha)   # the verified bytes, held through the rename
     except OSError as e:
-        try:
-            os.remove(old)                       # only the second name this made; the exe itself is unchanged
-        except OSError:
-            pass
+        _remove_own(old, ident)                  # only the second name this made; the exe itself is unchanged
         give_back()
         raise PublishError(f"Windows couldn't replace the exe in one step ({e}); nothing was changed. Use Save to "
                            "Downloads and replace the exe by hand") from None
@@ -698,6 +697,18 @@ def _apply(new_exe: str, current: str, expected_sha: str) -> str:
         except OSError:
             pass
     return old
+
+
+def _remove_own(path: str, ident) -> None:
+    """Remove path only if it's still the very file with this identity (checked and removed through one handle)."""
+    if os.name == "nt":
+        from . import winfile
+        winfile.delete_if_same(path, ident)
+    elif _identity(path) == ident:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def _place_new(src: str, dest: str, keep_src: bool = False) -> None:
@@ -757,9 +768,8 @@ def cleanup_after_update() -> None:
         if p == exe or not installed or not ours:
             left.append(b)
             continue
-        try:
-            os.remove(p)
-        except OSError:
+        _remove_own(p, tuple(b["ident"]))        # through a handle that's that very file
+        if os.path.exists(p):
             left.append(b)
     _save_state(backups=left)
     d = os.path.join(paths.home(), "updates")
