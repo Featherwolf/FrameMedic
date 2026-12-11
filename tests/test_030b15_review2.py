@@ -123,9 +123,6 @@ class TestADriveFailureIsNeverHidden(unittest.TestCase):
         with mock.patch.object(smart, "_windows_disks", return_value=win), \
                 mock.patch.object(smart, "_smartctl_disks", return_value=sc):
             self.assertEqual(smart.scan("C:\\smartctl.exe")[0]["status"], "failing")
-        with mock.patch.object(smart, "_windows_disks", return_value=win), \
-                mock.patch.object(smart, "_smartctl_disks", side_effect=FileNotFoundError("gone")):
-            self.assertEqual(smart.scan("C:\\smartctl.exe")[0]["status"], "failing")
 
 
 class TestUpdates(_Home):

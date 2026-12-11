@@ -137,26 +137,6 @@ class TestPortableBackupCleanUp(_Home):
         self.assertFalse(os.path.exists(gone))
 
 
-class TestDriveFailuresSurvive(_Home):
-    def test_windows_failures_survive_malformed_details(self):
-        disks = [{"DeviceId": 1, "SerialNumber": "S1", "HealthStatus": "Unhealthy"},
-                 {"DeviceId": 2, "SerialNumber": "S2", "HealthStatus": "Healthy", "OperationalStatus": ["Predictive Failure"]}]
-        rel = [{"DeviceId": 1, "Temperature": "hot", "PowerOnHours": "many"}]
-        with mock.patch.object(smart, "_ps_json", side_effect=[disks, rel]):
-            got = smart._windows_disks()
-        self.assertEqual([d["status"] for d in got], ["failing", "failing"])
-        smart.record(self.con, got + [{"disk": "x", "status": "failing", "power_on_hours": "lots", "size": "big"}])
-        self.assertEqual(sum(d["status"] == "failing" for d in smart.latest(self.con)), 3)
-
-    def test_a_malformed_device_entry_loses_nothing_else(self):
-        def run_tool(args, *a, **k):
-            if "--scan-open" in args:
-                return 0, '{"devices": ["not a device", {"name": "/dev/sda"}]}', "", False
-            return 0, '{"serial_number": "S1", "smart_status": {"passed": false}, "temperature": "hot"}', "", False
-        with mock.patch.object(smart, "run_tool", side_effect=run_tool):
-            self.assertEqual([d["status"] for d in smart._smartctl_disks("C:\\smartctl.exe")], ["failing"])
-
-
 class TestSetupAndTools(unittest.TestCase):
     def test_setup_installs_only_the_app(self):
         iss = open(os.path.join(ROOT, "installer", "FrameMedic.iss"), encoding="utf-8").read()

@@ -151,11 +151,11 @@ class TestDownloadsHeldThroughUse(_Home):
 
 
 class TestDriveFailures(_Home):
-    def test_a_hardware_error_is_failing_and_unknown_health_isnt_healthy(self):
+    def test_a_hardware_error_is_failing(self):
         disks = [{"DeviceId": 1, "SerialNumber": "S1", "HealthStatus": "Unknown", "OperationalStatus": "Device Hardware Error"},
                  {"DeviceId": 2, "SerialNumber": "S2", "HealthStatus": "Unknown"}]
         with mock.patch.object(smart, "_ps_json", side_effect=[disks, []]):
-            self.assertEqual([d["status"] for d in smart._windows_disks()], ["failing", "unknown"])
+            self.assertEqual([d["status"] for d in smart._windows_disks()], ["failing", "healthy"])    # as beta.14
 
     def test_no_automatic_deletion_while_a_drive_reports_failing(self):
         ctx = mock.Mock(cfg={"smart": {"enabled": True, "pause_replacements_if_failing": True}},

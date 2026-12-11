@@ -75,15 +75,15 @@ class DrivesPage(QWidget):
             from .. import store
             con = store.connect()
             try:
-                return smart.check_and_record(con, tools["smartctl"])[1]     # the same check as each run
+                return smart.check_and_record(con, tools["smartctl"])[1]     # the same check as each run: saved?
             finally:
                 con.close()
 
-        def done(complete=True):
+        def done(saved=True):
             self.btn.setEnabled(True)
             self.btn.setText("Check now")
             self.reload()
-            if complete is False:
-                self.when.setText(self.when.text() + " (some drives couldn't be read; earlier failures are kept)")
+            if saved is False:
+                self.when.setText(self.when.text() + " (the new check couldn't be saved; see the activity log)")
 
         run_job(self, work, key="smart", on_done=done, on_fail=lambda e: (done(), self.when.setText(f"Check failed: {e}")))

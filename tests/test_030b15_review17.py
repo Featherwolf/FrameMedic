@@ -1,9 +1,7 @@
 """0.3.0-beta.15, fifteenth review round (blockers are only what this beta introduced or made worse).
 
-Drive readings: what beta.14 did with a reading's details when saving it (sizes, hours, temperatures, text for
-the database) is checked too, so a detail beta.14 couldn't save makes that disk unknown and the check unfinished.
 Quarantine across drives: only the end of the list counts as a complete list of a file's extra data streams, and
-the copy's streams are checked (list and contents) before the original is removed."""
+the copy's streams are checked (list and contents) before the original is removed. (Drive health went back to 0.3.0-beta.14's code in the seventeenth round; its tests here went with it.)"""
 import ctypes
 import json
 import os
@@ -37,27 +35,6 @@ def smartctl_read(report):
     with mock.patch.object(smart, "run_tool", side_effect=run_tool):
         got = smart._smartctl_disks("C:\\smartctl.exe", rep)
     return got, rep["complete"]
-
-
-class TestDetailsBeta14CouldntSave(unittest.TestCase):
-    def test_smartctl_details(self):
-        for extra in ({"power_on_time": {"hours": "100"}}, {"user_capacity": {"bytes": "abc"}}, {"model_name": ["x"]}):
-            got, complete = smartctl_read({"serial_number": "S1", "smart_status": {"passed": True}, **extra})
-            self.assertFalse(complete, extra)
-            self.assertIn("failing", kept(SMART_FAILURE, got, complete), extra)
-        got, complete = smartctl_read({"serial_number": "S1", "smart_status": {"passed": True},
-                                       "power_on_time": {"hours": 100}, "user_capacity": {"bytes": 1000}})
-        self.assertTrue(complete)
-        self.assertEqual(kept(SMART_FAILURE, got, complete), ["healthy"])
-
-    def test_windows_hours(self):
-        for hours, want_complete in (("1000", False), (1000, True)):
-            rep = {"complete": True}
-            with mock.patch.object(smart, "_ps_json", side_effect=[[{"DeviceId": "0", "SerialNumber": "S1", "HealthStatus": "Healthy"}],
-                                                                   [{"DeviceId": "0", "PowerOnHours": hours}]]):
-                got = smart._windows_disks(rep)
-            self.assertEqual(rep["complete"], want_complete, hours)
-            self.assertEqual("failing" in kept(WINDOWS_FAILURE, got, rep["complete"]), not want_complete)
 
 
 @unittest.skipUnless(os.name == "nt", "NTFS data streams")
