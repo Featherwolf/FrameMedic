@@ -6,6 +6,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
 sys.path.insert(0, os.path.dirname(__file__))
 
 from framemedic import checks, engine, paths, settings, store  # noqa: E402

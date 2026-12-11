@@ -8,6 +8,7 @@ import threading
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
 os.environ.setdefault("FRAMEMEDIC_HOME", tempfile.mkdtemp(prefix="fm-upd-"))
 
 from framemedic import updater  # noqa: E402
