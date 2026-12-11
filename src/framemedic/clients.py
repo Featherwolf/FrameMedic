@@ -47,6 +47,11 @@ VERSION_RE = r"\d+(\.\d+){0,4}([-+][0-9A-Za-z.]{1,20})?"
 NAME_RE = r"[A-Za-z0-9][A-Za-z0-9 ._()'-]{0,59}"
 
 
+def _ok_id(v) -> bool:
+    """A record ID as Sonarr/Radarr use them: a positive whole number in their range."""
+    return isinstance(v, int) and not isinstance(v, bool) and 0 < v < 2 ** 31
+
+
 def _year(v) -> str:
     """A release year as Sonarr/Radarr sent it, shown only if it is one."""
     return str(v) if isinstance(v, int) and not isinstance(v, bool) and 1870 <= v <= 2200 else "?"
@@ -324,13 +329,15 @@ class Arr:
             sid = best["id"]
             if sid not in self._epfiles:
                 self._epfiles[sid] = self.call("GET", "/episodefile", seriesId=sid)
-            found = [f for f in self._epfiles[sid] if key_of(self.to_local(f.get("path", ""))) == k]
+            found = [f for f in self._epfiles[sid] if key_of(self.to_local(f.get("path", ""))) == k
+                     and f.get("seriesId") == sid]
             if len(found) > 1:
                 return {"ambiguous": True, "label": self._safe_title(best.get("title"))}
             ef = found[0] if found else None
             if not ef:
                 return None
-            eps = [e for e in self.call("GET", "/episode", seriesId=sid) if e.get("episodeFileId") == ef["id"]]
+            eps = [e for e in self.call("GET", "/episode", seriesId=sid)
+                   if e.get("episodeFileId") == ef["id"] and e.get("seriesId") == sid]
             label = self._safe_title(best.get("title")) + " " + ", ".join(
                 f"S{e['seasonNumber']:02d}E{e['episodeNumber']:02d}" for e in eps
                 if isinstance(e.get("seasonNumber"), int) and isinstance(e.get("episodeNumber"), int))
@@ -374,22 +381,33 @@ class Arr:
 
     def current_file(self, parent_id: int, item_ids: list[int]) -> str | None:
         """Local path of the file now attached to the item(s), or None."""
+        if not (_ok_id(parent_id) and item_ids and all(_ok_id(i) for i in item_ids)):
+            return None
         if self.kind == "sonarr":
             eps = [self.call("GET", f"/episode/{i}") for i in item_ids]
-            if not eps or any(not ep.get("hasFile") or not ep.get("episodeFileId") for ep in eps):
+            # the episodes asked for, of this series, all in one file
+            if not eps or any(not isinstance(ep, dict) or ep.get("id") != i or ep.get("seriesId") != parent_id
+                              or not ep.get("hasFile") or not _ok_id(ep.get("episodeFileId"))
+                              for ep, i in zip(eps, item_ids)):
                 return None                   # arrived only when every episode the old file held has a file
-            return self.to_local(self.call("GET", f"/episodefile/{eps[0]['episodeFileId']}").get("path"))
+            fid = eps[0]["episodeFileId"]
+            ef = self.call("GET", f"/episodefile/{fid}")
+            if not isinstance(ef, dict) or ef.get("id") != fid or ef.get("seriesId") != parent_id:
+                return None
+            return self.to_local(ef.get("path"))
         m = self.call("GET", f"/movie/{parent_id}")
-        if not m.get("hasFile"):
+        if not isinstance(m, dict) or m.get("id") != parent_id or not m.get("hasFile"):
             return None
         mf = m.get("movieFile") or {}
+        if mf.get("movieId") not in (None, parent_id):
+            return None
         return self.to_local(mf.get("path") or os.path.join(m["path"], mf.get("relativePath", "")))
 
     def _checked_match(self, m: dict) -> dict | None:
         """A match as Sonarr/Radarr described it, kept only if its IDs are what they must be (positive whole
         numbers) and nothing in it carries part of this connection's key."""
         def ok_id(v):
-            return isinstance(v, int) and not isinstance(v, bool) and v > 0
+            return _ok_id(v) and not has_key_run(str(v), self._key)
         if not (ok_id(m.get("parent_id")) and ok_id(m.get("file_id")) and isinstance(m.get("item_ids"), list)
                 and m["item_ids"] and all(ok_id(i) for i in m["item_ids"])):
             raise ApiError(f"{self.name} described this file with IDs FrameMedic can't use, so nothing was done")

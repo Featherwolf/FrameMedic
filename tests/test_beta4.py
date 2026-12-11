@@ -55,15 +55,15 @@ class TestDeletionRisk(_Rules):
 class TestMultiEpisode(unittest.TestCase):
     def test_arrived_only_when_every_episode_has_a_file(self):
         arr = clients.Arr("sonarr", "http://nas:8989", "k")
-        eps = {1: {"hasFile": True, "episodeFileId": 7}, 2: {"hasFile": False}}
+        eps = {1: {"id": 1, "seriesId": 1, "hasFile": True, "episodeFileId": 7}, 2: {"id": 2, "seriesId": 1, "hasFile": False}}
 
         def call(method, path, *a, **k):
             if path.startswith("/episode/"):
                 return eps[int(path.rsplit("/", 1)[1])]
-            return {"path": r"D:\TV\x.mkv"}
+            return {"id": int(path.rsplit("/", 1)[1]), "seriesId": 1, "path": r"D:\TV\x.mkv"}
         arr.call = call
         self.assertIsNone(arr.current_file(1, [1, 2]))
-        eps[2] = {"hasFile": True, "episodeFileId": 8}
+        eps[2] = {"id": 2, "seriesId": 1, "hasFile": True, "episodeFileId": 8}
         self.assertEqual(arr.current_file(1, [1, 2]), r"D:\TV\x.mkv")
 
 
