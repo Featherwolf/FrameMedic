@@ -91,6 +91,8 @@ DEFAULTS: dict = {
         "require_audio": False,
         "audio_errors_forgiven_per_segment": 2,
         "ignore_patterns": DEFAULT_IGNORE_PATTERNS,
+        # the built-in patterns this settings file has been offered (so one you remove stays removed)
+        "ignore_builtins_seen": list(DEFAULT_IGNORE_PATTERNS),
     },
     "replace": {
         "max_per_run": 5,
@@ -148,10 +150,15 @@ def load(path: str | None = None) -> dict:
     th = data.get("thresholds")
     if isinstance(th, dict) and isinstance(th.get("ignore_patterns"), list):
         # a saved ignore list gets each new built-in pattern once (one you removed yourself stays removed)
-        seen = set(th.get("ignore_builtins_seen") or _BUILTIN_IGNORE_BEFORE_021)
+        marker = th.get("ignore_builtins_seen")
+        if not (isinstance(marker, list) and marker and all(isinstance(x, str) for x in marker)):
+            marker = _BUILTIN_IGNORE_BEFORE_021            # saved before 0.2.1, or unreadable
+        seen = {x.lower() for x in marker}
+        have = {x.lower() for x in th["ignore_patterns"] if isinstance(x, str)}
         for p in DEFAULT_IGNORE_PATTERNS:
-            if p not in seen and p not in th["ignore_patterns"]:
+            if p.lower() not in seen and p.lower() not in have:
                 th["ignore_patterns"].append(p)
+                have.add(p.lower())
         th["ignore_builtins_seen"] = list(DEFAULT_IGNORE_PATTERNS)
     return _merge(DEFAULTS, data)
 

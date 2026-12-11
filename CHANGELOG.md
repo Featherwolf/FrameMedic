@@ -15,16 +15,17 @@ E-AC3 Atmos, DTS-HD MA and more) with ffmpeg 8 on GPU and CPU.
 - **DVD-era AVI and MPEG files:** ffmpeg 7 and 8 report audio decoder hiccups after a jump in a new
   format, which FrameMedic didn't recognise as audio, so the usual small allowance didn't apply. It
   does now.
-- **DRM-protected files** (for example iTunes purchases) are reported as DRM-protected, never as
-  corrupt, and are never replaced automatically. So is a file whose video format this ffmpeg can't
-  decode.
+- **DRM-protected files** (iTunes purchases, encrypted MP4) are reported as DRM-protected, never as
+  corrupt, and are never replaced automatically. FrameMedic looks inside the file as well as asking
+  ffprobe, because older ffprobe versions don't show the protection. A file whose video format this
+  ffmpeg can't decode is reported the same way.
 - **Your saved list of ignored messages** gets the new entry once. A built-in entry you removed yourself
   stays removed.
-- **After updating,** every file judged only on the number of error messages is checked again, and
-  replacements whose new copy was judged that way go back to waiting for its check. Nothing is moved or
-  deleted by this.
-- **If the safety brake mentions "PPS changed between slices",** that was this false alarm. Once you've
-  updated, it's safe to release.
+- **After updating,** every file judged only on the number of error messages is checked again. A
+  replacement paused because its new copy was judged that way completes on its own once that copy passes.
+  Nothing is moved or deleted by this.
+- **If the safety brake mentions "PPS changed between slices",** it was most likely this false alarm.
+  After updating, let the files it names be checked again, and release the brake once they check clean.
 
 ## 0.2.0
 

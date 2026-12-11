@@ -30,6 +30,50 @@ AUDIO_DECODER_LINE = re.compile(r"^\[(?:(?:eac3|ac3|aac|aac_latm|dca|truehd|mlp|
                                 r"|aist#[\d:]+(?:/\w+)?) @")
 # stream tags of DRM-protected media: iTunes FairPlay (drms/drmi/drac) and encrypted MP4 (encv/enca)
 DRM_TAGS = {"drms", "drmi", "drac", "encv", "enca"}
+# boxes that only appear in protected MP4/MOV files (FairPlay sample entries, encrypted sample entries,
+# protection scheme info, DRM system headers). Older ffprobe (4.4) reports the original codec tag for
+# encrypted MP4, so the file itself is looked at too.
+DRM_BOXES = (b"encv", b"enca", b"drms", b"drmi", b"drac", b"sinf", b"pssh")
+
+
+def _has_box(data: bytes, fourcc: bytes) -> bool:
+    """`fourcc` appears in `data` as a box type: preceded by a plausible box size."""
+    i = data.find(fourcc, 4)
+    while i != -1:
+        n = int.from_bytes(data[i - 4:i], "big")
+        if 8 <= n <= len(data) - i + 4:
+            return True
+        i = data.find(fourcc, i + 1)
+    return False
+
+
+def mp4_drm(path: str, limit: int = 64 << 20) -> bool:
+    """Is this MP4/MOV file DRM-protected? Walks the top-level boxes to the movie header (at the start or
+    the end) and looks for protection boxes in it. Any read problem: False."""
+    try:
+        with open(path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            pos = 0
+            for _ in range(10000):
+                if pos + 8 > size:
+                    break
+                fh.seek(pos)
+                hdr = fh.read(16)
+                n, typ = int.from_bytes(hdr[:4], "big"), hdr[4:8]
+                if n == 1 and len(hdr) >= 16:
+                    n = int.from_bytes(hdr[8:16], "big")
+                elif n == 0:
+                    n = size - pos
+                if n < 8:
+                    break
+                if typ == b"moov":
+                    fh.seek(pos)
+                    data = fh.read(min(n, limit))
+                    return any(_has_box(data, b) for b in DRM_BOXES)
+                pos += n
+    except OSError:
+        return False
+    return False
 LEVEL_TAG = re.compile(r"\[(trace|debug|verbose|info|warning|error|fatal|panic)\] ")
 HW_FAILURES = ("failed setup for format", "hwaccel initialisation returned error", "avhwframescontext",
                "staging texture", "failed to create direct3d", "device removed", "no device available",
@@ -98,7 +142,14 @@ def probe(cfg: dict, path: str) -> dict:
             "audio_duration": max((d for d in (stream_duration(s) for s in audio) if d), default=None),
             "probe_warnings": errs[:5]}
     res = {"duration": duration, "info": info}
-    if any((s.get("codec_tag_string") or "").lower() in DRM_TAGS for s in streams):
+    fmtname = fmt.get("format_name") or ""
+    drm = any(str(s.get("codec_tag_string") or "").lower() in DRM_TAGS for s in streams) or \
+        (("mp4" in fmtname or "mov" in fmtname) and mp4_drm(path))
+    zb = zero_blocks_sampled(path, int(cfg["checks"].get("zero_blocks_sampled", 16)))
+    if zb["zero"] >= 2:
+        return {**res, "status": "corrupt", "detail": f"{zb['zero']} of {zb['sampled']} sampled blocks are all zero "
+                                                       f"bytes (unwritten data: an incomplete download or copy)"}
+    if drm:
         info["drm"] = True
         return {**res, "status": "suspect",
                 "detail": "DRM-protected (for example an iTunes purchase): most players can't play it and it can't "
@@ -107,10 +158,6 @@ def probe(cfg: dict, path: str) -> dict:
         return {**res, "status": "corrupt", "detail": "no video stream"}
     if duration < th["min_duration_seconds"]:
         return {**res, "status": "corrupt", "detail": f"duration missing or too short ({duration:.1f}s)"}
-    zb = zero_blocks_sampled(path, int(cfg["checks"].get("zero_blocks_sampled", 16)))
-    if zb["zero"] >= 2:
-        return {**res, "status": "corrupt", "detail": f"{zb['zero']} of {zb['sampled']} sampled blocks are all zero "
-                                                       f"bytes (unwritten data: an incomplete download or copy)"}
     if not audio:
         return {**res, "status": "corrupt" if th["require_audio"] else "suspect", "detail": "no audio stream"}
     if zb["zero"] == 1:
@@ -285,7 +332,7 @@ def parse_detections(err: str, length: float) -> dict:
 
 def count_errors(err: str, cfg: dict) -> list[str]:
     """Error lines that count, after ignore patterns and the per-segment audio allowance."""
-    ign = [p.lower() for p in cfg["thresholds"]["ignore_patterns"]]
+    ign = [p.lower() for p in cfg["thresholds"]["ignore_patterns"] if isinstance(p, str) and p]
     lines = error_lines(err)
     counted = [ln for ln in lines if not any(p in ln.lower() for p in ign)]
     forgive = int(cfg["thresholds"].get("audio_errors_forgiven_per_segment", 2))
@@ -388,10 +435,12 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
     container_duration = duration
     if vd and 0.5 * duration < vd < duration:
         duration = vd
+    if info.get("drm"):
+        return {"status": "suspect", "errors": 0, "detail": "DRM-protected, so it can't be checked"}
     if vidx is None:
         return {"status": "corrupt", "detail": "no video stream", "errors": 0}
     vcodec = ((info.get("video") or [""])[0].split() or [""])[0].lower()
-    if info.get("drm") or vcodec in ("none", "unknown", ""):
+    if vcodec in ("none", "unknown", ""):
         # nothing ffmpeg can decode: report it, never call it damage
         return {"status": "suspect", "errors": 0,
                 "detail": "DRM-protected, so it can't be checked" if info.get("drm") else
