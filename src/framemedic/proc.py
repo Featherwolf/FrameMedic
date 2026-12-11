@@ -68,6 +68,8 @@ def run_tool(cmd: list[str], timeout: float, low_priority: bool = True,
     gigabytes of messages."""
     if abortable and ABORT.is_set():
         raise Aborted()
+    if not cmd or not os.path.isabs(str(cmd[0])):
+        raise FileNotFoundError(f"a tool is only started from its full path, not {cmd[0] if cmd else 'nothing'}")
     flags = 0
     if os.name == "nt":
         flags = CREATE_NO_WINDOW | (_child_priority if low_priority else 0)
@@ -114,6 +116,9 @@ def _candidates(exe: str) -> list[str]:
     la = os.environ.get("LOCALAPPDATA", "")
     pf = [os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", "")]
     home = os.path.expanduser("~")
+    # a folder that's missing or isn't a full path would make a relative candidate (the current folder): skipped
+    la = la if la and os.path.isabs(la) else ""
+    home = home if home and os.path.isabs(home) else ""
     c = [
         os.path.join(la, "Microsoft", "WinGet", "Links", exe),
         os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "chocolatey", "bin", exe),
@@ -125,7 +130,7 @@ def _candidates(exe: str) -> list[str]:
         if p:
             c += [os.path.join(p, "ffmpeg", "bin", exe), os.path.join(p, "smartmontools", "bin", exe)]
     c += glob.glob(os.path.join(la, "Microsoft", "WinGet", "Packages", "*", "*", "bin", exe))
-    return c
+    return [x for x in c if x and os.path.isabs(x)]
 
 
 APP_MUTEX = "FrameMedicApp"     # the installer waits while this exists (see installer/FrameMedic.iss)

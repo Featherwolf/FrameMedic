@@ -165,5 +165,38 @@ class TestTheInstalledBuildDecides(_Home):
         self.assertIn("except (OSError, updater.UpdateError) as e:", src)
 
 
+class TestServerValuesNeverShapeAMessage(_Home):
+    def test_ids_and_titles(self):
+        arr = clients.Arr("radarr", "http://h:7878", "k" * 32)
+        with mock.patch.object(arr, "call") as call:
+            for bad in ("k" * 32, "12/../x", None, True, -1):
+                with self.assertRaises(clients.ApiError):
+                    arr.mark_failed({"id": bad})
+        call.assert_not_called()
+        self.assertEqual(arr._safe_title("Film\nkkkkkkkkkkkkkkkkkkkk"), "(title withheld)")
+        self.assertEqual(arr._safe_title("A Film"), "A Film")
+
+    def test_the_request_is_named_by_its_fixed_words(self):
+        import io
+        import urllib.error
+        err = urllib.error.HTTPError("x", 404, "Not Found", {}, io.BytesIO(b""))
+        with mock.patch.object(clients._opener, "open", side_effect=err):
+            with self.assertRaises(clients.ApiError) as cm:
+                clients.http_json("POST", "http://h/api/v3/history/failed/" + "k" * 32, {"X-Api-Key": "k" * 32})
+        self.assertEqual(str(cm.exception), "POST /api/v3/history/failed/{id} -> HTTP 404 Not Found")
+        with mock.patch.object(clients._opener, "open", side_effect=err):
+            with self.assertRaises(clients.ApiError) as cm:
+                clients.http_json("GET", "http://h/api/v3/history/failed/abcdefghijklmnopqrstuvwxyzabcdef", {})
+        self.assertNotIn("abcdefghijklmnopqrstuvwxyz", str(cm.exception))     # long: an ID, whatever it holds
+
+
+class TestToolsOnlyFromFullPaths(unittest.TestCase):
+    def test_no_relative_candidates_and_no_relative_launch(self):
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": ""}):
+            self.assertTrue(all(os.path.isabs(c) for c in proc._candidates("ffmpeg.exe")))
+        with self.assertRaises(FileNotFoundError):
+            proc.run_tool(["ffmpeg.exe", "-version"], timeout=5)
+
+
 if __name__ == "__main__":
     unittest.main()
