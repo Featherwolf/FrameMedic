@@ -385,6 +385,8 @@ class Arr:
         for m in self.movies():
             mf = m.get("movieFile") or {}
             p = mf.get("path") or (os.path.join(m["path"], mf["relativePath"]) if mf.get("relativePath") else "")
+            if mf.get("movieId") not in (None, m.get("id")):
+                continue                      # a file the answer says belongs to another movie: not this one
             if p and key_of(self.to_local(p)) == k:
                 found.append({"parent_id": m.get("id"), "file_id": mf.get("id"), "item_ids": [m.get("id")],
                               "monitored": bool(m.get("monitored")),

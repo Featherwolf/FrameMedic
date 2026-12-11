@@ -125,6 +125,7 @@ class TestMovesInReplacements(_Rules):
         q = engine.quarantine_path_for(self.ctx.cfg, f["path"], "2026-12-10")
         aid = engine._record(self.con, f, None, "", "bad", q, "in_progress", 1, "", f"hold:{f['pkey']}",
                              stage="quarantining")
+        self.con.execute("UPDATE actions SET quarantine_qid=? WHERE id=?", (engine.quick_id(f["path"]), aid))
         engine.mark_quarantine_dir(self.ctx.cfg, q)
         os.rename(f["path"], q)                               # the move happened, then the power went
         engine.recover_interrupted_replacements(self.con, self.ctx)

@@ -61,7 +61,9 @@ class TestFileSafety(_Rules):
             return "legacy"
         self.arr.find_grab = meanwhile
         out = engine.replace_one(self.con, self.ctx, self.arr, f, m, "c1", "x", "c1:100", 1, "2026-12-11")
-        self.assertEqual(out["outcome"], "error")
+        self.assertEqual(out["outcome"], "skipped")
+        self.assertTrue(out.get("not_attempted"))                       # no record, no attempt counted
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM actions").fetchone()[0], 0)
         self.assertTrue(os.path.exists(self.files[0]))
         self.assertEqual([w for w in self.arr.writes if w[0] == "delete"], [])
 

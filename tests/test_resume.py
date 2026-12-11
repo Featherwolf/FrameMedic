@@ -243,8 +243,10 @@ class TestCrashRecovery(_HomeCase):
         orig = self.files[0]
         q = os.path.join(self.lib, "FrameMedic-quarantine", "Show - S01E01.mkv")
         os.makedirs(os.path.dirname(q), exist_ok=True)
+        qid = engine.quick_id(orig)
         os.rename(orig, q)                         # crash happened right after the move
         aid = self._action(con, "quarantined", orig, q)
+        con.execute("UPDATE actions SET quarantine_qid=? WHERE id=?", (qid, aid))   # journaled before the move
         ctx = engine.Context(settings.load())
         engine.recover_interrupted_replacements(con, ctx)
         self.assertTrue(os.path.exists(orig) and not os.path.exists(q))
