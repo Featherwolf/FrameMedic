@@ -274,6 +274,7 @@ class TestReleaseSiteAndName(unittest.TestCase):
     def test_refused(self):
         pk = "0123456789abcdef0123456789abcdef"
         for url in ("http://172.16.0.5:9696/1/details?id=3", "http://localhost/details/1", "http://prowlarr/details/1",
+                    "https://a1b2c3d4e5.tracker.example/",
                     "http://10.0.0.2/details/1", "https://u:p@x.example/details/1", "http://localhost./details/1",
                     "http://nas.local./details/1", f"https://{pk}.tracker.example/", "https://a1b2c3d4e5f6a7b8c9.x.example/",
                     "ftp://x.example/", "javascript:alert(1)", "https://x.example:0/", "", None):
