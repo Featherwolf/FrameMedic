@@ -111,6 +111,16 @@ def run_tool(cmd: list[str], timeout: float, low_priority: bool = True,
 
 # ---------------------------------------------------------------------------- finding tools
 
+def system_powershell() -> str:
+    """Windows PowerShell from Windows' own system folder (asked of Windows, not of the environment)."""
+    if os.name != "nt":
+        return "powershell"
+    buf = ctypes.create_unicode_buffer(260)
+    n = ctypes.windll.kernel32.GetSystemDirectoryW(buf, 260)
+    system = buf.value if 0 < n < 260 else os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    return os.path.join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
+
+
 def _candidates(exe: str) -> list[str]:
     """Places a Windows user commonly has ffmpeg/smartctl, besides PATH."""
     la = os.environ.get("LOCALAPPDATA", "")

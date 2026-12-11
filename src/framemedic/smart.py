@@ -10,14 +10,14 @@ from __future__ import annotations
 import json
 import logging
 
-from .proc import run_tool
+from .proc import run_tool, system_powershell
 from .util import human_size, now
 
 log = logging.getLogger("framemedic")
 
 
 def _ps_json(script: str, timeout: float = 60):
-    rc, out, err, to = run_tool(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+    rc, out, err, to = run_tool([system_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
                                 timeout, low_priority=False, abortable=False)
     if rc != 0 or not out.strip():
         return []
