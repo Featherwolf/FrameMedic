@@ -449,18 +449,69 @@ def load_state() -> dict:
         return {}
 
 
+_STATE_LOCK = threading.RLock()
+
+
+class _StateFileLock:
+    """Only one FrameMedic process changes the update state at a time (the window, the tray, the command
+    line). Windows byte-range lock on a file kept beside it; nothing is ever deleted to take or free it."""
+    def __enter__(self):
+        self.f = None
+        try:
+            import msvcrt
+            self.f = open(_state_path() + ".lock", "a+b")
+            self.f.seek(0)
+            msvcrt.locking(self.f.fileno(), msvcrt.LK_LOCK, 1)     # waits up to about 10 s
+        except (ImportError, OSError):
+            if self.f:
+                self.f.close()
+            self.f = None
+        return self
+
+    def __exit__(self, *a):
+        if self.f:
+            try:
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+            except (ImportError, OSError):
+                pass
+            self.f.close()
+
+
+def _update_state(change, strict: bool = False) -> bool:
+    """Read, change and write the update state as one step: the latest saved state is read under the lock
+    (so a background check can never write an older copy over your Skip), and the new state replaces the
+    file in one move. With strict, a failure to save is raised."""
+    with _STATE_LOCK, _StateFileLock():
+        st = load_state()
+        change(st)
+        path = _state_path()
+        tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(st, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+            return True
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            if strict:
+                raise
+            return False
+
+
 def _save_state(**kw) -> None:
-    st = load_state()
-    st.update(kw)
-    try:
-        with open(_state_path(), "w", encoding="utf-8") as f:
-            json.dump(st, f)
-    except OSError:
-        pass
+    _update_state(lambda st: st.update(kw))
 
 
 def skip_version(version: str) -> None:
-    _save_state(skipped=version)
+    """Raises OSError if the choice couldn't be saved (so it's never silently lost)."""
+    _update_state(lambda st: st.update(skipped=version), strict=True)
 
 
 def due_for_check(hours: float = 20) -> bool:

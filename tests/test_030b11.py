@@ -91,5 +91,31 @@ class TestEveryWaitingReplacementIsCheckedHere(_Home):
         self.assertEqual([r[0] for r in con.execute("SELECT imported FROM files ORDER BY pkey")], [2, 1, None])
 
 
+class TestYourSkipIsNeverWrittenOver(_Home):
+    def test_a_check_saving_at_the_same_time_keeps_the_skip(self):
+        started = threading.Event()
+
+        def slow_check(st):
+            started.set()
+            time.sleep(0.3)                                    # Skip is pressed while the check saves
+            st.update(last_check=time.time(), latest={"version": "99.0.0"})
+        t = threading.Thread(target=updater._update_state, args=(slow_check,))
+        t.start()
+        started.wait(2)
+        updater.skip_version("99.0.0")
+        t.join()
+        st = updater.load_state()
+        self.assertEqual(st.get("skipped"), "99.0.0")
+        self.assertEqual(st["latest"]["version"], "99.0.0")
+
+    def test_a_skip_that_cant_be_saved_says_so(self):
+        with mock.patch.object(updater.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                updater.skip_version("99.0.0")
+        self.assertNotEqual(updater.load_state().get("skipped"), "99.0.0")
+        updater._save_state(last_check=1.0)                    # other saves never raise
+        self.assertEqual(updater.load_state()["last_check"], 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()
