@@ -208,7 +208,8 @@ since the version you had.
 **Going back.** About > **Install another version** lists every published version with its notes and
 installs the one you pick the same verified way. Your settings and results are kept. Going back
 switches FrameMedic to Report only first (older versions don't know the newer safety rules), and the
-version you left isn't offered again as an update (a newer one is).
+version you left isn't offered again as an update (a newer one is). The installer on its own never puts an
+older FrameMedic over a newer one; going back is always done from here.
 
 **Beta versions.** New versions are first published as betas (pre-releases) for testing. They're
 offered only if you tick **Include beta versions** in Settings > App > Updates.
@@ -225,8 +226,10 @@ turned on automatic runs.
 
 ## Getting help: exporting logs
 
-**Activity log > Export logs...** saves a zip to your Downloads folder with FrameMedic's logs, a summary of
-your setup (version, Windows, tools, counts, the last runs) and your settings, to attach when you ask for help,
+**Activity log > Export logs...** saves a zip to your Downloads folder with the last 30 days of FrameMedic's
+activity log, a summary of your setup (version, Windows, tools, counts, the last runs) and the settings that
+help to diagnose a problem (numbers, switches and choices: no addresses, folders, names or connection IDs), to
+attach when you ask for help,
 for example on a GitHub issue. Nothing is sent anywhere, and no other program is run to make it.
 
 - **De-identified** (the default): file and folder names, server addresses and names, connection, site and

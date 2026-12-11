@@ -35,7 +35,10 @@
   the version this copy started as, read from the installed exe itself (an update offered before another one
   installed a newer version never replaces it), and only with a download whose own version is the one offered, never installs an older version unless you chose it, runs one at a time for each exe across
   Windows sessions, and *Skip this version* is never undone by a check running at the same moment. `FrameMedic.exe update` never goes back to an older version
-  (going back is in About > *Install another version*, which makes it safe first).
+  (going back is in About > *Install another version*, which makes it safe first). The installer itself also
+  never puts an older FrameMedic over a newer one in the folder it installs to (checked right before it
+  writes anything); going back is done from FrameMedic. Each release file is downloaded only from its own
+  name, and the app and its installer are told apart, so one can never be installed in place of the other.
 - **Settings, grouped by what you'd do together.** Five tabs: **Schedule** (active hours, speed and load,
   re-checking), **Checks** (what's checked and in which order), **Replacement** (the mode, limits, the
   safety brake, quarantine, Report broken download), **Integrity** (checksums, drive health, junk) and
@@ -57,8 +60,10 @@
 - **The safety brake sees every finding.** Before Auto-replace acts, it also counts what scans that were cut
   short or ran in Report only found. If you switch on Auto-replace after a Report-only scan found many corrupt
   files, the brake may come on: look at a few of them, then release it.
-- **Export logs to get help.** Activity log > *Export logs...* saves a zip with the logs, the deletion log,
-  a summary of your setup and your settings to your Downloads folder. *De-identified* (the default) replaces
+- **Export logs to get help.** Activity log > *Export logs...* saves a zip with the last 30 days of the
+  activity log, the deletion log, a summary of your setup and a short list of settings that help to diagnose
+  a problem (numbers, switches and choices; no addresses, folders, names or connection IDs) to your Downloads
+  folder. *De-identified* (the default) replaces
   file and folder names, server addresses, connection, site and media titles, your Windows user and computer
   names, email and IP addresses with placeholders such as `<folder 3>`, for attaching to a GitHub
   issue; it also leaves out ports, exact run times, drive models and the deletion log. *Complete* keeps them,
