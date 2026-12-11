@@ -25,7 +25,8 @@ API = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
 API_LIST = f"https://api.github.com/repos/{UPDATE_REPO}/releases?per_page=50"
 PAGE = f"https://github.com/{UPDATE_REPO}/releases/latest"
 DOWNLOAD_PREFIX = f"https://github.com/{UPDATE_REPO}/releases/download/"
-EXE_NAME = "FrameMedic.exe"
+PORTABLE_NAME = "FrameMedic-Portable.exe"    # the portable download, from 0.3.0
+EXE_NAME = "FrameMedic.exe"                  # the same file, still attached for versions before 0.3.0
 SETUP_NAME = "FrameMedic-Setup.exe"
 APP_ID = "{93E3F1F9-9958-4B6F-86F2-12217A6C82A2}"     # the installer's AppId
 
@@ -79,10 +80,12 @@ def _get(url: str, timeout: float = 20):
 
 def parse_release(data: dict) -> dict:
     assets = {a.get("name"): a for a in data.get("assets", [])}
-    exe, sha = assets.get(EXE_NAME), assets.get(EXE_NAME + ".sha256")
+    exe, sha = assets.get(PORTABLE_NAME), assets.get(PORTABLE_NAME + ".sha256")
+    if not exe or not sha:                       # releases before 0.3.0 had only FrameMedic.exe
+        exe, sha = assets.get(EXE_NAME), assets.get(EXE_NAME + ".sha256")
     setup, setup_sha = assets.get(SETUP_NAME), assets.get(SETUP_NAME + ".sha256")
     if not exe or not sha:
-        raise UpdateError("the latest release doesn't include FrameMedic.exe and its checksum")
+        raise UpdateError("the latest release doesn't include FrameMedic-Portable.exe and its checksum")
     for a in (exe, sha, setup, setup_sha):
         if a and not str(a.get("browser_download_url", "")).startswith(DOWNLOAD_PREFIX):
             raise UpdateError("unexpected download address in the release")

@@ -462,6 +462,23 @@ class TestSupersededBetas(unittest.TestCase):
         self.assertIn("0.3.0-beta.5", got)
 
 
+class TestPortableName(unittest.TestCase):
+    def _rel(self, names):
+        base = "https://github.com/Featherwolf/FrameMedic/releases/download/v0.3.0/"
+        return {"tag_name": "v0.3.0", "prerelease": False, "html_url": "https://x.example/", "body": "",
+                "assets": [{"name": n, "size": 1, "browser_download_url": base + n} for n in names]}
+
+    def test_prefers_the_portable_name_and_falls_back(self):
+        from framemedic import updater
+        both = updater.parse_release(self._rel(["FrameMedic-Portable.exe", "FrameMedic-Portable.exe.sha256",
+                                                 "FrameMedic.exe", "FrameMedic.exe.sha256"]))
+        self.assertTrue(both["exe_url"].endswith("/FrameMedic-Portable.exe"))
+        old = updater.parse_release(self._rel(["FrameMedic.exe", "FrameMedic.exe.sha256"]))
+        self.assertTrue(old["exe_url"].endswith("/FrameMedic.exe"))
+        with self.assertRaises(updater.UpdateError):
+            updater.parse_release(self._rel(["FrameMedic-Setup.exe"]))
+
+
 class TestNewFilesFirst(_Home):
     def test_asked_then_new_then_old_flagged(self):
         con = store.connect()
