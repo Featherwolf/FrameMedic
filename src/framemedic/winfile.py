@@ -13,6 +13,8 @@ DELETE = 0x00010000
 FILE_READ_ATTRIBUTES = 0x80
 SHARE_READ, SHARE_WRITE, SHARE_DELETE = 0x1, 0x2, 0x4
 _OPEN_EXISTING = 3
+_CREATE_NEW = 1
+GENERIC_WRITE = 0x40000000
 _OPEN_REPARSE_POINT = 0x00200000            # open a link or junction itself, never what it points to
 
 
@@ -33,16 +35,19 @@ class Handle:
     """An open file. share: what others may still do with it while it's open (SHARE_READ alone: nobody can
     write to, rename, replace or delete it meanwhile). Raises OSError if it can't be opened."""
 
-    def __init__(self, path: str, access: int, share: int, no_links: bool = True):
-        """no_links (the default): a link or junction is opened as itself and refused, never followed."""
+    def __init__(self, path: str, access: int, share: int, no_links: bool = True, create_new: bool = False):
+        """no_links (the default): a link or junction is opened as itself and refused, never followed.
+        create_new: a new file is created (never one that's there)."""
         import ctypes
         import msvcrt
         k32, W = _k32()
-        h = k32.CreateFileW(path, access, share, None, _OPEN_EXISTING, _OPEN_REPARSE_POINT if no_links else 0, None)
+        h = k32.CreateFileW(path, access, share, None, _CREATE_NEW if create_new else _OPEN_EXISTING,
+                            _OPEN_REPARSE_POINT if no_links else 0, None)
         if not h or h == W.HANDLE(-1).value:
             raise OSError(ctypes.get_last_error(), f"couldn't open {path}")
         try:
-            self.fd = msvcrt.open_osfhandle(h, os.O_RDONLY | getattr(os, "O_BINARY", 0))   # the fd owns the handle
+            self.fd = msvcrt.open_osfhandle(h, (os.O_RDWR if access & GENERIC_WRITE else os.O_RDONLY)
+                                            | getattr(os, "O_BINARY", 0))          # the fd owns the handle
         except OSError:
             k32.CloseHandle(h)
             raise
@@ -69,6 +74,15 @@ class Handle:
         """(volume, file ID, size, modification time) of the open file, as os.stat gives them for a path."""
         st = os.fstat(self.fd)
         return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+    def write(self, b: bytes) -> None:
+        view = memoryview(b)
+        while view:
+            n = os.write(self.fd, view)
+            view = view[n:]
+
+    def flush(self) -> None:
+        os.fsync(self.fd)
 
     def read_at(self, pos: int, n: int) -> bytes:
         os.lseek(self.fd, pos, os.SEEK_SET)

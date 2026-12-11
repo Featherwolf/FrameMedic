@@ -94,6 +94,8 @@ class VersionsDialog(QDialog):
         for r in rels:
             if need_setup and not r.get("setup_url"):
                 continue                     # an installed copy needs that version's installer
+            if not need_setup and updater.parse_version(r["version"]) < updater.parse_version(updater.KEYS_APART_FROM):
+                continue                     # a portable copy: never one that can't keep saved keys apart
             label = r["version"] + ("  (beta)" if r.get("prerelease") else "") + \
                 ("  \u2190 you have this" if r["version"] == __version__ else "")
             it = QListWidgetItem(label)

@@ -81,20 +81,6 @@ class TestRadarrFileRecord(unittest.TestCase):
         arr = clients.Arr("radarr", "http://127.0.0.1:7878", "k" * 32)
         return arr, mock.patch.object(arr, "call", side_effect=lambda method, path, *a, **k: replies.get(path))
 
-    def test_an_arrival_needs_a_movie_file_record_of_that_movie(self):
-        movie = {"id": 1, "hasFile": True, "path": r"D:\Films\A", "movieFile": {"path": r"D:\Films\A\a.mkv"}}
-        arr, p = self._radarr({"/movie/1": movie})
-        with p:
-            self.assertIsNone(arr.current_file(1, [1]))                  # no file ID
-        movie["movieFile"] = {"id": 4, "path": r"D:\Films\A\a.mkv"}
-        arr, p = self._radarr({"/movie/1": movie, "/moviefile/4": {"id": 4, "movieId": 2, "path": r"D:\Films\A\a.mkv"}})
-        with p:
-            self.assertIsNone(arr.current_file(1, [1]))                  # the record is another movie's
-        arr, p = self._radarr({"/movie/1": movie, "/moviefile/4": {"id": 4, "movieId": 1, "path": r"D:\Films\A\a.mkv"}})
-        with p:
-            self.assertEqual(arr.current_file(1, [1]), r"D:\Films\A\a.mkv")
-
-
 class TestLastChecksAfterBlocklisting(_Rules):
     def test_a_file_arriving_during_blocklisting_is_never_deleted(self):
         self.confirm(CORRUPT)

@@ -93,6 +93,11 @@ def open_link(url) -> None:
 TAG_RE = r"v?\d{1,4}\.\d{1,4}\.\d{1,4}(-[a-z]{1,10}\.\d{1,4})?"
 
 
+# the first published version that keeps each saved key tied to its own address (a portable copy never goes
+# back further: an older one could read another copy's keys)
+KEYS_APART_FROM = "0.3.0-beta.14"
+
+
 def asset_url(tag: str, name: str) -> str:
     """The only address a release file of this project can be downloaded from: its tag and its own name."""
     return f"{DOWNLOAD_PREFIX}{tag}/{name}"
@@ -322,6 +327,8 @@ def save_verified_copy(path: str, version: str, kind: str = "app", folder: str |
         if os.name == "nt" and v != version:
             raise UpdateError(f"the download is {v or 'an unknown version'}, not {version}")
         stem = f"FrameMedic-{version}" if kind == "app" else f"FrameMedic-Setup-{version}"
+        if os.name == "nt" and f is not None:
+            return _save_through_handle(f, folder, stem)
         import secrets as _secrets
         tmp = os.path.join(folder, f".{stem}.{_secrets.token_hex(6)}.partial")
         out = open(tmp, "xb")                     # a new file of its own (never one that's there)
@@ -349,6 +356,39 @@ def save_verified_copy(path: str, version: str, kind: str = "app", folder: str |
         except BaseException:
             _remove_written(tmp, ident)           # only the file this created, checked through a handle
             raise
+
+
+def _save_through_handle(src, folder: str, stem: str) -> str:
+    """Windows: the copy is a new file held from its creation (nobody else can write to, rename or delete it),
+    written from the held download, and given its final name through the same hold, never over a file; if
+    anything fails, exactly that file is deleted through the hold."""
+    import secrets as _secrets
+    from . import winfile
+    tmp = os.path.join(folder, f".{stem}.{_secrets.token_hex(6)}.partial")
+    out = winfile.Handle(tmp, winfile.GENERIC_READ | winfile.GENERIC_WRITE | winfile.DELETE, winfile.SHARE_READ,
+                         create_new=True)
+    try:
+        for b in src.chunks():
+            out.write(b)
+        out.flush()
+        for n in range(1, 1000):
+            dest = os.path.join(folder, f"{stem}.exe" if n == 1 else f"{stem} ({n}).exe")
+            try:
+                out.rename(dest, replace=False)
+                return dest
+            except OSError as e:
+                if e.errno in (80, 183):          # a file of that name is there: the next free name
+                    continue
+                raise
+        raise UpdateError("no free file name in that folder")
+    except BaseException:
+        try:
+            out.delete()                          # exactly the file this created
+        except OSError:
+            pass
+        raise
+    finally:
+        out.close()
 
 
 def _remove_written(path: str, ident) -> None:

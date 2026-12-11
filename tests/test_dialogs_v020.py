@@ -141,7 +141,8 @@ class TestNewWindows(unittest.TestCase):
         rels = [{"version": "9.0.0", "notes": "new", "published": "2030-01-01", "setup_url": "x", "prerelease": False},
                 {"version": __version__, "notes": "this one", "setup_url": "x"},
                 {"version": "0.0.1", "notes": "old", "setup_url": "x", "prerelease": False}]
-        v._loaded(rels)
+        with mock.patch("framemedic.updater.install_dir", return_value="C:\\Apps\\FrameMedic"):   # an installation
+            v._loaded(rels)
         self.assertEqual(v.list.count(), 3)
         v.list.setCurrentRow(1)
         self.assertFalse(v.install_btn.isEnabled())        # already installed

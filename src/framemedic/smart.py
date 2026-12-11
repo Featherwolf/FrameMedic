@@ -92,7 +92,7 @@ def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def _smartctl_disks(smartctl: str) -> list[dict] | None:
+def _smartctl_disks(smartctl: str, report: dict | None = None) -> list[dict] | None:
     rc, out, err, to = run_tool([smartctl, "--scan-open", "-j"], 60, low_priority=False, abortable=False)
     try:
         devs = json.loads(out).get("devices", [])
@@ -110,6 +110,8 @@ def _smartctl_disks(smartctl: str) -> list[dict] | None:
             rc, out, err, to = run_tool(args, 90, low_priority=False, abortable=False)
             j = json.loads(out)
         except Exception:                        # noqa: BLE001 - this disk only: the others keep their results
+            if report is not None:
+                report["complete"] = False
             continue
         try:
             d = classify_smartctl(name, j if isinstance(j, dict) else {})     # its own verdict first
@@ -161,10 +163,14 @@ def _smartctl_details(j: dict, nv: dict, status: str, notes: list) -> tuple[str,
         v = d.get(k) if isinstance(d, dict) else None
         return v if isinstance(v, dict) else {}
     table = sec(j, "ata_smart_attributes").get("table")
-    attrs = {a.get("id"): a for a in (table if isinstance(table, list) else []) if isinstance(a, dict)}
+    table = [a for a in (table if isinstance(table, list) else []) if isinstance(a, dict)]
 
     def raw(i):
-        return _num(sec(attrs.get(i), "raw").get("value")) or 0
+        # every entry for that counter, each read on its own: a malformed entry never hides a valid one
+        vals = [_num(sec(a, "raw").get("value")) for a in table
+                if isinstance(a.get("id"), int) and not isinstance(a.get("id"), bool) and a.get("id") == i]
+        vals = [v for v in vals if v is not None]
+        return max(vals) if vals else 0
 
     # the counters that decide failing come first; a malformed optional field (such as the temperature)
     # never changes them
@@ -198,17 +204,22 @@ def _smartctl_details(j: dict, nv: dict, status: str, notes: list) -> tuple[str,
 _SEVERITY = {"unknown": 0, "healthy": 1, "warning": 2, "failing": 3}
 
 
-def scan(smartctl: str = "") -> list[dict]:
+def scan(smartctl: str = "", report: dict | None = None) -> list[dict]:
     """Best available data per disk: smartctl where it could read SMART, Windows' view otherwise.
-    (Without administrator rights smartctl can often read NVMe drives but not SATA disks.)"""
+    (Without administrator rights smartctl can often read NVMe drives but not SATA disks.) report["complete"]
+    is set False when a source couldn't be read (then earlier failures are kept: see keep_failures)."""
+    report = report if report is not None else {}
+    report["complete"] = True
     try:
         win = _windows_disks()
     except Exception:                    # noqa: BLE001 - one source failing never hides the other
         win = []
+        report["complete"] = False
     try:
-        sc = (_smartctl_disks(smartctl) if smartctl else None) or []
+        sc = (_smartctl_disks(smartctl, report) if smartctl else None) or []
     except Exception:                    # noqa: BLE001
         sc = []
+        report["complete"] = False
     from collections import Counter
 
     def serial(d):
@@ -235,6 +246,25 @@ def scan(smartctl: str = "") -> list[dict]:
     # so a failure it found always reaches the brake
     out += [d for d in readable if id(d) not in used]
     return out or sc
+
+
+def keep_failures(prev: list[dict], new: list[dict], complete: bool) -> list[dict]:
+    """A scan that couldn't read everything never clears a failure: each disk last reported failing that this
+    scan didn't check again (no reading of it by serial, or by name when it has none) is kept as failing."""
+    if complete:
+        return new
+    out = list(new)
+    for d in prev or []:
+        if not isinstance(d, dict) or d.get("status") != "failing":
+            continue
+        ser = _text(d.get("serial")).strip().upper()
+        seen = any(isinstance(n, dict) and n.get("status") != "unknown" and
+                   ((ser and _text(n.get("serial")).strip().upper() == ser) or
+                    (not ser and _text(n.get("disk")) == _text(d.get("disk")))) for n in new)
+        if not seen:
+            out.append({**{k: d.get(k) for k in ("disk", "model", "serial")}, "status": "failing", "source": "earlier",
+                        "detail": "not checked again this run (a drive check couldn't finish); last reported failing"})
+    return out
 
 
 def record(con, disks: list[dict]) -> None:

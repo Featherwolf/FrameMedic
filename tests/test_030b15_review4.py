@@ -118,7 +118,8 @@ class TestMalformedRecords(unittest.TestCase):
                 arr.match(r"D:\TV\Show\Show - S01E01.mkv")
         movies = clients.Arr("radarr", "http://127.0.0.1:7878", "k" * 32)
         with mock.patch.object(movies, "call", return_value={"id": 5, "hasFile": True, "movieFile": {}}):
-            self.assertIsNone(movies.current_file(5, [5]))      # no movie-file record: not arrived
+            with self.assertRaises(clients.ApiError):           # an answer that can't be read: never a crash
+                movies.current_file(5, [5])
 
 
 if __name__ == "__main__":
