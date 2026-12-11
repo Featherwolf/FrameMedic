@@ -164,8 +164,8 @@ holds broken files in quarantine if you choose), but can't fetch replacements wi
 <summary><b>What if the new copy is broken too?</b></summary>
 
 FrameMedic never replaces the same file twice on its own: it keeps both copies and asks you. If the new
-download really is broken, select it on the Replacements page and press *Report broken download* to open
-the release's page on your indexer or tracker and report it there.
+download really is broken, select it on the Replacements page and press *Report broken download*: it
+copies the release name and opens your indexer's or tracker's site, where you can find it and report it.
 </details>
 
 <details>

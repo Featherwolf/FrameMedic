@@ -67,10 +67,10 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 - **Act on many files at once.** Tick files on the Files page; a *Scheduled* column shows what's
   queued for them, and nothing can be queued twice.
 - **Report broken download.** If a replacement's new copy is bad too, select it on the Replacements page
-  and press *Report broken download* to open the release's page on your indexer or tracker and report it
-  there. It opens only a link that is clearly a release page, on a site you've allowed (it asks the first
-  time); otherwise it copies the release name for you to search. Check the file yourself first: FrameMedic's checks can be wrong. It only reads Sonarr/Radarr's
-  history; the download link, which holds your indexer key, is never used.
+  and press *Report broken download*: FrameMedic copies the release name and opens your indexer's or
+  tracker's site (asking the first time), where you search for it and report it. Only the site's home page
+  is opened, never a link from Sonarr/Radarr's history. Check the file yourself first: FrameMedic's checks
+  can be wrong. It only reads the history; nothing is blocklisted, sent or changed.
 - **Light or dark.** Follows Windows, or pick one in Settings.
 - **Lives in the notification area.** Closing the window keeps FrameMedic running near the clock, so a
   scan carries on; right-click the icon to open it, run or stop a scan, or quit. The nightly run shows
