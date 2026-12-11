@@ -197,9 +197,10 @@ class ConnectionDialog(QDialog):
             self.status.setText(" ".join(notes))
             known = {os.path.normcase(l["path"]): l for l in self._collect_libs()}
             libs = []
+            saved = credstore.connection_key(self.conn["id"]) if self.conn.get("id") else ""
             for r in roots if isinstance(roots, list) else []:
                 p = safe_path(r.get("path") if isinstance(r, dict) else None, key)    # never a key-bearing path
-                if not p:
+                if not p or (saved and has_key_run(p, saved)):                          # nor one with the old key
                     continue
                 old = known.get(os.path.normcase(p))
                 libs.append(old or {"path": p, "local": "", "enabled": True})
@@ -219,9 +220,13 @@ class ConnectionDialog(QDialog):
         if self.connected.isChecked() and self._moved():
             error(self, "Connection", MOVED_UI)
             return
+        keys = [k for k in (self.key.text().strip(),
+                            credstore.connection_key(self.conn["id"]) if self.conn.get("id") else "") if k]
+        libs = [lib for lib in self._collect_libs()
+                if not any(has_key_run(f"{lib.get('path', '')} {lib.get('local', '')}", k) for k in keys)]
         self.conn.update(name=self.name.text().strip() or self.conn["kind"].capitalize(),
                          url=self.url.text().strip(), enabled=self.enabled.isChecked(),
-                         connected=self.connected.isChecked(), libraries=self._collect_libs())
+                         connected=self.connected.isChecked(), libraries=libs)
         if self.key.text().strip():
             try:
                 credstore.set_connection_key(self.conn["id"], self.key.text().strip(), self.url.text().strip())
