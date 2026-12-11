@@ -1002,9 +1002,9 @@ def main() -> int:
         updater.cleanup_after_update()
     except Exception:
         pass
-    try:                                   # keys saved by an older version: tie them to their addresses now
+    try:                                   # 0.3.0-beta.3's key records: move them where older versions can't read them
         from .. import credstore
-        credstore.bind_saved_keys(settings_mod.load())
+        credstore.migrate_saved_keys(settings_mod.load())
     except Exception:
         pass
     app = QApplication(sys.argv)

@@ -115,8 +115,9 @@ class VersionsDialog(QDialog):
                                  f"Install FrameMedic {r['version']} in place of {__version__}? Your settings and "
                                  "results are kept, but FrameMedic switches to Report only first: older versions "
                                  "don't know the newer safety rules or scan-only folders. Turn Auto-replace back "
-                                 f"on yourself if you want it. {__version__} won't be offered as an update again; "
-                                 "a newer version will.", "Continue"):
+                                 "on yourself if you want it. Versions before 0.3.0 can't read the API keys saved "
+                                 f"since, so enter them again there. {__version__} won't be offered as an update "
+                                 "again; a newer version will.", "Continue"):
             return
         self.accept()
         if self.open_installer:
