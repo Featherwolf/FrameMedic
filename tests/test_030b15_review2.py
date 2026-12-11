@@ -189,7 +189,7 @@ class TestWhatIsWrittenOut(_Home):
         with open(os.path.join(paths.log_dir(), "activity.log"), "w", encoding="utf-8") as f:
             f.write(f"{now} INFO a line from this version\n")
         out = tempfile.mkdtemp(prefix="fm-b15r2-e-")
-        with mock.patch("framemedic.credstore._key_only", side_effect=OSError("vault unavailable")):
+        with mock.patch("framemedic.credstore.every_key_strict", side_effect=OSError("vault unavailable")):
             s = settings.load()
             s["plex"]["enabled"] = True
             settings.save(s)

@@ -56,7 +56,7 @@ _MIGRATIONS = {
 }
 
 
-SCHEMA_VERSION = 13         # the last one-off repair below
+SCHEMA_VERSION = 14         # the last one-off repair below
 
 
 def _up_to_date(con) -> bool:
@@ -115,6 +115,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         _repair_v12(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 13:
         _repair_v13(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 14:
+        _repair_v14(con)
     con.commit()
     return con
 
@@ -239,6 +241,16 @@ def _repair_v13(con) -> None:
         con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
                     (now(), key_of(r[1])))
     con.execute("PRAGMA user_version=13")
+
+
+def _repair_v14(con) -> None:
+    """Once: a replacement's label is the name of your own file, never a title Sonarr/Radarr sent (which can
+    be any text). Labels saved by earlier versions are replaced."""
+    import os as _os
+    for r in con.execute("SELECT id, path FROM actions").fetchall():
+        if r[1]:
+            con.execute("UPDATE actions SET label=? WHERE id=?", (_os.path.splitext(_os.path.basename(r[1]))[0], r[0]))
+    con.execute("PRAGMA user_version=14")
 
 
 # never copied from another database: they record what was done on this PC

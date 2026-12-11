@@ -84,6 +84,6 @@ class ExportLogsDialog(QDialog):
         show = box.addButton("Show in folder", QMessageBox.AcceptRole)
         box.addButton(QMessageBox.Close)
         box.exec()
-        if box.clickedButton() is show and os.path.exists(path):
-            show_in_folder(path)
+        if box.clickedButton() is show:
+            show_in_folder(path)           # Explorer looks; the window doesn't wait on a slow drive
         self.accept()

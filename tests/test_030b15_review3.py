@@ -124,7 +124,7 @@ class TestPartC(_Home):
         for deid in (True, False):
             with zipfile.ZipFile(diagnostics.export(out, deidentified=deid)) as z:
                 body = z.read("settings.json").decode("utf-8")
-            self.assertIn('"my_sites": "2 site(s)"', body)
+            self.assertIn('"my_sites": 2', body)
             self.assertNotIn("indexer", body)
 
     def test_a_vault_that_cant_be_read_stops_the_export(self):
@@ -133,10 +133,17 @@ class TestPartC(_Home):
         with mock.patch.object(credstore, "_memory_only", return_value=False), \
                 mock.patch.object(credstore, "_adv", fake), mock.patch("ctypes.get_last_error", return_value=5):
             with self.assertRaises(credstore.VaultError):
-                credstore.check_readable("plex")
+                credstore.every_key_strict("plex")
+            self.assertEqual(credstore.get_secret("plex"), "")         # the ordinary read still just finds none
         with mock.patch.object(credstore, "_memory_only", return_value=False), \
                 mock.patch.object(credstore, "_adv", fake), mock.patch("ctypes.get_last_error", return_value=1168):
-            credstore.check_readable("plex")                       # simply no entry: fine
+            self.assertEqual(credstore.every_key_strict("plex"), [])  # simply no entry: fine
+        s = settings.load()
+        s["plex"]["enabled"] = True
+        settings.save(s)
+        with mock.patch.object(credstore, "every_key_strict", side_effect=credstore.VaultError("denied")):
+            with self.assertRaises(diagnostics.ExportError):
+                diagnostics.export(tempfile.mkdtemp(prefix="fm-b15r3-v-"))
 
     def test_staging_removes_only_its_own_file(self):
         out = tempfile.mkdtemp(prefix="fm-b15r3-s-")

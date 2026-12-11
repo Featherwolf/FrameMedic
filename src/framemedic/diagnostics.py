@@ -325,8 +325,7 @@ def _secrets(s: dict) -> list[str]:
     out = []
     try:
         for name, _label, _url in credstore.key_names(s):
-            credstore.check_readable(name)       # a vault that can't be read stops the export
-            out.append(credstore._key_only(name))
+            out += credstore.every_key_strict(name)   # one strict read each: a failed read stops the export
     except Exception as e:                       # noqa: BLE001
         raise ExportError(f"the saved keys couldn't be read ({type(e).__name__}), so nothing was exported") from None
     return [x for x in out if x]
@@ -426,7 +425,7 @@ README = """FrameMedic logs, exported {when} from FrameMedic {version}.
 
 Inside:
   summary.txt     version, Windows, tools, counts and the last runs
-  settings.json   your settings{settings_note}
+  settings.json   the settings that help to diagnose a problem (no addresses, folders or names)
   logs/           FrameMedic's activity log (the last 30 days, written by this version and later){deletions}
 
 API keys and tokens were removed from everything. Nothing was sent anywhere: share this file only if you
@@ -473,13 +472,8 @@ def export(folder: str | None = None, deidentified: bool = True) -> str:
             if (n.startswith("activity.log") or (n.startswith("deletions.log") and not deidentified)) \
                     and os.path.isfile(p):
                 with open(p, encoding="utf-8", errors="replace") as f:
-                    logs.append((n, clean(f.read())))
-        shown = json.loads(json.dumps(s))
-        if isinstance(shown.get("report"), dict):        # your sites: only how many (they're yours, and an address
-            n_sites = len(shown["report"].get("my_sites") or [])     # pasted there could have held a passkey)
-            shown["report"]["my_sites"] = f"{n_sites} site(s)"
-        settings_text = (json.dumps(d.value(shown), indent=1) if deidentified
-                         else d.secrets_only(json.dumps(_keys_removed(shown), indent=1)))
+                    logs.append((n, clean(_last_days(f.read(), 30))))
+        settings_text = json.dumps(diagnostic_settings(s), indent=1)    # the same short list in both kinds
         summary = _summary(s, con, d, deidentified)
     finally:
         if con is not None:
@@ -495,13 +489,14 @@ def export(folder: str | None = None, deidentified: bool = True) -> str:
     staging = os.path.join(private, "export.zip")
     created = False
     try:
-        with open(staging, "xb") as fh, zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as z:
-            created = True
-            z.writestr("README.txt", readme)
-            z.writestr("summary.txt", summary)
-            z.writestr("settings.json", settings_text)
-            for n_, body in logs:
-                z.writestr(f"logs/{n_}", body)
+        with open(staging, "xb") as fh:
+            created = True                     # its own file from here on (removed if anything below fails)
+            with zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr("README.txt", readme)
+                z.writestr("summary.txt", summary)
+                z.writestr("settings.json", settings_text)
+                for n_, body in logs:
+                    z.writestr(f"logs/{n_}", body)
         base = free_path(folder, deidentified)
         stem, ext = os.path.splitext(base)
         for n in range(1, 1000):
@@ -525,6 +520,99 @@ def export(folder: str | None = None, deidentified: bool = True) -> str:
         except OSError:
             pass
 
+
+
+_NUM = (int, float)
+
+
+def diagnostic_settings(s: dict) -> dict:
+    """The settings that help to diagnose a problem, and nothing else: numbers, switches and choices from
+    FrameMedic's own lists. Addresses, folders, names, connection IDs, your own patterns and anything typed in
+    are left out (only whether they're set, or how many there are)."""
+    def pick(sec: dict, fields: dict) -> dict:
+        out = {}
+        for k, kind in fields.items():
+            v = (sec or {}).get(k)
+            if kind == "bool":
+                out[k] = v if isinstance(v, bool) else None
+            elif kind == "num":
+                out[k] = v if isinstance(v, _NUM) and not isinstance(v, bool) else None
+            elif kind == "time":
+                out[k] = v if isinstance(v, str) and re.fullmatch(r"\d{1,2}:\d{2}", v) else None
+            elif kind == "set":
+                out[k] = "set" if v else "not set"
+            elif kind == "count":
+                out[k] = len(v) if isinstance(v, (list, dict)) else 0
+            elif isinstance(kind, (set, frozenset)):
+                out[k] = v if v in kind else ("other" if v else v)
+        return out
+    known_ext = r"\.[a-z0-9!]{1,10}"
+    checks = s.get("checks") or {}
+    th = s.get("thresholds") or {}
+    from .settings import DEFAULT_IGNORE_PATTERNS
+    builtin = {p.lower() for p in DEFAULT_IGNORE_PATTERNS}
+    pats = [p for p in th.get("ignore_patterns") or [] if isinstance(p, str)]
+    return {
+        "mode": s.get("mode") if s.get("mode") in ("report", "replace") else "other",
+        "connections": [{"kind": c.get("kind") if c.get("kind") in ("sonarr", "radarr") else "other",
+                         **pick(c, {"enabled": "bool", "connected": "bool", "url": "set", "libraries": "count"})}
+                        for c in s.get("connections") or [] if isinstance(c, dict)],
+        "folders": len(s.get("folders") or []),
+        **{srv: pick(s.get(srv), {"enabled": "bool", "url": "set", "flag_unanalysed": "bool", "paths": "count"})
+           for srv in ("plex", "jellyfin", "emby")},
+        "report": {"my_sites": len((s.get("report") or {}).get("my_sites") or [])},
+        "schedule": pick(s.get("schedule"), {"enabled": "bool", "start_at": "time", "end_at": "time",
+                                              "grace_minutes": "num", "workers": "num",
+                                              "priority": {"idle", "below_normal", "normal"},
+                                              "pause_while_plex_transcoding": "bool", "run_when_logged_off": "bool"}),
+        "checks": {**pick(checks, {"min_file_age_minutes": "num", "new_file_days": "num", "deep_segments": "num",
+                                   "deep_segments_new": "num", "segment_seconds": "num", "tail_offset_seconds": "num",
+                                   "decode_threads": "num", "hwaccel": {"", "none", "auto", "d3d11va", "dxva2",
+                                                                        "cuda", "qsv", "vulkan"},
+                                   "hwaccel_device": "set", "hwaccel_min_height": "num", "hw_segment_timeout": "num",
+                                   "segment_timeout": "num", "zero_blocks_sampled": "num"}),
+                   "extensions": [x for x in checks.get("extensions") or []
+                                  if isinstance(x, str) and re.fullmatch(known_ext, x)],
+                   "skip_name_contains": len(checks.get("skip_name_contains") or []),
+                   "deep_order": [x for x in checks.get("deep_order") or []
+                                  if isinstance(x, str) and re.fullmatch(r"[a-z_]{1,30}", x)]},
+        "content": pick(s.get("content"), {"detect_black": "bool", "detect_frozen": "bool", "detect_silence": "bool",
+                                           "share": "num"}),
+        "fingerprint": pick(s.get("fingerprint"), {"enabled": "bool", "verify_days": "num",
+                                                   "changed_verdict": {"suspect", "corrupt", "ok"}}),
+        "runtime": pick(s.get("runtime"), {"enabled": "bool", "suspect_below": "num", "corrupt_below": "num"}),
+        "junk": {**pick(s.get("junk"), {"enabled": "bool"}),
+                 **{k: [x for x in (s.get("junk") or {}).get(k) or [] if isinstance(x, str) and re.fullmatch(known_ext, x)]
+                    for k in ("dangerous", "leftover")}},
+        "thresholds": {**pick(th, {"min_duration_seconds": "num", "deep_errors_corrupt": "num",
+                                   "deep_errors_suspect": "num", "min_frame_ratio": "num", "require_audio": "bool",
+                                   "audio_errors_forgiven_per_segment": "num"}),
+                       "ignore_patterns": {"built in": sum(p.lower() in builtin for p in pats),
+                                           "your own": sum(p.lower() not in builtin for p in pats)}},
+        "replace": pick(s.get("replace"), {"max_per_run": "num", "max_per_day": "num", "brake_enabled": "bool",
+                                           "abort_if_new_corrupt_over": "num", "brake_same_message_files": "num",
+                                           "min_age_hours": "num", "max_strikes": "num",
+                                           "replacement_timeout_hours": "num", "quarantine_days": "num",
+                                           "quarantine_location": {"drive", "folder"}, "quarantine_folder": "set",
+                                           "without_arr": {"report", "quarantine"}}),
+        "recheck": pick(s.get("recheck"), {"ok_days": "num", "suspect_days": "num"}),
+        "smart": pick(s.get("smart"), {"enabled": "bool", "pause_replacements_if_failing": "bool"}),
+        "updates": pick(s.get("updates"), {"check_on_start": "bool", "check_every_hours": "num",
+                                           "auto_install": "bool", "include_betas": "bool"}),
+        "ui": pick(s.get("ui"), {"theme": {"system", "light", "dark"}, "close_to_tray": "bool"}),
+    }
+
+
+def _last_days(text: str, days: int) -> str:
+    """Only the log entries from the last `days` days (a line without its own date belongs to the entry above)."""
+    cut = (datetime.datetime.now() - datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    out, keep = [], False
+    for line in text.splitlines():
+        if re.match(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", line):
+            keep = line[:19] >= cut
+        if keep:
+            out.append(line)
+    return "\n".join(out) + ("\n" if out else "")
 
 
 def _keys_removed(v):
