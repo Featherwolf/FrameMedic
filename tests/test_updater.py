@@ -19,9 +19,9 @@ PREFIX = updater.DOWNLOAD_PREFIX
 
 
 def release(version="9.9.9", exe_url=None, with_sha=True):
-    assets = [{"name": "FrameMedic.exe", "size": 5, "browser_download_url": exe_url or PREFIX + "v9.9.9/FrameMedic.exe"}]
+    assets = [{"name": "FrameMedic.exe", "size": 5, "browser_download_url": exe_url or PREFIX + f"v{version}/FrameMedic.exe"}]
     if with_sha:
-        assets.append({"name": "FrameMedic.exe.sha256", "browser_download_url": PREFIX + "v9.9.9/FrameMedic.exe.sha256"})
+        assets.append({"name": "FrameMedic.exe.sha256", "browser_download_url": PREFIX + f"v{version}/FrameMedic.exe.sha256"})
     return {"tag_name": f"v{version}", "body": "notes", "html_url": "https://example.invalid/r", "assets": assets}
 
 
@@ -88,8 +88,7 @@ class TestPendingUpdate(unittest.TestCase):
         self.assertIsNone(updater.pending_update())
 
     def test_not_pending_when_already_current(self):
-        data = release()
-        data["tag_name"] = "v0.0.1"
+        data = release("0.0.1")
         updater.latest(fetch=lambda: data)
         self.assertIsNone(updater.pending_update())
 
@@ -187,10 +186,15 @@ def setUpModule():
         side_effect=lambda p: _u.__version__ if __import__("os").path.basename(p).lower() in ("framemedic.exe", "framemedic-portable.exe")
         else "99.9.9")
     _FAKE_EXE_VERSION.start()
+    global _FAKE_EXE_KIND                        # stand-ins: an installer by its name, anything else the app
+    _FAKE_EXE_KIND = _mock.patch.object(
+        _u, "_exe_kind", side_effect=lambda p: "setup" if "setup" in __import__("os").path.basename(p).lower() else "app")
+    _FAKE_EXE_KIND.start()
 
 
 def tearDownModule():
     _FAKE_EXE_VERSION.stop()
+    _FAKE_EXE_KIND.stop()
 
 
 if __name__ == "__main__":

@@ -95,6 +95,32 @@ def open_link(url) -> None:
         webbrowser.open(u)
 
 
+TAG_RE = r"v?\d{1,4}\.\d{1,4}\.\d{1,4}(-[a-z]{1,10}\.\d{1,4})?"
+
+
+def asset_url(tag: str, name: str) -> str:
+    """The only address a release file of this project can be downloaded from: its tag and its own name."""
+    return f"{DOWNLOAD_PREFIX}{tag}/{name}"
+
+
+def _bound(info: dict, kind: str) -> tuple[str, str]:
+    """The download and checksum addresses for kind ("exe" or "setup"), each checked to be exactly this
+    release's file of that name (never another file of the same release, such as the installer in place of the
+    portable app). Also for update details saved by an earlier version."""
+    tag = info.get("tag") or ("v" + str(info.get("version") or ""))
+    if not isinstance(tag, str) or not re.fullmatch(TAG_RE, tag):
+        raise UpdateError("unexpected release version; nothing was changed")
+    if kind == "setup":
+        url, sha_url, names = info.get("setup_url"), info.get("setup_sha_url"), (SETUP_NAME,)
+    else:
+        url, sha_url, names = info.get("exe_url"), info.get("sha_url"), (PORTABLE_NAME, EXE_NAME)
+    if not url:
+        raise UpdateError("this release has no installer" if kind == "setup" else "this release has no download")
+    if not any(url == asset_url(tag, n) and sha_url == asset_url(tag, n + ".sha256") for n in names):
+        raise UpdateError("unexpected download address; nothing was changed")
+    return url, sha_url
+
+
 def parse_release(data: dict) -> dict:
     assets = {a.get("name"): a for a in data.get("assets", [])}
     exe, sha = assets.get(PORTABLE_NAME), assets.get(PORTABLE_NAME + ".sha256")
@@ -103,12 +129,12 @@ def parse_release(data: dict) -> dict:
     setup, setup_sha = assets.get(SETUP_NAME), assets.get(SETUP_NAME + ".sha256")
     if not exe or not sha:
         raise UpdateError("the latest release doesn't include FrameMedic-Portable.exe and its checksum")
-    for a in (exe, sha, setup, setup_sha):
-        if a and not str(a.get("browser_download_url", "")).startswith(DOWNLOAD_PREFIX):
-            raise UpdateError("unexpected download address in the release")
     tag = data.get("tag_name") or ""
-    if not isinstance(tag, str) or not re.fullmatch(r"v?\d{1,4}\.\d{1,4}\.\d{1,4}(-[a-z]{1,10}\.\d{1,4})?", tag):
+    if not isinstance(tag, str) or not re.fullmatch(TAG_RE, tag):
         raise UpdateError("the release has a version FrameMedic doesn't recognise")
+    for a in (exe, sha, setup, setup_sha):       # each file only from its own name in this release
+        if a and a.get("browser_download_url") != asset_url(tag, a.get("name") or ""):
+            raise UpdateError("unexpected download address in the release")
     info = {"version": tag.lstrip("vV"), "tag": tag,
             # a beta by its version, whatever the release says (a beta marked as a final release is still a beta)
             "prerelease": bool(data.get("prerelease")) or "-" in tag,
@@ -182,7 +208,11 @@ def pending_update() -> dict | None:
         return None
     if st.get("skipped") == info["version"] or not is_newer(info["version"]) or info["version"] in SUPERSEDED:
         return None
-    if info.get("prerelease"):
+    try:
+        _bound(info, "exe")                       # saved by an earlier version: still only this release's files
+    except UpdateError:
+        return None
+    if info.get("prerelease") or "-" in str(info["version"]):
         try:
             from . import settings as settings_mod
             if not settings_mod.load()["updates"].get("include_betas"):
@@ -213,17 +243,13 @@ def download(info: dict, progress=None, cancel: threading.Event | None = None, o
     opener = opener or _get
     import tempfile
     d = tempfile.mkdtemp(prefix="update-", dir=paths.sub("updates"))
+    url, sha_url = _bound(info, kind)            # exactly this release's file of that kind
     if kind == "setup":
-        url, sha_url, size = info["setup_url"], info["setup_sha_url"], info.get("setup_size")
+        size = info.get("setup_size")
         dest = os.path.join(d, "FrameMedic-Setup.exe")             # a fixed name in a fresh folder
     else:
-        url, sha_url, size = info["exe_url"], info["sha_url"], info.get("size")
+        size = info.get("size")
         dest = os.path.join(d, "FrameMedic-Portable.exe")          # a fixed name in a fresh folder
-    if not url:
-        raise UpdateError("this release has no installer")
-    for x in (url, sha_url):           # also for update details saved earlier: only this project's releases
-        if not str(x).startswith(DOWNLOAD_PREFIX):
-            raise UpdateError("unexpected download address; nothing was changed")
     with opener(sha_url) as r:
         want = expected_sha256(r.read().decode("utf-8", "replace"))
     part = dest + ".part"
@@ -312,6 +338,8 @@ def run_setup(setup_path: str, silent: bool = True, restart_app: bool = True, ne
     restart_app, starts the new version. Like a portable update: the installed FrameMedic must be the version
     that's running, and the installer the version offered and newer (unless going back was chosen)."""
     ensure_verified(setup_path)
+    if _exe_kind(setup_path) != "setup":
+        raise UpdateError("the download isn't FrameMedic's installer; nothing was changed")
     if current_exe():
         installed = _installed_version(current_exe())
         if installed != __version__:
@@ -330,6 +358,8 @@ def run_setup(setup_path: str, silent: bool = True, restart_app: bool = True, ne
         args += ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
         if restart_app:
             args.append("/RESTARTAPP=1")
+    if allow_older:                 # you chose to go back (made safe first); otherwise Setup itself refuses to put
+        args.append("/ALLOWOLDER=1")  # an older version over a newer one, checked right before it writes
     flags = 0x00000008 | 0x00000200               # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     env = dict(os.environ)
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
@@ -376,9 +406,12 @@ def apply(new_exe: str, current: str, expected_sha: str | None = None, new_versi
     every copy of FrameMedic and every Windows session."""
     if not expected_sha:
         raise UpdateError("couldn't confirm which version is installed, so nothing was changed")
-    if new_version and not allow_older and not is_newer(new_version):
+    if new_version and not allow_older and not is_newer(new_version) \
+            and not (allow_same and parse_version(new_version) == parse_version(__version__)):
         raise UpdateError(f"{new_version} isn't newer than this version ({__version__}); nothing was changed")
     ensure_verified(new_exe)
+    if _exe_kind(new_exe) != "app":
+        raise UpdateError("the download isn't the FrameMedic app; nothing was changed")
     with _UpdateLock(current):
         # the build on disk now, from its own version information: it must be the version that's running (so
         # nothing else updated it meanwhile), and the new one must be newer than it unless you chose to go back
@@ -402,6 +435,21 @@ def apply(new_exe: str, current: str, expected_sha: str | None = None, new_versi
 def _installed_version(exe: str) -> str:
     """The full version (such as 0.3.0-beta.15) a FrameMedic exe carries in its Windows version information
     (ProductVersion); "" if it can't be read."""
+    return _version_text(exe, "ProductVersion")
+
+
+def _exe_kind(exe: str) -> str:
+    """"app" for the FrameMedic app, "setup" for its installer (by their own version information), else ""."""
+    desc = _version_text(exe, "FileDescription")
+    if desc == "FrameMedic" and _version_text(exe, "OriginalFilename").lower() == "framemedic.exe":
+        return "app"
+    if desc == "FrameMedic installer":
+        return "setup"
+    return ""
+
+
+def _version_text(exe: str, field: str) -> str:
+    """One text field of a file's Windows version information (trimmed: Setup pads them); "" if unreadable."""
     try:
         import ctypes
         import ctypes.wintypes as W
@@ -423,7 +471,7 @@ def _installed_version(exe: str) -> str:
         if not ver.VerQueryValueW(buf, "\\VarFileInfo\\Translation", ctypes.byref(p), ctypes.byref(n)) or n.value < 4:
             return ""
         lang, cp = ctypes.cast(p, ctypes.POINTER(W.WORD))[0], ctypes.cast(p, ctypes.POINTER(W.WORD))[1]
-        key = f"\\StringFileInfo\\{lang:04x}{cp:04x}\\ProductVersion"
+        key = f"\\StringFileInfo\\{lang:04x}{cp:04x}\\{field}"
         if not ver.VerQueryValueW(buf, key, ctypes.byref(p), ctypes.byref(n)) or not n.value:
             return ""
         return ctypes.wstring_at(p, n.value).rstrip("\x00").strip()
@@ -935,7 +983,7 @@ def auto_install_decision(s: dict, info: dict | None, *, scan_running: bool, mod
         return "none", "automatic install is off"
     if v in SUPERSEDED or not is_newer(v):
         return "none", "not a newer release"
-    if info.get("prerelease") and not up.get("include_betas"):
+    if (info.get("prerelease") or "-" in str(info.get("version") or "")) and not up.get("include_betas"):
         return "none", "a beta, and betas are off"
     if load_state().get("skipped") == v:
         return "none", "you skipped this version"

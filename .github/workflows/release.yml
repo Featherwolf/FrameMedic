@@ -112,11 +112,19 @@ jobs:
         run: |
           $want = $env:TAG.TrimStart('v')
           foreach ($f in "dist/FrameMedic-Portable.exe", "dist/FrameMedic.exe", "dist/FrameMedic-Setup.exe") {
-            $v = (Get-Item $f).VersionInfo.ProductVersion
+            $v = "$((Get-Item $f).VersionInfo.ProductVersion)".Trim()     # Setup pads its version text
             if ($v -ne $want) { Write-Error "$f carries version '$v', not $want"; exit 1 }
           }
           if ((Get-FileHash dist/FrameMedic.exe).Hash -ne (Get-FileHash dist/FrameMedic-Portable.exe).Hash) {
             Write-Error "the portable files differ"; exit 1
+          }
+          # what Setup installs is exactly the portable app: installed here on the build machine, then compared
+          $dir = Join-Path $env:RUNNER_TEMP "setup-check"
+          $p = Start-Process -FilePath dist/FrameMedic-Setup.exe -Wait -PassThru -ArgumentList '/VERYSILENT',
+            '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', "/DIR=`"$dir`"", '/NOICONS'
+          if ($p.ExitCode -ne 0) { Write-Error "Setup failed on the build machine (exit $($p.ExitCode))"; exit 1 }
+          if ((Get-FileHash "$dir/FrameMedic.exe").Hash -ne (Get-FileHash dist/FrameMedic-Portable.exe).Hash) {
+            Write-Error "Setup installs a different FrameMedic.exe from the portable one"; exit 1
           }
 
       - name: Checksums

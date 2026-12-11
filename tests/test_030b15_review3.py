@@ -36,7 +36,7 @@ class _Home(unittest.TestCase):
 
 class TestPartB(_Home):
     def test_release_page_and_beta_status_come_from_the_version(self):
-        base = {"assets": [{"name": n, "browser_download_url": updater.DOWNLOAD_PREFIX + n}
+        base = {"assets": [{"name": n, "browser_download_url": updater.asset_url("v0.3.0-beta.16", n)}
                            for n in (updater.PORTABLE_NAME, updater.PORTABLE_NAME + ".sha256")],
                 "html_url": "file:///C:/Windows/System32/calc.exe", "prerelease": False}
         info = updater.parse_release({**base, "tag_name": "v0.3.0-beta.16"})
@@ -63,7 +63,8 @@ class TestPartB(_Home):
             return ok
         ver = mock.patch.object(updater, "_installed_version",
                                 side_effect=lambda p: updater.__version__ if p == cur else "99.9.9")
-        with mock.patch.object(updater, "ensure_verified"), ver, mock.patch.object(updater, "_hardlink", meanwhile):
+        with mock.patch.object(updater, "ensure_verified"), ver, mock.patch.object(updater, "_hardlink", meanwhile), \
+                mock.patch.object(updater, "_exe_kind", return_value="app"):
             with self.assertRaises(updater.UpdateError):
                 updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
         with open(cur, "rb") as f:

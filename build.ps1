@@ -17,6 +17,18 @@ function Write-Checksum($file) {
     return $hash
 }
 
+# Windows version numbers are four numbers, compared in order. A beta (0.3.0-beta.15) is 0.3.0.15 and the
+# release itself 0.3.0.9999, so Setup can tell which of two builds is newer (it never puts an older one over a
+# newer one by accident).
+function Get-NumericVersion([string]$ver) {
+    $parts = $ver.Split('-', 2)
+    $core = @(($parts[0].Split('.') + @('0', '0', '0'))[0..2])
+    $build = 9999
+    if ($parts.Count -gt 1) { $build = [int]($parts[1].Split('.')[-1]) }
+    if ($build -lt 1 -or $build -gt 9999 -or ($parts.Count -gt 1 -and $build -eq 9999)) { throw "unsupported version $ver" }
+    return @($core + "$build")
+}
+
 function Build-Installer {
     $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
               "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -24,7 +36,7 @@ function Build-Installer {
     if (-not (Test-Path dist\FrameMedic.exe)) { throw "dist\FrameMedic.exe is missing: build the exe first" }
     if (-not (Test-Path assets\app.ico)) { & .venv\Scripts\python.exe tools\make_icon.py }
     $v = (& .venv\Scripts\python.exe -c "import sys; sys.path.insert(0,'src'); import framemedic; print(framemedic.__version__)").Trim()
-    $vn = ($v.Split('-')[0].Split('.') + @('0','0','0','0'))[0..3] -join '.'
+    $vn = (Get-NumericVersion $v) -join '.'
     & $iscc /Q "/DAppVersion=$v" "/DAppVersionNumeric=$vn" installer\FrameMedic.iss
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
     $h = Write-Checksum "dist\FrameMedic-Setup.exe"
@@ -48,9 +60,7 @@ if (-not $SkipTests) {
 
 & $py tools\make_icon.py
 $ver = (& $py -c "import sys; sys.path.insert(0,'src'); import framemedic; print(framemedic.__version__)").Trim()
-# Windows version numbers are four numbers: a beta (0.2.0-beta.1) uses its release's numbers (0.2.0.0)
-$core = $ver.Split('-')[0]
-$v4 = ($core.Split('.') + @('0','0','0','0'))[0..3] -join ','
+$v4 = (Get-NumericVersion $ver) -join ','         # see Get-NumericVersion
 $name = (& $py -c "import sys; sys.path.insert(0,'src'); import framemedic; print(framemedic.APP_NAME)").Trim()
 @"
 VSVersionInfo(

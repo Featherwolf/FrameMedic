@@ -132,6 +132,7 @@ class TestUpdates(_Home):
         open(setup, "wb").close()
         with mock.patch.object(updater, "ensure_verified"), \
                 mock.patch.object(updater, "current_exe", return_value="C:\\Apps\\FrameMedic.exe"), \
+                mock.patch.object(updater, "_exe_kind", return_value="setup"), \
                 mock.patch.object(updater.subprocess, "Popen") as popen:
             for installed, candidate, kw in (("9.9.9", "99.0.0", {}),                     # another update ran
                                              (updater.__version__, "99.0.1", {"new_version": "99.0.0"}),
@@ -147,7 +148,7 @@ class TestUpdates(_Home):
         popen.assert_called_once()
 
     def test_a_release_version_is_a_version(self):
-        base = {"assets": [{"name": n, "browser_download_url": updater.DOWNLOAD_PREFIX + n}
+        base = {"assets": [{"name": n, "browser_download_url": updater.asset_url("v0.3.0-beta.16", n)}
                            for n in (updater.PORTABLE_NAME, updater.PORTABLE_NAME + ".sha256")]}
         for bad in ("v1.2.3\\..\\..\\x", "v1.2", "1.2.3; rm", "v1.2.3-beta.1/x"):
             with self.assertRaises(updater.UpdateError):
