@@ -33,7 +33,7 @@
   the old one is kept as a backup, so the exe you start is never missing or half-copied; on drives that can't
   (FAT32, some network drives) nothing is changed and *Save to Downloads* is offered. An update only replaces
   the version this copy started as, read from the installed exe itself (an update offered before another one
-  installed a newer version never replaces it), never installs an older version unless you chose it, runs one at a time for each exe across
+  installed a newer version never replaces it), and only with a download whose own version is the one offered, never installs an older version unless you chose it, runs one at a time for each exe across
   Windows sessions, and *Skip this version* is never undone by a check running at the same moment. `FrameMedic.exe update` never goes back to an older version
   (going back is in About > *Install another version*, which makes it safe first).
 - **Settings, grouped by what you'd do together.** Five tabs: **Schedule** (active hours, speed and load,
