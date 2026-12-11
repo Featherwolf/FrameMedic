@@ -307,6 +307,18 @@ class TestBadServerReplies(unittest.TestCase):
             c.media_problems([r"D:\TV"], min_age_hours=0)
         self.assertFalse(c.last_complete)
 
+    def test_a_short_or_odd_count_is_not_a_complete_answer(self):
+        c = clients.MediaBrowser("jellyfin", "http://127.0.0.1:1", "k", [("/tv", r"D:\TV")])
+        users = [{"Id": "abc", "Policy": {"IsAdministrator": True}}]
+        for page in ({"Items": [], "TotalRecordCount": 5}, {"Items": [], "TotalRecordCount": "lots"},
+                     {"Items": [], "TotalRecordCount": None}, {"Items": [], "TotalRecordCount": -1}):
+            with mock.patch.object(c, "get", side_effect=lambda path, page=page, **k: users if path == "/Users" else page):
+                with self.assertRaises(clients.ApiError, msg=page):
+                    c.media_problems([r"D:\TV"])
+        with mock.patch.object(c, "get", side_effect=AssertionError("asked the server")):
+            with self.assertRaises(clients.ApiError):
+                c.media_problems([r"D:\TV"], stop=lambda: True)    # stopped before anything was asked
+
     def test_stop_ends_the_read(self):
         c = clients.MediaBrowser("jellyfin", "http://127.0.0.1:1", "k")
         with mock.patch.object(c, "get", return_value=[]):

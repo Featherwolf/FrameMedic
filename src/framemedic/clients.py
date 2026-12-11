@@ -533,6 +533,8 @@ class MediaBrowser:
         (Stop, or the run's time is up) ends it with an error, so the caller keeps the earlier flags."""
         import datetime as _dt
         rootkeys = [key_of(r) + os.sep for r in roots]
+        if stop and stop():
+            raise ApiError(f"stopped before {self.name}'s library was read")
         uid = self._user_id()
         if self.kind == "emby" and not uid:
             raise ApiError("Emby has no user to read the library as")
@@ -551,10 +553,10 @@ class MediaBrowser:
                 raise ApiError(f"{self.name} sent a library page FrameMedic couldn't read")
             items = page["Items"]
             if total is None:                     # the first answer's count: a growing count can't loop forever
-                try:
-                    total = max(0, int(page.get("TotalRecordCount") or 0))
-                except (TypeError, ValueError):
-                    total = 0
+                count = page.get("TotalRecordCount")
+                if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                    raise ApiError(f"{self.name} sent a library count FrameMedic couldn't read")
+                total = count
             for it in items:
                 try:
                     k, why = self._problem(it, cutoff, rootkeys)
@@ -564,7 +566,11 @@ class MediaBrowser:
                 if k:
                     out[k] = why
             start += len(items)
-            if not items or start >= total:
+            if not items and start < total:       # ended early: not the whole library
+                raise ApiError(f"{self.name} stopped sending its library part-way")
+            if start >= total:
+                if stop and stop():
+                    raise ApiError(f"stopped before {self.name}'s library was read")
                 return out
         raise ApiError(f"{self.name}'s library didn't end after {self.MAX_PAGES} pages")
 
