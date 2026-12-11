@@ -87,40 +87,45 @@ def set_secret(name: str, value: str) -> None:
         raise OSError(ctypes.get_last_error(), "could not save to Windows Credential Manager")
 
 
-def get_secret(name: str) -> str:
+def get_secret(name: str, strict: bool = False) -> str:
+    """The saved value, or "" if there is none. strict: any failure other than "there's no such entry" raises
+    VaultError (an unreadable vault is never taken for an empty one)."""
     if _memory_only():
         return _memory.get(name, "")
     p = ctypes.POINTER(CREDENTIALW)()
     if not _adv.CredReadW(_target(name), CRED_TYPE_GENERIC, 0, ctypes.byref(p)):
+        err = ctypes.get_last_error()
+        if strict and err != 1168:                 # 1168: there's no such entry
+            raise VaultError(f"Credential Manager couldn't be read (error {err})")
         return ""
     try:
         c = p.contents
         if not c.CredentialBlobSize:
             return ""
         raw = ctypes.string_at(c.CredentialBlob, c.CredentialBlobSize)
-        return raw.decode("utf-16-le")
+        try:
+            return raw.decode("utf-16-le")
+        except UnicodeDecodeError:
+            if strict:
+                raise VaultError("a saved entry couldn't be read") from None
+            return ""
     finally:
         _adv.CredFree(p)
 
 
+def every_key_strict(name: str) -> list[str]:
+    """Every key saved under name, where this version and earlier versions keep it, each read once and
+    strictly (for removing them from an export: a read that fails stops it)."""
+    out = []
+    for target in (_v2(name), name):
+        raw = get_secret(target, strict=True)
+        if raw:
+            out.append(_unpack(raw)[0])
+    return out
+
+
 class VaultError(OSError):
     pass
-
-
-def check_readable(name: str) -> None:
-    """Raises VaultError if Credential Manager can't be read for this entry (as opposed to there being none)."""
-    if _memory_only():
-        return
-    for target in (_target(name), _target(_v2(name)) if "_v2" in globals() else None):
-        if not target:
-            continue
-        p = ctypes.POINTER(CREDENTIALW)()
-        if _adv.CredReadW(target, CRED_TYPE_GENERIC, 0, ctypes.byref(p)):
-            _adv.CredFree(p)
-            continue
-        err = ctypes.get_last_error() if hasattr(ctypes, "get_last_error") else 0
-        if err not in (0, 1168):                 # 1168: there's no such entry
-            raise VaultError(f"Credential Manager couldn't be read (error {err})")
 
 
 def delete_secret(name: str) -> None:

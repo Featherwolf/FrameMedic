@@ -127,6 +127,12 @@ def _redact(text: str, headers: dict) -> str:
     return scrub_credentials(scrub(text, *parts))
 
 
+_API_WORDS = {"api", "v1", "v2", "v3", "system", "status", "config", "mediamanagement", "rootfolder", "series",
+              "movie", "queue", "episode", "episodefile", "moviefile", "monitor", "editor", "command", "history",
+              "failed", "identity", "library", "sections", "all", "refresh", "sessions", "emby", "info", "users",
+              "items", "virtualfolders", "blocklist"}
+
+
 def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 60):
     data = None
     h = {"Accept": "application/json", **headers}
@@ -134,13 +140,10 @@ def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 
         data = json.dumps(body).encode()
         h["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=h, method=method)
-    # the request as FrameMedic names it: the path's fixed words only (an ID, which a server's answer may have
-    # supplied, becomes {id})
-    secrets = [v for v in headers.values() if isinstance(v, str) and v]
-
-    def fixed(seg: str) -> bool:
-        return bool(re.fullmatch(r"[A-Za-z]{0,20}|v\d{1,2}", seg)) and not any(has_key_run(seg, v) for v in secrets)
-    where = f"{method} " + "/".join(seg if fixed(seg) else "{id}" for seg in urllib.parse.urlsplit(url).path.split("/"))
+    # the request as FrameMedic names it: only words from its own fixed list of API words; anything else in the
+    # path (an ID a server's answer supplied, a reverse proxy's path you saved) becomes {x}
+    where = f"{method} " + "/".join(seg if seg.lower() in _API_WORDS else ("" if not seg else "{x}")
+                                    for seg in urllib.parse.urlsplit(url).path.split("/"))
     try:
         with _opener.open(req, timeout=timeout) as r:
             raw = r.read()
@@ -338,7 +341,16 @@ class Arr:
 
     @_readable
     def match(self, path: str) -> dict | None:
-        """The Sonarr episode file / Radarr movie file at local `path`, or None."""
+        """The Sonarr episode file / Radarr movie file at local `path`, or None. Its label is the name of your
+        own file (or, when it's ambiguous, of its folder), never a title the server sent: a title can be any
+        text, a sign-in value of another service included, and labels go into records, notes and logs."""
+        r = self._match(path)
+        if isinstance(r, dict):
+            stem = os.path.splitext(os.path.basename(path))[0]
+            r["label"] = (os.path.basename(os.path.dirname(path)) if r.get("ambiguous") else stem) or stem
+        return r
+
+    def _match(self, path: str) -> dict | None:
         k = key_of(path)
         if self.kind == "sonarr":
             matches = [s for s in self.series() if k.startswith(key_of(self.to_local(s["path"])) + os.sep)]
@@ -531,6 +543,8 @@ class Plex:
                 continue
             if not any(key_of(loc["path"]) + os.sep in rootkeys for loc in sec.get("Location", [])):
                 continue
+            if not str(sec.get("key", "")).isdigit():
+                continue                       # a library ID is a number: anything else isn't put in a request
             typ = 1 if sec["type"] == "movie" else 4
             start, size = 0, 1000
             while True:

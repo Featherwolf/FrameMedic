@@ -241,6 +241,9 @@ def _drop_key_folders(s: dict, keys: dict | None = None) -> bool:
 
 def save(s: dict, path: str | None = None) -> None:
     path = path or paths.settings_file()
+    rep = s.get("report")
+    if isinstance(rep, dict) and isinstance(rep.get("my_sites"), list):
+        rep["my_sites"] = site_origins(rep["my_sites"])     # never a pasted RSS or API address, only its site
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(s, f, indent=2)
