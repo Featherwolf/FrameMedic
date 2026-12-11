@@ -70,6 +70,9 @@ def run_tool(cmd: list[str], timeout: float, low_priority: bool = True,
         raise Aborted()
     if not cmd or not os.path.isabs(str(cmd[0])):
         raise FileNotFoundError(f"a tool is only started from its full path, not {cmd[0] if cmd else 'nothing'}")
+    if os.name == "nt" and not str(cmd[0]).lower().endswith(".exe"):
+        # a .cmd/.bat would be run by the command shell, which reads a file name's & | ^ as commands
+        raise FileNotFoundError(f"a tool must be a program (.exe), not {os.path.basename(str(cmd[0]))}")
     flags = 0
     if os.name == "nt":
         flags = CREATE_NO_WINDOW | (_child_priority if low_priority else 0)
@@ -269,7 +272,7 @@ def resolve_configured(name: str, configured: str) -> str:
     if not os.path.isabs(p):
         return ""                                # only a full path: a relative one depends on the current folder
     if os.path.isfile(p):
-        return p
+        return p if (os.name != "nt" or p.lower().endswith(".exe")) else ""   # a program, never a command script
     if os.path.isdir(p):
         for c in (os.path.join(p, _exe(name)), os.path.join(p, "bin", _exe(name))):
             if os.path.isfile(c):
@@ -339,6 +342,8 @@ def tool_report(tools_cfg: dict, check_versions: bool = True) -> dict[str, dict]
         if configured and not custom:
             expanded = os.path.expandvars(os.path.expanduser(configured.strip().strip('"')))
             problem = (f"{configured} isn't a full path; choose {_exe(n)} again" if not os.path.isabs(expanded)
+                       else f"{configured} isn't a program: choose {_exe(n)} itself (a .cmd or .bat wrapper isn't "
+                            "used)" if os.name == "nt" and os.path.isfile(expanded)
                        else f"{configured} doesn't contain {_exe(n)}")
         elif custom and check_versions and not version:
             problem = f"{custom} didn't run"

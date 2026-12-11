@@ -8,6 +8,7 @@ Each disk ends up as: healthy | warning | failing | unknown, with a short human 
 from __future__ import annotations
 
 import json
+import re
 import logging
 
 from .proc import run_tool, system_powershell
@@ -39,33 +40,53 @@ def _windows_disks() -> list[dict]:
     except Exception:                            # noqa: BLE001
         rel = {}
     out = []
-    for d in disks:
-        did = str(d.get("DeviceId"))
-        r = rel.get(did, {})
-        health = str(d.get("HealthStatus") or "")
+    for d in disks if isinstance(disks, list) else [disks]:
+        if not isinstance(d, dict):
+            continue
+        did = _text(d.get("DeviceId"))
+        # what decides the status first: a failure Windows reports is kept whatever else here is malformed
+        health = _text(d.get("HealthStatus")).lower()
+        op = d.get("OperationalStatus")
+        ops = " ".join(_text(x) for x in op) if isinstance(op, list) else _text(op)
         status, notes = "healthy", []
-        if health.lower() in ("unhealthy", "2"):
+        if health in ("unhealthy", "2") or re.search(r"(?i)predictive failure|\bfailed\b", ops):
             status = "failing"
-            notes.append("Windows reports the disk as unhealthy")
-        elif health.lower() in ("warning", "1"):
+            notes.append("Windows reports the disk as " + ("unhealthy" if health in ("unhealthy", "2")
+                                                            else f"'{ops.strip()[:40]}'"))
+        elif health in ("warning", "1"):
             status = "warning"
             notes.append("Windows reports a warning")
-        unc = r.get("ReadErrorsUncorrected")
-        if unc:
-            status = "warning" if status == "healthy" else status
-            notes.append(f"{unc} uncorrected read errors")
-        temp = r.get("Temperature")
-        if temp and temp >= 55:
-            status = "warning" if status == "healthy" else status
-            notes.append(f"running hot ({temp} C)")
-        if not r:
-            notes.append("detailed counters need administrator rights")
-        out.append({"disk": f"Disk {did}", "model": (d.get("FriendlyName") or "").strip(),
-                    "serial": (d.get("SerialNumber") or "").strip(), "status": status,
-                    "temperature": temp, "power_on_hours": r.get("PowerOnHours"),
-                    "size": d.get("Size"), "source": "Windows",
+        temp = hours = None
+        try:                                     # optional details
+            r = rel.get(did, {})
+            unc = _num(r.get("ReadErrorsUncorrected"))
+            if unc:
+                status = "warning" if status == "healthy" else status
+                notes.append(f"{unc:g} uncorrected read errors")
+            temp = _num(r.get("Temperature"))
+            if temp and temp >= 55:
+                status = "warning" if status == "healthy" else status
+                notes.append(f"running hot ({temp:g} C)")
+            hours = _num(r.get("PowerOnHours"))
+            if not r:
+                notes.append("detailed counters need administrator rights")
+        except Exception:                        # noqa: BLE001
+            pass
+        out.append({"disk": f"Disk {did}", "model": _text(d.get("FriendlyName")).strip(),
+                    "serial": _text(d.get("SerialNumber")).strip(), "status": status,
+                    "temperature": temp, "power_on_hours": hours,
+                    "size": _num(d.get("Size")), "source": "Windows",
                     "detail": "; ".join(notes) or "no problems reported"})
     return out
+
+
+def _text(v) -> str:
+    return v if isinstance(v, str) else ("" if v is None else str(v))
+
+
+def _num(v):
+    """A number from a report, or None (never an exception)."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
 def _smartctl_disks(smartctl: str) -> list[dict] | None:
@@ -77,10 +98,12 @@ def _smartctl_disks(smartctl: str) -> list[dict] | None:
     if not devs:
         return None
     results = []
-    for dev in devs:
-        name = dev.get("name")
-        args = [smartctl, "-a", "-j"] + (["-d", dev["type"]] if dev.get("type") else []) + [name]
-        try:
+    for dev in devs if isinstance(devs, list) else []:
+        try:                                     # each listed device on its own
+            name = dev.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            args = [smartctl, "-a", "-j"] + (["-d", dev["type"]] if isinstance(dev.get("type"), str) else []) + [name]
             rc, out, err, to = run_tool(args, 90, low_priority=False, abortable=False)
             j = json.loads(out)
         except Exception:                        # noqa: BLE001 - this disk only: the others keep their results
@@ -96,23 +119,44 @@ def _smartctl_disks(smartctl: str) -> list[dict] | None:
 
 
 def classify_smartctl(name: str, j: dict) -> dict:
-    attrs = {a.get("id"): a for a in (j.get("ata_smart_attributes") or {}).get("table", [])}
-
-    def raw(i):
-        a = attrs.get(i)
-        return (a.get("raw") or {}).get("value", 0) if a else 0
-
-    realloc, pending, offline, crc = raw(5), raw(197), raw(198), raw(199)
-    passed = (j.get("smart_status") or {}).get("passed")
-    nv = j.get("nvme_smart_health_information_log") or {}
-    temp = (j.get("temperature") or {}).get("current")
+    def section(k):
+        v = j.get(k)
+        return v if isinstance(v, dict) else {}
+    # what decides the status first: a failure the drive reports is kept whatever else here is malformed
+    passed = section("smart_status").get("passed")
+    nv = section("nvme_smart_health_information_log")
     status, notes = "healthy", []
     if passed is False:
         status = "failing"
         notes.append("SMART overall-health self-assessment FAILED")
-    if nv.get("critical_warning"):
+    if _num(nv.get("critical_warning")):
         status = "failing"
         notes.append(f"NVMe critical warning {nv['critical_warning']}")
+    temp = None
+    try:                                         # optional details
+        status, temp = _smartctl_details(j, nv, status, notes)
+    except Exception:                            # noqa: BLE001
+        pass
+    if passed is None and not nv and status != "failing":
+        status = "unknown"
+        notes.append("SMART not available for this device")
+    return {"disk": name, "model": _text(j.get("model_name") or j.get("model_family")),
+            "serial": _text(j.get("serial_number")), "status": status, "temperature": temp,
+            "power_on_hours": _num(section("power_on_time").get("hours")),
+            "size": _num(section("user_capacity").get("bytes")), "source": "smartctl",
+            "detail": "; ".join(notes) or "no problems reported"}
+
+
+def _smartctl_details(j: dict, nv: dict, status: str, notes: list) -> tuple[str, object]:
+    table = (j.get("ata_smart_attributes") or {}).get("table", [])
+    attrs = {a.get("id"): a for a in table if isinstance(a, dict)}
+
+    def raw(i):
+        a = attrs.get(i)
+        return _num(((a.get("raw") or {}).get("value", 0)) if a else 0) or 0
+
+    realloc, pending, offline, crc = raw(5), raw(197), raw(198), raw(199)
+    temp = _num((j.get("temperature") or {}).get("current"))
     if realloc and realloc > 100:
         status = "failing" if status != "failing" else status
         notes.append(f"{realloc} reallocated sectors")
@@ -126,23 +170,16 @@ def classify_smartctl(name: str, j: dict) -> dict:
     if crc:
         status = "warning" if status == "healthy" else status
         notes.append(f"{crc} interface CRC errors (often a cable)")
-    if nv.get("media_errors"):
+    if _num(nv.get("media_errors")):
         status = "warning" if status == "healthy" else status
         notes.append(f"{nv['media_errors']} NVMe media errors")
-    if nv.get("percentage_used", 0) >= 90:
+    if (_num(nv.get("percentage_used")) or 0) >= 90:
         status = "warning" if status == "healthy" else status
         notes.append(f"{nv['percentage_used']}% of rated endurance used")
     if temp and temp >= 55:
         status = "warning" if status == "healthy" else status
         notes.append(f"running hot ({temp} C)")
-    if passed is None and not nv:
-        status = "unknown"
-        notes.append("SMART not available for this device")
-    return {"disk": name, "model": j.get("model_name") or j.get("model_family") or "",
-            "serial": j.get("serial_number") or "", "status": status, "temperature": temp,
-            "power_on_hours": (j.get("power_on_time") or {}).get("hours"),
-            "size": (j.get("user_capacity") or {}).get("bytes"), "source": "smartctl",
-            "detail": "; ".join(notes) or "no problems reported"}
+    return status, temp
 
 
 _SEVERITY = {"unknown": 0, "healthy": 1, "warning": 2, "failing": 3}
@@ -188,21 +225,40 @@ def scan(smartctl: str = "") -> list[dict]:
 
 
 def record(con, disks: list[dict]) -> None:
+    """Save one scan, whole or not at all (a half-saved scan could hide a failing disk from the brake)."""
+    con.execute("SAVEPOINT drive_scan")
+    try:
+        _record_rows(con, disks)
+    except BaseException:
+        con.execute("ROLLBACK TO drive_scan")
+        con.execute("RELEASE drive_scan")
+        raise
+    con.execute("RELEASE drive_scan")
+    con.commit()
+
+
+def _record_rows(con, disks: list[dict]) -> None:
     t = now()
     for d in disks:
-        detail = d["detail"]
+        if not isinstance(d, dict):
+            continue
+        detail = _text(d.get("detail"))
         extra = []
-        if d.get("size"):
-            extra.append(human_size(d["size"]))
-        if d.get("temperature"):
-            extra.append(f"{d['temperature']} C")
-        if d.get("power_on_hours"):
-            extra.append(f"{d['power_on_hours']:,} h on")
+        try:                                     # optional details: never a reason to lose the status
+            if _num(d.get("size")):
+                extra.append(human_size(d["size"]))
+            if _num(d.get("temperature")):
+                extra.append(f"{d['temperature']:g} C")
+            if _num(d.get("power_on_hours")):
+                extra.append(f"{d['power_on_hours']:,.0f} h on")
+        except Exception:                        # noqa: BLE001
+            extra = []
+        status = d.get("status") if d.get("status") in _SEVERITY else "unknown"
+        src = _text(d.get("source"))
         con.execute("INSERT INTO drive_health(at,disk,model,serial,status,detail) VALUES(?,?,?,?,?,?)",
-                    (t, d["disk"], d["model"], d["serial"], d["status"],
-                     detail + (f" [{', '.join(extra)}; {d.get('source', '')}]" if extra else f" [{d.get('source', '')}]")))
+                    (t, _text(d.get("disk")), _text(d.get("model")), _text(d.get("serial")), status,
+                     detail + (f" [{', '.join(extra)}; {src}]" if extra else f" [{src}]")))
     con.execute("DELETE FROM drive_health WHERE at < ?", (t - 400 * 86400,))
-    con.commit()
 
 
 def latest(con) -> list[dict]:
