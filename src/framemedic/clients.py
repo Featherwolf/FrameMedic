@@ -140,6 +140,9 @@ def release_page_url(url) -> str | None:
     host = (u.hostname or "").lower().rstrip(".")
     if u.scheme.lower() not in ("http", "https") or not host or u.username is not None or u.password is not None:
         return None
+    if ":" not in host and (len(host) > 253 or not all(re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", part)
+                                                         for part in host.split("."))):
+        return None
     try:
         ip = ipaddress.ip_address(host)
         if not ip.is_global:
@@ -366,9 +369,11 @@ class Arr:
             return (f"{self.name} has no download record for this file (its history may have been cleaned up, "
                     "or the file was imported by hand), so FrameMedic can't tell where it came from.")
         data = grab.get("data") or {}
-        indexer = safe_field(data.get("indexer"), "", NAME_RE)
-        return {"title": release_title(grab.get("sourceTitle")), "indexer": indexer,
-                "url": release_page_url(data.get("nzbInfoUrl") or data.get("infoUrl"))}
+        title = release_title(grab.get("sourceTitle"))
+        url = release_page_url(data.get("nzbInfoUrl") or data.get("infoUrl"))
+        return {"title": "" if has_key_run(title, self._key) else title,
+                "indexer": safe_field(data.get("indexer"), self._key, NAME_RE),
+                "url": None if (url is None or has_key_run(url, self._key)) else url}
 
 
 class Plex:

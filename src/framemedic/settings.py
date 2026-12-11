@@ -44,6 +44,8 @@ DEFAULTS: dict = {
     # Jellyfin / Emby: read-only, like Plex. paths: [{"server": its library folder, "local": the same on this PC}]
     "jellyfin": {"enabled": False, "url": "http://127.0.0.1:8096", "flag_unanalysed": True, "paths": []},
     "emby": {"enabled": False, "url": "http://127.0.0.1:8096", "flag_unanalysed": True, "paths": []},
+    # Report broken download opens release pages only on sites you've allowed (host names)
+    "report": {"sites": []},
     # FrameMedic active hours: runs start at start_at; with an end_at ("" = none) work pauses at
     # end_at and resumes at the next start. Windows may cross midnight (e.g. 22:00-06:00).
     "schedule": {

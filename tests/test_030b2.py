@@ -241,6 +241,16 @@ class TestReleaseLinkAndName(unittest.TestCase):
         for bad in ("https://x.example/dl?apikey=1", "name?r=abc", "a\nb", "x" * 400, None, "", "www.site.example"):
             self.assertEqual(clients.release_title(bad), "", bad)
 
+    def test_nothing_sharing_the_arr_key_is_offered(self):
+        arr = clients.Arr("radarr", "http://127.0.0.1:1", KEY, [("/movies", r"D:\Movies")], "Radarr", "c1")
+        hist = [{"eventType": "grabbed", "downloadId": "D", "sourceTitle": f"Film.2020.{KEY[:10]}.1080p-GRP",
+                 "data": {"indexer": f"Idx{KEY[2:12]}", "nzbInfoUrl": f"https://idx.example/details/{KEY[:12]}"}},
+                {"eventType": "downloadFolderImported", "downloadId": "D",
+                 "data": {"importedPath": "/movies/Film (2020)/Film.mkv"}}]
+        with mock.patch.object(arr, "call", return_value=hist):
+            r = arr.release_of(r"D:\Movies\Film (2020)\Film.mkv", 5, [5])
+        self.assertEqual(r, {"title": "", "indexer": "", "url": None})
+
     def test_a_download_link_in_the_page_field_is_never_offered(self):
         arr = clients.Arr("radarr", "http://127.0.0.1:1", "k", [("/movies", r"D:\Movies")], "Radarr", "c1")
         hist = [{"eventType": "grabbed", "downloadId": "D", "sourceTitle": "https://jackett.example/dl/x?jackett_apikey=1",

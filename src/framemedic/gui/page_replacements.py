@@ -317,16 +317,29 @@ class ReplacementsPage(QWidget):
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices, QGuiApplication
         import urllib.parse
+        from .. import settings as settings_mod
         text = f"Release: {r['title'] or '(no usable name recorded)'}\nFrom: {r['indexer'] or '(not recorded)'}\n\n"
-        if r["url"]:
-            u = urllib.parse.urlsplit(r["url"])
-            text += f"Opens the release's page on {u.scheme}://{u.netloc}"     # the site, not the full link
+        host = (urllib.parse.urlsplit(r["url"]).hostname or "") if r["url"] else ""
+        sites = settings_mod.load().get("report", {}).get("sites") or []
+        allowed = bool(host) and host in sites
+        if r["url"] and allowed:
+            text += f"Opens the release's page on {host}."               # the site, not the full link
+        elif r["url"]:
+            text += (f"FrameMedic hasn't opened release pages on {host} before. Only allow it if it's an indexer "
+                     "or tracker you use.")
         else:
             text += ("There's no release page FrameMedic can safely open. Search for the release name on the "
                      "indexer or tracker to report it.")
-        options = (["Open release page"] if r["url"] else []) + (["Copy release name"] if r["title"] else [])
+        opener = ("Open release page" if allowed else f"Allow {host} and open") if r["url"] else None
+        options = ([opener] if opener else []) + (["Copy release name"] if r["title"] else [])
         pick = choose(self, "Report broken download", text, options, plain=True)
-        if pick is not None and options[pick] == "Open release page":
+        if pick is not None and options[pick] == opener:
+            if not allowed:                                            # remembered: you allowed this site
+                s = settings_mod.load()
+                s.setdefault("report", {}).setdefault("sites", [])
+                if host not in s["report"]["sites"]:
+                    s["report"]["sites"].append(host)
+                settings_mod.save(s)
             QDesktopServices.openUrl(QUrl(r["url"]))
         elif pick is not None:
             QGuiApplication.clipboard().setText(r["title"])
