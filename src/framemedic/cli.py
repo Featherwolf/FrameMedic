@@ -344,7 +344,7 @@ def cmd_update(a):
         sys.exit("running from source: update with git pull")
     if updater.install_dir() and info.get("setup_url"):
         path = updater.download(info, lambda d, t: None, kind="setup")
-        updater.run_setup(path, silent=True, restart_app=False)
+        updater.run_setup(path, silent=True, restart_app=False, new_version=info.get("version"))
         print(f"started the {info['version']} installer (it closes FrameMedic, updates it and finishes on its own)")
         return
     path = updater.download(info, lambda d, t: None)

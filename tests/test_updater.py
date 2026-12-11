@@ -122,7 +122,7 @@ class TestDownload(unittest.TestCase):
         info = updater.parse_release(data)
         payload = b"setup bytes"
         p = updater.download(info, opener=self._opener(payload, hashlib.sha256(payload).hexdigest()), kind="setup")
-        self.assertTrue(os.path.basename(p).startswith("FrameMedic-Setup-"))
+        self.assertEqual(os.path.basename(p), "FrameMedic-Setup.exe")                 # a fixed name in a fresh folder
         with self.assertRaises(updater.UpdateError):
             updater.download(updater.parse_release(release()), kind="setup")      # no installer in release
 

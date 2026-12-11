@@ -48,6 +48,8 @@ VersionInfoVersion={#AppVersionNumeric}
 ; held while setup runs: FrameMedic doesn't start a run while it exists
 SetupMutex=FrameMedicSetup,Global\FrameMedicSetup
 VersionInfoProductName=FrameMedic
+; the full version (with -beta.N), which FrameMedic checks before it runs this installer
+VersionInfoProductVersion={#AppVersion}
 VersionInfoDescription=FrameMedic installer
 
 [Tasks]

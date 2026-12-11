@@ -36,6 +36,10 @@ class UpdateError(RuntimeError):
     pass
 
 
+class PublishError(UpdateError):
+    """The new version was checked and is fine, but couldn't be put in place here (Save to Downloads can help)."""
+
+
 def parse_version(v: str) -> tuple:
     """(major, minor, patch, pre) where pre sorts a beta before its final release: 0.2.0-beta.1 < 0.2.0."""
     v = (v or "").lstrip("vV")
@@ -90,7 +94,10 @@ def parse_release(data: dict) -> dict:
     for a in (exe, sha, setup, setup_sha):
         if a and not str(a.get("browser_download_url", "")).startswith(DOWNLOAD_PREFIX):
             raise UpdateError("unexpected download address in the release")
-    info = {"version": data.get("tag_name", "").lstrip("vV"), "tag": data.get("tag_name", ""),
+    tag = data.get("tag_name") or ""
+    if not isinstance(tag, str) or not re.fullmatch(r"v?\d{1,4}\.\d{1,4}\.\d{1,4}(-[a-z]{1,10}\.\d{1,4})?", tag):
+        raise UpdateError("the release has a version FrameMedic doesn't recognise")
+    info = {"version": tag.lstrip("vV"), "tag": tag,
             "prerelease": bool(data.get("prerelease")),
             "notes": data.get("body") or "", "published": data.get("published_at", ""),
             "exe_url": exe["browser_download_url"], "sha_url": sha["browser_download_url"],
@@ -195,10 +202,10 @@ def download(info: dict, progress=None, cancel: threading.Event | None = None, o
     d = tempfile.mkdtemp(prefix="update-", dir=paths.sub("updates"))
     if kind == "setup":
         url, sha_url, size = info["setup_url"], info["setup_sha_url"], info.get("setup_size")
-        dest = os.path.join(d, f"FrameMedic-Setup-{info['version']}.exe")
+        dest = os.path.join(d, "FrameMedic-Setup.exe")             # a fixed name in a fresh folder
     else:
         url, sha_url, size = info["exe_url"], info["sha_url"], info.get("size")
-        dest = os.path.join(d, f"FrameMedic-{info['version']}.exe")
+        dest = os.path.join(d, "FrameMedic-Portable.exe")          # a fixed name in a fresh folder
     if not url:
         raise UpdateError("this release has no installer")
     for x in (url, sha_url):           # also for update details saved earlier: only this project's releases
@@ -285,11 +292,26 @@ def install_dir() -> str | None:
     return None
 
 
-def run_setup(setup_path: str, silent: bool = True, restart_app: bool = True) -> None:
+def run_setup(setup_path: str, silent: bool = True, restart_app: bool = True, new_version: str | None = None,
+              allow_older: bool = False, allow_same: bool = False) -> None:
     """Start the installer as its own process. Silent mode shows only a progress window; it closes the
     running FrameMedic, upgrades it in place (keeping settings and the scheduled task) and, with
-    restart_app, starts the new version."""
+    restart_app, starts the new version. Like a portable update: the installed FrameMedic must be the version
+    that's running, and the installer the version offered and newer (unless going back was chosen)."""
     ensure_verified(setup_path)
+    if current_exe():
+        installed = _installed_version(current_exe())
+        if installed != __version__:
+            raise UpdateError(f"the installed FrameMedic is {installed or 'an unknown version'}, not {__version__} "
+                              "that is running; nothing was changed")
+        candidate = _installed_version(setup_path)
+        if not candidate or (new_version and candidate != new_version):
+            raise UpdateError(f"the installer is {candidate or 'an unknown version'}, not {new_version or 'a known one'}; "
+                              "nothing was changed")
+        older = parse_version(candidate) < parse_version(installed)
+        same = parse_version(candidate) == parse_version(installed)
+        if not allow_older and (older or (same and not allow_same)):
+            raise UpdateError(f"{candidate} isn't newer than the installed {installed}; nothing was changed")
     args = [setup_path]
     if silent:
         args += ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
@@ -567,8 +589,8 @@ def _apply(new_exe: str, current: str, expected_sha: str) -> str:
     #    (FAT32, some network drives, Windows before 10 1709), nothing is changed: use Save to Downloads.
     if not _hardlink(current, old):
         give_back()
-        raise UpdateError("this folder can't be updated in place (its drive can't keep a second name for the exe); "
-                          "nothing was changed. Use Save to Downloads and replace the exe by hand")
+        raise PublishError("this folder can't be updated in place (its drive can't keep a second name for the exe); "
+                           "nothing was changed. Use Save to Downloads and replace the exe by hand")
     try:
         _atomic_replace(staged, current)
     except OSError as e:
@@ -577,8 +599,8 @@ def _apply(new_exe: str, current: str, expected_sha: str) -> str:
         except OSError:
             pass
         give_back()
-        raise UpdateError(f"Windows couldn't replace the exe in one step ({e}); nothing was changed. Use Save to "
-                          "Downloads and replace the exe by hand") from None
+        raise PublishError(f"Windows couldn't replace the exe in one step ({e}); nothing was changed. Use Save to "
+                           "Downloads and replace the exe by hand") from None
     if os.path.exists(new_exe):                  # copied across drives: the download is no longer needed
         try:
             os.remove(new_exe)

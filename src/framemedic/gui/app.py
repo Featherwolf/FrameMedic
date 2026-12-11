@@ -545,7 +545,7 @@ class MainWindow(QMainWindow):
             if not info.get("setup_url"):
                 raise updater.UpdateError("the latest release has no installer yet")
             path = updater.download(info, kind="setup")
-            updater.run_setup(path, silent=False)
+            updater.run_setup(path, silent=False, new_version=info.get("version"), allow_same=True)
             return info["version"]
 
         def done(v):
@@ -987,7 +987,7 @@ class MainWindow(QMainWindow):
             if mode == "setup":
                 lock.__exit__(None, None, None)      # the installer waits for FrameMedic itself
                 lock = None
-                updater.run_setup(path, silent=True, restart_app=True)
+                updater.run_setup(path, silent=True, restart_app=True, new_version=info.get("version"))
                 self.quit_app(force=True)
                 return
             exe = updater.current_exe()

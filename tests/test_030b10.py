@@ -197,7 +197,9 @@ class TestPortableFilesAreOnlyEverTheUpdatersOwn(_Home):
             f.write(b"new")
         d = mock.MagicMock()
         d.info, d.new_exe = {"version": "99.0.0"}, src
-        with mock.patch.object(dialog_update.os.path, "expanduser", return_value=home):
+        with mock.patch.object(dialog_update.os.path, "expanduser", return_value=home), \
+                mock.patch.object(dialog_update.updater, "ensure_verified"), \
+                mock.patch.object(dialog_update.updater, "_installed_version", return_value="99.0.0"):
             try:
                 dialog_update.UpdateDialog.save_to_downloads(d)
             except Exception:
