@@ -1,0 +1,236 @@
+# FrameMedic user guide
+
+Everything the [README](../README.md) leaves out: features in full, how files are judged and ordered, updates, the command line and where things are kept.
+
+**Contents:** [Safety in detail](#safety-in-detail) · [Features](#features) · [Requirements](#requirements) · [Installing and first run](#installing-and-first-run) · [How a file is judged](#how-a-file-is-judged) · [What gets checked first](#what-gets-checked-first) · [Updates, going back and betas](#updates-going-back-and-betas) · [Uninstalling](#uninstalling) · [Where things are kept](#where-things-are-kept) · [Command line](#command-line) · [Releases and code signing](#releases-and-code-signing) · [Build from source](#build-from-source)
+
+## Safety in detail
+
+- **Report-only until you say otherwise.** Out of the box FrameMedic only reads your files. Nothing is
+  moved, deleted or replaced until you switch on Auto-replace.
+- **Brakes against a checking mistake.** A replacement that fails like the original pauses that item
+  with both copies kept; 3 or more files flagged for the same kind of error message put on the safety
+  brake; and a file judged only on error counts must fail a second, plain CPU decode before it moves.
+- **Fresh evidence before anything moves.** Before a file is replaced it must be unchanged since it
+  was checked, and a new check must find the damage again. A file that can't be read (locked, busy, a
+  share that dropped) is retried later, never counted as corrupt. A runtime shorter than expected is
+  reported, never a reason to replace.
+- **Quarantine, not delete.** A bad file is moved to quarantine before Sonarr/Radarr are asked to drop
+  it, and Sonarr/Radarr only delete a record whose file is already safe in quarantine. Restore it with
+  one click. A quarantined original is deleted only after its replacement arrived, passed a check made
+  after it arrived, and the quarantine period (14 days by default) has passed since then; never while
+  the safety brake is on, and only while the replacement is still there and good. Every permanent
+  deletion is written to a **deletion log** (Replacements > Deletion log) with what was deleted, when
+  and why. To clear quarantine sooner, tick files there and press **Ready to delete**.
+- **Folders you didn't connect stay yours.** A file in a folder that isn't connected to Sonarr/Radarr
+  (or inside one) is never sent to them, and moves to a quarantine folder on another drive never
+  overwrite anything or remove an original that changed.
+- **Limits and brakes.**
+  - A cap on replacements per night.
+  - Nothing that's already downloading is touched.
+  - A safety brake stops everything if one run suddenly finds lots of new problems (usually a drive
+    issue), and replacements pause while a disk reports it's failing.
+- **No half-measures.** If a run stops (end of active hours, Stop, crash or reboot):
+  - a file is only recorded as checked if its check finished
+  - a replacement is always completed or rolled back; if Sonarr/Radarr's answer was lost, FrameMedic
+    asks them what happened, and keeps the file in quarantine if it can't tell
+  - the next run carries on where the last one left off
+  - a library folder that's offline is skipped for that run; its files aren't forgotten
+- **Repeat offenders.** If a replacement turns out bad too, that release is blocklisted in
+  Sonarr/Radarr and the item is flagged for you.
+- **Your keys stay yours.** API keys and tokens live in Windows Credential Manager, never in a file
+  or a log, and are never sent to another address if a server redirects. FrameMedic sends no
+  telemetry (see [privacy](../CODE_SIGNING_POLICY.md#privacy)).
+
+## Features
+
+- **First-time setup.** A short wizard on first start: libraries, what happens to broken files,
+  where quarantine goes, when to check, which GPU decodes, and the tools. Run it again from Settings.
+- **With or without Sonarr/Radarr.** Connect Sonarr and Radarr to have broken files replaced, or switch
+  a connection to *scan only*, or add plain folders. Files that can't be replaced are reported, or
+  held in quarantine if you prefer; held files are never deleted.
+- **Dashboard.** Health at a glance, a per-library breakdown, problems found and fixed per night,
+  checksum and deep-check coverage, and the average time to scan a file with an estimate of how many
+  nights are left.
+- **Setup check.** Dashboard notices point out anything wrong or worth improving, each with a button
+  to the page that fixes it (tips can be dismissed). For example:
+  - a missing API key or an unreachable folder
+  - a scheduled task that's missing or points at an old copy
+  - a slow backlog, or GPU decoding switched off
+  - low disk space or a drive warning
+- **At a glance.** The sidebar lists, one per row with a coloured dot: the current or next run; each
+  connection with its library folders under it; and each drive.
+- **Run what you need.** Run now offers a full run, quick checks only, deep checks only, checksums
+  only, or a sample of random files.
+- **Act on many files at once.** Tick files on the Files page; a *Scheduled* column shows what's
+  queued for them, and nothing can be queued twice.
+- **Light or dark.** Follows Windows, or pick one in Settings.
+- **Lives in the notification area.** Closing the window keeps FrameMedic running near the clock, so a
+  scan carries on; right-click the icon to open it, run or stop a scan, or quit. The nightly run shows
+  the icon too, with its progress and a Stop option.
+- **Connection watch.** Sonarr, Radarr and Plex are checked every few minutes. If one can't be reached,
+  Connections and Replacements say why and what to check, with a **Try again** button, and a red **!**
+  marks every sidebar page that has something to fix.
+- **FrameMedic active hours.** A start time and an optional end time, even across midnight
+  (22:00–06:00). Work pauses at the end and resumes at the next start.
+- **Reports.** Export HTML, PDF or CSV (flagged files, every file, replacements, run history, junk).
+- **Connections.**
+  - Any number of Sonarr and Radarr instances, with path mapping for Docker or other machines.
+  - Optional Plex: unplayable files go first, and checks pause while Plex transcodes.
+  - Can import connections from a Kometa `config.yml`.
+- **Gentle on your PC.** GPU decoding for HD/4K on the GPU you choose (handy when a PC has an
+  onboard and a dedicated card), below-normal CPU priority, low-priority disk reads, and a
+  configurable number of files at once.
+- **Updates built in.** FrameMedic checks for new versions and installs them from the app. Each
+  download is verified against its published checksum. *What's new* shows after every update, and
+  **About > Install another version** goes back to an earlier one.
+- **Headless mode.** The same exe runs from Windows Task Scheduler or the command line.
+
+## Requirements
+
+- Windows 10 or 11
+- **FFmpeg** (ffmpeg + ffprobe) and **smartmontools** (smartctl). Neither is included:
+  - `winget install Gyan.FFmpeg`, or https://ffmpeg.org/download.html
+  - `winget install smartmontools.smartmontools`, or https://www.smartmontools.org/wiki/Download
+
+  FrameMedic finds them on PATH or in common install folders. If yours live somewhere else, set the
+  program or its folder in **Settings > Tools** (or `FrameMedic.exe tools --set ...`). Each tool is
+  test-run and its version shown. The dashboard shows a clear error, with links and a *Set location*
+  button, while either is missing.
+- To replace files: Sonarr v3/v4 and/or Radarr v3+ (API v3). Without them, FrameMedic scans plain
+  folders and reports what it finds. Plex is optional.
+
+## Installing and first run
+
+1. Download **`FrameMedic-Setup.exe`** from the [latest release](https://github.com/Featherwolf/FrameMedic/releases/latest)
+   and run it. It installs for your user account, with no admin prompt, into
+   `%LOCALAPPDATA%\Programs\FrameMedic`, and adds a Start menu shortcut and an uninstall entry. Choose
+   *Install for all users* in the first dialog if you prefer Program Files.
+   - **Prefer a portable app?** Download **`FrameMedic.exe`** instead and run it from anywhere. It
+     can be installed properly later from About.
+   - Windows SmartScreen may warn the first time while releases are unsigned: choose *More info >
+     Run anyway*, or compare the download with its published `.sha256`.
+2. The **setup wizard** opens. Add Sonarr and/or Radarr (URL + API key from *Settings > General* in
+   each), import them from a Kometa `config.yml`, or add plain folders. If Sonarr/Radarr see a folder
+   under a different path than this PC (Docker, another machine), set *Same folder on this PC* in
+   Connections. Then choose where quarantine goes, when to check and which GPU decodes.
+3. Finish with **Start a quick check of every file now**. It checks whether every file opens and has
+   video and a real length, which finds the obviously broken ones within a few hours. Deep checks and
+   checksums then continue night by night, most likely damaged files first.
+4. Look over **Dashboard** and **Files**. When you're happy with what it flags, switch **Settings >
+   Mode** to *Auto-replace*.
+
+## How a file is judged
+
+| Result | When |
+|---|---|
+| **Corrupt** | ffprobe can't make sense of a file it can read; no video stream; no or too-short duration; zero-filled data; a sample decodes nothing (even after retrying with the decoder primed); the data stops well before its stated length; or the decode errors across all samples reach the corrupt threshold (default 20) |
+| **Suspect** | errors reach the suspect threshold (default 5); a sample decodes too few frames compared with the file's own norm; a decode timed out; no audio track; Plex couldn't analyse it; shorter than Sonarr/Radarr's runtime suggests (reported only); the audio stops well before the picture; black or frozen picture, or silent audio, in most samples; or its checksum changed although the file wasn't modified |
+| **OK** | none of the above |
+
+Every threshold can be changed in Settings. The deep check samples about a minute of each file;
+the checksums cover the whole file, so once a file's checksum is taken, any later change is caught.
+Not detected: audio slightly out of sync, poor-quality or fake (upscaled) releases, and wrong
+language tracks.
+
+## What gets checked first
+
+Every file gets the quick check before any deep check starts, and new or changed files always go
+first. The deep checks are then ordered by risk, using what the quick checks already found:
+
+| Warning sign | Why it matters |
+|---|---|
+| Plex couldn't analyse it | Plex already struggled to read it |
+| The quick check found something odd | e.g. a zero-filled block or no audio track |
+| Shorter than its expected runtime | per Sonarr/Radarr |
+| Another file in the same folder is corrupt | damage tends to cluster by season or download |
+| Much lower bitrate than the rest of its folder | a common sign of a cut-off or broken copy |
+| ffprobe printed warnings | the file's structure isn't quite right |
+| The same show has corrupt files | a small nudge, after the signs above |
+
+Everything else follows, newest first. Only the order changes, not the amount of work. The dashboard
+shows how many files with warning signs are waiting. To run just the quick pass (for example right
+after setup), use **Run now > Quick check everything now**, or `FrameMedic.exe run --quick`.
+
+## Updates, going back and betas
+
+When a new version is out, a notice appears on the dashboard and an **Update to x.y** button in the
+status bar; both stay until you update or skip that version. Installed copies
+update by running the new installer quietly; portable copies swap the exe in place. FrameMedic checks
+at most once a day; you can turn that off in Settings > Updates. You can also use **About > Check
+for updates**. The wizard:
+
+1. shows what's new
+2. downloads the new exe from this repository's releases
+3. verifies it against the published SHA-256
+4. swaps it in place and restarts
+
+Settings, results and the scheduled task are kept. After an update, *What's new* lists the changes
+since the version you had.
+
+**Going back.** About > **Install another version** lists every published version with its notes and
+installs the one you pick the same verified way. Your settings and results are kept. Going back
+switches FrameMedic to Report only first (older versions don't know the newer safety rules), and the
+version you left isn't offered again as an update (a newer one is).
+
+**Beta versions.** New versions are first published as betas (pre-releases) for testing. They're
+offered only if you tick **Include beta versions** in Settings > Updates.
+
+## Uninstalling
+
+Use **Windows Settings > Apps > FrameMedic > Uninstall**. The uninstaller:
+- removes the program and its nightly scheduled task
+- asks whether to also delete your settings, results and saved API keys
+
+Media files on your library drives, including the quarantine folders, are never touched. A
+portable copy is just one file: delete it, and use `FrameMedic.exe schedule remove` first if you
+turned on automatic runs.
+
+## Where things are kept
+
+- Settings, database, logs and reports: `%LOCALAPPDATA%\FrameMedic` (set `FRAMEMEDIC_HOME` to use
+  another folder).
+- API keys and the Plex token: Windows Credential Manager, in entries named `FrameMedic:...`.
+- Quarantine: `<drive>:\FrameMedic-quarantine\<date>\...` on the same drive as each library, or one
+  folder you choose (Settings > Replacement > Quarantine). Every file has a `.json` note with its
+  original path. Restore from the **Replacements** page.
+- Deletion log: `%LOCALAPPDATA%\FrameMedic\logs\deletions.log`, also under Replacements > Deletion log.
+
+## Command line
+
+```
+FrameMedic.exe run [--only full|quick|deep|checksums] [--report-only] [--ignore-hours] [--minutes N] [--sample N] [--no-tray]
+FrameMedic.exe status
+FrameMedic.exe check "D:\TV\Show\Season 1\file.mkv"
+FrameMedic.exe export html|pdf|csv [--what flagged|all|replacements|runs|junk] [--out FILE]
+FrameMedic.exe quarantine | restore <id> | unbrake
+FrameMedic.exe ignore|replace|unmark "<path>"
+FrameMedic.exe recheck suspect corrupt
+FrameMedic.exe schedule install|remove|status
+FrameMedic.exe set-key <connection name>|plex
+FrameMedic.exe tools [--set ffmpeg=C:\ffmpeg\bin] [--clear smartctl]
+FrameMedic.exe update [--install]
+```
+
+## Releases and code signing
+
+Every release is built by [GitHub Actions](../.github/workflows/release.yml) from this repository when
+a version tag is pushed, so the exe comes straight from the public source. Free code signing through
+the SignPath Foundation is being set up. See [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md) and
+[docs/SIGNING.md](SIGNING.md). Until it's approved, releases are unsigned.
+
+## Build from source
+
+```powershell
+git clone https://github.com/Featherwolf/FrameMedic
+cd FrameMedic
+powershell -ExecutionPolicy Bypass -File build.ps1          # tests + dist\FrameMedic.exe
+powershell -ExecutionPolicy Bypass -File build.ps1 -OneDir  # folder build
+```
+
+- **Run from source:** `pip install PySide6-Essentials`, then `cd src` and `python -m framemedic`.
+- **Run the tests:** `python -B -m unittest discover -s tests`.
+- **Try it without a library:** run `python tools/demo_data.py demo-home`, then
+  `set FRAMEMEDIC_HOME=demo-home`, then start the app.
+- **Contributing:** read [docs/DEVELOPMENT.md](DEVELOPMENT.md) first. It covers the project's goals,
+  the safety rules every change must keep, testing, and how releases go from beta through review to final.
