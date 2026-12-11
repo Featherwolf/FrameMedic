@@ -133,13 +133,32 @@ class TestEveryRunsFindingsMeetTheBrake(_HomeCase):
         engine.release_brake()
         con.close()
 
-    def test_turning_on_auto_replace_counts_them_as_reviewed(self):
+    def test_an_empty_brake_file_is_still_on_and_writes_never_truncate(self):
+        from framemedic import paths
+        open(paths.brake_file(), "w").close()
+        self.assertEqual(engine.brake_message(), engine.EMPTY_BRAKE)
+        self.assertTrue(engine.release_brake(engine.EMPTY_BRAKE))
+        engine.set_brake("first\n")
+        engine.set_brake("second\n")
+        self.assertEqual(engine.brake_message(), "second")
+        self.assertFalse(os.path.exists(paths.brake_file() + ".new"))
+        engine.release_brake()
+
+    def test_a_verdict_saved_after_the_last_note_still_counts(self):
         con = store.connect()
-        self._run_row(con, "completed", ["a", "b"])
+        t0 = time.time() - 300
+        con.execute("INSERT INTO runs(started, updated, mode, stats, status) VALUES(?,?,?,?,?)",
+                    (t0, t0 + 10, "replace", '{"new_corrupt": []}', "interrupted"))
+        con.execute("INSERT INTO runs(started, ended, mode, stats, status) VALUES(?,?,?,?,?)",
+                    (t0 + 200, t0 + 250, "replace", '{"brake_checked": true}', "completed"))
+        for k, at in (("x", t0 + 30), ("y", t0 + 60)):          # after its last note, before the next run
+            con.execute("INSERT INTO files(pkey, path, verdict, hash_at) VALUES(?,?, 'corrupt', ?)", (k, k, at))
+        con.commit()
         self._limit(1)
-        engine.acknowledge_findings(con)
-        self.assertEqual(engine.check_unbraked_runs(con, engine.Context(settings.load())), 0)
-        self.assertFalse(engine.brake_message())
+        if engine.brake_message():
+            engine.release_brake()
+        self.assertEqual(engine.check_unbraked_runs(con, engine.Context(settings.load())), 2)
+        engine.release_brake()
         con.close()
 
     def test_a_cut_short_run_is_counted_from_the_database_too(self):
@@ -184,14 +203,15 @@ class TestEveryRunsFindingsMeetTheBrake(_HomeCase):
     def test_old_runs_are_marked_counted_on_upgrade(self):
         db = os.path.join(tempfile.mkdtemp(prefix="fm-v7-"), "library.db")
         con = store.connect(db)
-        con.execute("INSERT INTO runs(started, stats, status) VALUES(1, '{\"new_corrupt\": [\"a\"]}', 'completed')")
-        con.execute("INSERT INTO runs(started, stats, status) VALUES(2, '{\"new_corrupt\": [\"b\"]}', 'interrupted')")
+        con.execute("INSERT INTO runs(started, mode, stats, status) VALUES(1, 'replace', '{\"new_corrupt\": [\"a\"]}', 'completed')")
+        con.execute("INSERT INTO runs(started, mode, stats, status) VALUES(2, 'replace', '{\"new_corrupt\": [\"b\"]}', 'interrupted')")
+        con.execute("INSERT INTO runs(started, mode, stats, status) VALUES(3, 'report', '{\"new_corrupt\": [\"c\"]}', 'stopped')")
         con.execute("PRAGMA user_version=6")
         con.commit()
         con.close()
         con = store.connect(db)
         marks = {r[0]: json.loads(r[1]).get("brake_checked") for r in con.execute("SELECT status, stats FROM runs")}
-        self.assertEqual(marks, {"completed": True, "interrupted": None})
+        self.assertEqual(marks, {"completed": True, "interrupted": None, "stopped": None})   # Report only: pending
         con.close()
 
 

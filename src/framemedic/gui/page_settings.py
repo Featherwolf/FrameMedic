@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
                                QWidget)
 
 from .. import proc, scheduler, settings as settings_mod
-from .. import engine
 from . import theme
 from .widgets import FormCard, confirm, error, info, page_header, page_scroll
 from .worker import run_job
@@ -636,7 +635,6 @@ class SettingsPage(QWidget):
                            f"{s['replace']['quarantine_days']} days once a good replacement has passed its check.\n\n"
                            "Turn on auto-replace?", "Turn on"):
                 return
-            engine.acknowledge_findings()        # you've seen what earlier runs found
         settings_mod.save(s)
         sched_changed = any(s["schedule"].get(k) != old["schedule"].get(k)
                             for k in ("enabled", "start_at", "end_at", "grace_minutes", "run_when_logged_off"))
