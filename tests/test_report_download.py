@@ -48,7 +48,7 @@ class TestReleaseOf(unittest.TestCase):
         with mock.patch.object(self.arr, "call", return_value=_history(
                 "/tv/Show/Season 01/Show - S01E01.mkv", "https://indexer.example/details/abc")):
             r = self.arr.release_of(r"D:\TV\Show\Season 01\Show - S01E01.mkv", 7, [70])
-        self.assertEqual(r, {"title": "Show.S01E01.1080p.WEB-GRP", "indexer": "SomeIndexer",
+        self.assertEqual(r, {"title": "Show.S01E01.1080p.WEB-GRP", "indexer": "",   # a reply's label: never kept
                              "site": "https://indexer.example/"})
         self.assertNotIn(SECRET, json.dumps(r))
 

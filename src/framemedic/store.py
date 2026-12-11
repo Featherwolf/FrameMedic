@@ -498,9 +498,14 @@ def import_database(con, other_path: str) -> dict:
     # are never verified, purged or recovered, and keep their stage (an unsettled delete stays unsettled)
     con.execute("UPDATE actions SET imported=1, item_key='imported:'||COALESCE(item_key,''), auto_attempt=NULL, "
                 "delete_requested=NULL, delete_risk_ok=NULL WHERE id > ?", (top,))
-    con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||? "
-                "WHERE id > ? AND status NOT IN ('purged','restored','rolled_back','resolved')",
-                ("; imported from another database: check it before anything happens", top))
+    con.execute("UPDATE actions SET status='needs_attention' "
+                "WHERE id > ? AND status NOT IN ('purged','restored','rolled_back','resolved')", (top,))
+    # their text came from elsewhere: a fixed note, and the label is your own file's name
+    import os as _os
+    for r in con.execute("SELECT id, path FROM actions WHERE id > ?", (top,)).fetchall():
+        con.execute("UPDATE actions SET note=?, label=? WHERE id=?",
+                    ("imported from another database: check it before anything happens",
+                     _os.path.splitext(_os.path.basename(r[1] or ""))[0], r[0]))
     # imported files are display-only history: their verdicts never count as a check made here (no
     # replacement is verified, nothing is deleted on their word), and an imported "replace this" mark would
     # skip the fresh check, so they come in unmarked. A check made here clears the import mark.

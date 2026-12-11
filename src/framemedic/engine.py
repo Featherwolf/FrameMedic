@@ -176,10 +176,10 @@ def sync_inventory(con, ctx: Context) -> dict:
         if empty is None or empty:
             offline.append(root)
             log.warning("library folder %s is %s - skipping it this run (its files are kept as they are)",
-                        root, "not reachable" if empty is None else "empty")
+                        _root_label(root), "not reachable" if empty is None else "empty")
     if offline and len(offline) == len(cfg["general"]["roots"]):
-        raise SetupError("None of the library folders can be reached (" + ", ".join(offline) + "). "
-                         "Are the drives online?")
+        raise SetupError("None of the library folders can be reached (" + ", ".join(_root_label(r) for r in offline)
+                         + "). Are the drives online?")
     if offline:
         cfg = {**cfg, "general": {**cfg["general"],
                                   "roots": {r: c for r, c in cfg["general"]["roots"].items() if r not in offline}}}
@@ -1097,6 +1097,21 @@ def recover_interrupted_replacements(con, ctx: Context) -> int:
     return n
 
 
+def _in_library(ctx, p) -> bool:
+    """p is an existing file inside one of your library folders (a path Sonarr/Radarr named is only taken as a
+    file of yours once it's really there)."""
+    if not isinstance(p, str) or not os.path.isabs(p) or not os.path.isfile(p):
+        return False
+    k = key_of(p)
+    return any(k.startswith(key_of(r) + os.sep) for r in ctx.cfg["general"]["roots"])
+
+
+def _root_label(root: str) -> str:
+    """A library folder as written in messages: its path, unless it looks like it holds part of a saved key."""
+    from .clients import shares_saved_key
+    return "a library folder (check its path in Settings)" if shares_saved_key(root) else root
+
+
 def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
     """Earlier replacements: arrived? timed out? verified? Then, and only then, delete old originals.
 
@@ -1114,6 +1129,10 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             p = arr.current_file(a["parent_id"], json.loads(a["item_ids"]))
         except ApiError as e:
             log.warning("action %d: cannot ask %s: %s", a["id"], arr.name, e)
+            continue
+        if p and not _in_library(ctx, p):     # only a file that's really there, in one of your library folders
+            log.info("action %d: %s names a new file that isn't in your library folders yet; waiting", a["id"],
+                     arr.name)
             continue
         if p:
             con.execute("UPDATE actions SET status='replaced', new_path=?, arrived_at=?, arrival_seq=?, updated=? "

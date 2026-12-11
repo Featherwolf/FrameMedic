@@ -270,7 +270,7 @@ class TestRepliesNeverLeakTheKey(unittest.TestCase):
         try:
             from framemedic import paths
             old = {"c1": {"id": "c1", "name": "Sonarr", "ok": False, "problem": f"that address is {KEY}",
-                          "advice": "", "url": "http://192.0.2.72:8989"}}
+                          "advice": "", "url_id": health.url_id("http://192.0.2.72:8989")}}
             with open(health._state_path(), "w", encoding="utf-8") as f:
                 json.dump(old, f)                                        # saved by an earlier version
             self.assertEqual(health.load(), {})

@@ -57,6 +57,29 @@ def _year(v) -> str:
     return str(v) if isinstance(v, int) and not isinstance(v, bool) and 1870 <= v <= 2200 else "?"
 
 
+def is_rooted(p: str) -> bool:
+    """A full path: a drive (C:\\...), a share (\\\\server\\...) or a server path starting with /."""
+    return isinstance(p, str) and bool(re.match(r"[A-Za-z]:[\\/]|\\\\[^\\]|/(?!/)", p))
+
+
+def shares_saved_key(text: str) -> bool:
+    """Whether text shares a run with any key saved in FrameMedic (any service's), so it's never shown or kept."""
+    if not text:
+        return False
+    try:
+        from . import credstore, settings as settings_mod
+        s = settings_mod.load(filtered=False)
+        names = [n for n, _l, _u in credstore.key_names(s)]
+    except Exception:                                      # noqa: BLE001 - can't tell: treat as shared
+        return True
+    for n in names:
+        for target in (credstore._v2(n), n):
+            raw = credstore.get_secret(target)
+            if raw and has_key_run(text, credstore._unpack(raw)[0]):
+                return True
+    return False
+
+
 def has_key_run(text: str, secret: str) -> bool:
     """True if text contains the key or any run of 8 of its characters (ignoring case). A "key" shorter than 6
     characters isn't a real API key; it's ignored rather than matched everywhere."""
@@ -133,17 +156,23 @@ _API_WORDS = {"api", "v1", "v2", "v3", "system", "status", "config", "mediamanag
               "items", "virtualfolders", "blocklist"}
 
 
-def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 60):
+def op_of(path: str) -> str:
+    """The name of a request, from the path FrameMedic's own code asks for: its first word if it's one of
+    FrameMedic's API words, otherwise just "request". Never anything from a saved address or a reply."""
+    first = str(path or "").lstrip("/").split("/", 1)[0].split("?", 1)[0]
+    return first.lower() if first.lower() in _API_WORDS else "request"
+
+
+def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 60, op: str = "request"):
     data = None
     h = {"Accept": "application/json", **headers}
     if body is not None:
         data = json.dumps(body).encode()
         h["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=h, method=method)
-    # the request as FrameMedic names it: only words from its own fixed list of API words; anything else in the
-    # path (an ID a server's answer supplied, a reverse proxy's path you saved) becomes {x}
-    where = f"{method} " + "/".join(seg if seg.lower() in _API_WORDS else ("" if not seg else "{x}")
-                                    for seg in urllib.parse.urlsplit(url).path.split("/"))
+    # the request as FrameMedic's own code names it (op): nothing from the address (a reverse proxy's path you
+    # saved) or from a reply (an ID) is ever part of a message
+    where = f"{method} {op if op in _API_WORDS else 'request'}"
     try:
         with _opener.open(req, timeout=timeout) as r:
             raw = r.read()
@@ -293,14 +322,23 @@ class Arr:
 
     def call(self, method, path, body=None, _timeout: float = 60, **params):
         q = ("?" + urllib.parse.urlencode(params)) if params else ""
-        return http_json(method, f"{self.url}/api/v3{path}{q}", {"X-Api-Key": self._key}, body, timeout=_timeout)
+        return http_json(method, f"{self.url}/api/v3{path}{q}", {"X-Api-Key": self._key}, body, timeout=_timeout,
+                         op=op_of(path))
 
     # ---- connection test / discovery
     def status(self, timeout: float = 60) -> dict:
         return self.call("GET", "/system/status", _timeout=timeout)
 
     def root_folders(self) -> list[dict]:
-        return self.call("GET", "/rootfolder")
+        """Sonarr/Radarr's library folders: only full paths with nothing in them that looks like part of any
+        saved key (a reply can carry any text)."""
+        out = []
+        reply = self.call("GET", "/rootfolder")
+        for r in reply if isinstance(reply, list) else []:
+            p = safe_path(r.get("path") if isinstance(r, dict) else None, self._key)
+            if p and is_rooted(p) and not shares_saved_key(p):
+                out.append({"path": p})
+        return out
 
     def media_management(self) -> dict:
         return self.call("GET", "/config/mediamanagement")
@@ -514,10 +552,9 @@ class Arr:
         data = grab.get("data") or {}
         title = release_title(grab.get("sourceTitle"))
         site = release_site(data.get("nzbInfoUrl") or data.get("infoUrl"))
-        indexer = safe_field(data.get("indexer"), self._key, NAME_RE)
-        if any(len(w) >= 16 and re.search(r"\d", w) and re.search(r"[A-Za-z]", w) for w in indexer.split()):
-            indexer = ""                                   # a name, not a token
-        return {"title": "" if has_key_run(title, self._key) else title, "indexer": indexer,
+        indexer = ""                                       # a label from the reply: never shown or kept
+        return {"title": "" if has_key_run(title, self._key) or shares_saved_key(title) else title,
+                "indexer": indexer,
                 "site": None if (site is None or has_key_run(site, self._key)) else site}
 
 
@@ -529,7 +566,7 @@ class Plex:
         h = {"X-Plex-Token": self._tok}
         if start is not None:
             h["X-Plex-Container-Start"], h["X-Plex-Container-Size"] = str(start), str(size)
-        return http_json("GET", self.url + path, h, timeout=timeout)["MediaContainer"]
+        return http_json("GET", self.url + path, h, timeout=timeout, op=op_of(path))["MediaContainer"]
 
     def identity(self, timeout: float = 120) -> dict:
         return self.get("/identity", timeout=timeout)
@@ -612,7 +649,7 @@ class MediaBrowser:
         base = self.url + ("/emby" if self.kind == "emby" and not self.url.lower().endswith("/emby") else "")
         q = ("?" + urllib.parse.urlencode(params)) if params else ""
         try:
-            return http_json("GET", f"{base}{path}{q}", self._headers(), timeout=timeout)
+            return http_json("GET", f"{base}{path}{q}", self._headers(), timeout=timeout, op=op_of(path))
         except ApiError as e:
             raise ApiError(scrub(str(e), self._key), e.status) from None
         except Exception as e:                       # a reply that isn't JSON, and the like
@@ -640,7 +677,7 @@ class MediaBrowser:
             locs = vf.get("Locations")
             for loc in locs if isinstance(locs, list) else []:
                 t = self._text(loc, 400)
-                if t and t not in out:
+                if t and t not in out and is_rooted(t) and not shares_saved_key(t):
                     out.append(t)
         return out[:200]
 
