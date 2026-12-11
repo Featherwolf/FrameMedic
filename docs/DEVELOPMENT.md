@@ -214,6 +214,37 @@ stay on the list until fixed.
   Only the instant between that check and the removal is open.
 - **0.2.0-beta.8 only:** a brake release interrupted in that pre-release can leave the brake renamed aside.
   Check the Dashboard if you ran it.
+- **What a check can and can't see** (judging good files corrupt is the bigger risk):
+  - Sound errors alone never make a file corrupt, only suspect: a file whose picture decodes cleanly is
+    reported, not replaced, even when its sound is damaged.
+  - A sound track whose decoder says, while the file is being opened, that this ffmpeg hasn't implemented a
+    feature is left out of the checks. The file is then suspect ("wasn't checked; this isn't damage"), never
+    clean, so it can't verify a replacement; damage in that track alone isn't seen.
+  - What ffmpeg says while opening a file (it decodes the first packets of every stream then) counts once per
+    check, not once per sample (if that one jump-free opening fails, every sample counts all it said, as
+    before); what a sample meets while jumping into the file still counts with it. Samples
+    are placed as before, so damage confined to the first seconds of a file shows only in those few opening
+    messages unless a sample lands there.
+  - In AVI and MPEG files with one sound track, a jumped sample's "lost its place" sound messages (MPEG
+    audio's "Header missing", a failure the decoder gives no reason for) count only as far as a second decode
+    of its sound without that jump (from the start of the file; for files over 4 GB from 3 s earlier) reports
+    them too. Unless that second decode runs cleanly at least 90% of the way through the sample and reports
+    nothing else, nothing is taken off.
+  - After a jump, up to two H.264 "mmco: unref short failure" per sample are forgiven.
+  - Messages that can't be placed on a stream (no stream listing, an unknown decoder) can make a file
+    suspect, never corrupt.
+  - One failure is one error: ffmpeg's repeat of a decoder's failure is dropped when it comes right after
+    that decoder's own message; with older ffmpeg's wording the repeat names no decoder, so it's paired with
+    the message right before it whichever stream that was.
+  - A sample decoded again with the start of the file first ("primed") counts only if that decode covered
+    the sample (at least half the frames expected, not stopped); otherwise the plain decode stands. When it
+    counts: frames are the larger of the two decodes' (even if ffmpeg ended the primed one with an error code),
+    errors the larger of the two counts, not their sum, leaving out the plain decode's missing-setup messages
+    (and, after one, H.264's "decode_slice_header error" and "no frame!" in that sample).
+  - A file whose keyframes are minutes apart takes long to check (every sample decodes from the keyframe
+    before it) and ends up suspect if its samples time out.
+  - Samples cover part of a file: small damage between them (a few changed bytes, one short burst) can be
+    missed, and the GPU decoder reports less than the CPU one does.
 - **Setup and tools:**
   - exclusion between the installer, the uninstaller and a starting run
   - falling back to another tool when a configured one disappears

@@ -69,7 +69,7 @@ class TestRepairV5(unittest.TestCase):
         con.commit()
         con.close()
         con = store.connect(db)
-        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 5)
+        self.assertGreaterEqual(con.execute("PRAGMA user_version").fetchone()[0], 5)
         self.assertIsNone(con.execute("SELECT deep_status FROM files WHERE pkey='new.mkv'").fetchone()[0])
         self.assertEqual(con.execute("SELECT verdict FROM files WHERE pkey='real.mkv'").fetchone()[0], "corrupt")
         st = dict(con.execute("SELECT pkey, status FROM actions").fetchall())

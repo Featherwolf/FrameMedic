@@ -73,6 +73,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         con.execute("PRAGMA user_version=4")
     if con.execute("PRAGMA user_version").fetchone()[0] < 5:
         _repair_v5(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 6:
+        _repair_v6(con)
     con.commit()
     return con
 
@@ -134,6 +136,29 @@ def _repair_v5(con) -> None:
         r = con.execute("SELECT * FROM files WHERE pkey=?", (k,)).fetchone()
         con.execute("UPDATE files SET verdict=? WHERE pkey=?", (compute_verdict(r), k))
     con.execute("PRAGMA user_version=5")
+
+
+def _repair_v6(con) -> None:
+    """Once, after upgrading to 0.2.1-beta.2: what ffmpeg says while opening a file (cover art, subtitles, the
+    first audio frames) was counted once per sample, an audio track this ffmpeg can't decode kept every sample
+    reading to the end of the file, and a file that doesn't record its length was called corrupt. Every deep
+    result judged on the number of error messages or cut short by a timeout, and every "duration missing" quick
+    result, is thrown away to be done again. Replacements are left as they are. Nothing is moved or deleted."""
+    keys = [r[0] for r in con.execute("SELECT pkey FROM files WHERE deep_status IN ('corrupt','suspect') AND "
+                                      "(deep_detail GLOB '[0-9]* decode errors*' OR deep_detail LIKE "
+                                      "'%decode timed out at%')")]
+    for k in keys:
+        con.execute("UPDATE files SET deep_status=NULL, deep_at=NULL, deep_detail=NULL, deep_errors=NULL "
+                    "WHERE pkey=?", (k,))
+    nolen = [r[0] for r in con.execute("SELECT pkey FROM files WHERE probe_status='corrupt' AND "
+                                       "probe_detail='duration missing or too short (0.0s)'")]
+    for k in nolen:
+        con.execute("UPDATE files SET probe_status=NULL, probe_at=NULL, probe_detail=NULL, deep_status=NULL, "
+                    "deep_at=NULL, deep_detail=NULL, deep_errors=NULL WHERE pkey=?", (k,))
+    for k in keys + nolen:
+        r = con.execute("SELECT * FROM files WHERE pkey=?", (k,)).fetchone()
+        con.execute("UPDATE files SET verdict=? WHERE pkey=?", (compute_verdict(r), k))
+    con.execute("PRAGMA user_version=6")
 
 
 def _repair_v1(con) -> None:
