@@ -295,32 +295,23 @@ def clear_old_names() -> list[str]:
     return failed + [n for n in old_names() if n not in failed]
 
 
-def clean_saved_folders(s: dict) -> bool:
-    """Drop saved library folders that share a run of their connection's key (an earlier beta could save one
-    from a server's reply), so no screen, scan or log ever uses them. True if the settings changed."""
-    from .clients import has_key_run
-    changed = False
-    for c in s.get("connections", []):
-        if not c.get("id"):
-            continue
-        key = _record(f"conn:{c['id']}")[0]
-        if not key:
-            continue
-        libs = c.get("libraries") or []
-        keep = [lib for lib in libs if isinstance(lib, dict)
-                and not has_key_run(f"{lib.get('path', '')} {lib.get('local', '')}", key)]
-        if len(keep) != len(libs):
-            c["libraries"] = keep
-            changed = True
-    return changed
-
-
 def start_up(settings_mod) -> None:
-    """At start-up, before anything else: finish key clean-ups and drop key-bearing saved folders."""
-    s = settings_mod.load()
-    migrate_saved_keys(s)
-    if clean_saved_folders(s):
-        settings_mod.save(s)
+    """At start-up, before anything else: finish key clean-ups, and remove key-bearing saved folders from the
+    settings file itself (reading settings always leaves them out; this removes them for good)."""
+    raw = settings_mod.load(filtered=False)
+    migrate_saved_keys(raw)
+    if settings_mod._drop_key_folders(raw):
+        settings_mod.save(raw)
+
+
+def _forget_folders_of(conn_id: str, old_key: str) -> None:
+    """A connection's key was replaced: remove saved folders that share a run of the old key as well."""
+    if not old_key:
+        return
+    from . import settings as settings_mod
+    raw = settings_mod.load(filtered=False)
+    if settings_mod._drop_key_folders(raw, {conn_id: [old_key]}):
+        settings_mod.save(raw)
 
 
 def migrate_saved_keys(s: dict) -> None:
@@ -348,7 +339,10 @@ def connection_key_for(conn_id: str, url: str) -> tuple[str, str]:
 
 
 def set_connection_key(conn_id: str, key: str, url: str) -> None:
+    old = _record(f"conn:{conn_id}")[0]
     _save(f"conn:{conn_id}", key, url)
+    if old and old != key:
+        _forget_folders_of(conn_id, old)
 
 
 def plex_token() -> str:

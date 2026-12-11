@@ -121,11 +121,41 @@ class TestKeysStayWithTheirAddress(_Home):
         s["connections"].append(conn)
         settings.save(s)
         credstore.set_connection_key(conn["id"], KEY, conn["url"])
-        with mock.patch.object(settings, "save", side_effect=OSError("disk full")):
-            pass                                                      # even if the clean-up couldn't save
-        libs = settings.load()["connections"][-1]["libraries"]
+        libs = settings.load()["connections"][-1]["libraries"]          # left out when read...
         self.assertEqual([lib["path"] for lib in libs], ["/tv"])
         self.assertIn(r"D:\TV", settings.library_roots(settings.load()))
+        raw = settings.load(filtered=False)["connections"][-1]["libraries"]
+        self.assertEqual(len(raw), 2)                                     # ...still in the file...
+        credstore.start_up(settings)
+        raw = settings.load(filtered=False)["connections"][-1]["libraries"]
+        self.assertEqual([lib["path"] for lib in raw], ["/tv"])         # ...and gone for good at start-up
+
+    def test_a_replaced_key_takes_its_folders_with_it(self):
+        s = settings.load()
+        conn = settings.new_connection("radarr", url="http://192.0.2.31:7878")
+        conn["libraries"] = [{"path": f"/m/{KEY[1:13]}", "local": "", "enabled": True},
+                             {"path": "/m", "local": r"D:\M", "enabled": True}]
+        s["connections"].append(conn)
+        settings.save(s)
+        credstore.set_connection_key(conn["id"], KEY, conn["url"])
+        credstore.set_connection_key(conn["id"], "Brand-New-Key-0000000000000", conn["url"])   # rotated
+        raw = settings.load(filtered=False)["connections"][-1]["libraries"]
+        self.assertEqual([lib["path"] for lib in raw], ["/m"])
+
+    def test_beta6_site_approvals_are_never_used(self):
+        s = settings.load()
+        s["report"]["my_sites"] = ["https://mine.example"]
+        settings.save(s)
+        import json as _j
+        from framemedic import paths
+        with open(paths.settings_file(), encoding="utf-8") as f:
+            d = _j.load(f)
+        d["report"]["sites"] = ["https://approved-from-history.example/"]
+        with open(paths.settings_file(), "w", encoding="utf-8") as f:
+            _j.dump(d, f)
+        r = settings.load()["report"]
+        self.assertNotIn("sites", r)
+        self.assertEqual(r["my_sites"], ["https://mine.example"])
 
     def test_startup_finishes_an_earlier_clean_up(self):
         credstore.set_media_key("emby", KEY, "http://192.0.2.24:8096")
