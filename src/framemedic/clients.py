@@ -144,9 +144,9 @@ def release_site(url) -> str | None:
             or not all(re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", part) for part in parts):
         return None
     for part in parts:                                # a name, not a token (a passkey as a sub-domain)
-        if len(part) >= 16 and re.search(r"\d", part) and re.search(r"[a-z]", part):
+        if len(part) >= 10 and re.search(r"\d", part) and re.search(r"[a-z]", part):
             return None
-        if len(part) >= 20 and re.fullmatch(r"[0-9a-f]+", part):
+        if len(part) >= 16 and re.fullmatch(r"[0-9a-f]+", part):
             return None
     return f"{u.scheme.lower()}://{host}{f':{port}' if port else ''}/"
 

@@ -144,14 +144,14 @@ class TestReportButton(unittest.TestCase):
         with mock.patch.object(pr, "choose", fake_choose):
             page._show_release(rel)
         self.assertEqual(seen["options"], ["Allow indexer.example, copy name and open", "Copy release name"])
-        self.assertIn("hasn't opened indexer.example before", seen["text"])
+        self.assertIn("hasn't opened https://indexer.example/ before", seen["text"])
         opened = []
         with mock.patch.object(pr, "choose", lambda *a, **k: 0), \
                 mock.patch("PySide6.QtGui.QDesktopServices.openUrl", side_effect=lambda u: opened.append(u.toString())):
             page._show_release(rel)
         self.assertEqual(opened, ["https://indexer.example/"])
         self.assertEqual(QGuiApplication.clipboard().text(), "Rel.Name-GRP")
-        self.assertIn("indexer.example", settings.load()["report"]["sites"])           # remembered
+        self.assertEqual(settings.load()["report"]["sites"], ["https://indexer.example/"])   # the exact site
         with mock.patch.object(pr, "choose", fake_choose):
             page._show_release(rel)
         self.assertEqual(seen["options"], ["Copy name and open indexer.example", "Copy release name"])

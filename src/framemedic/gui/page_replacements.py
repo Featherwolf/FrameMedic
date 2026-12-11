@@ -302,8 +302,9 @@ class ReplacementsPage(QWidget):
             return
         if not confirm(self, "Report broken download",
                        "Only report a download you've checked yourself: FrameMedic's checks can be wrong.\n\n"
-                       "FrameMedic looks up where the new copy came from in Sonarr/Radarr, then you can open the "
-                       "release's page to report it. Nothing is changed or sent."):
+                       "FrameMedic looks up where the new copy came from in Sonarr/Radarr, copies the release "
+                       "name and can open the indexer's or tracker's site, where you report it. Nothing is changed "
+                       "or sent."):
             return
         from .worker import run_job
         ctx = self.get_ctx()
@@ -322,11 +323,11 @@ class ReplacementsPage(QWidget):
         site = r.get("site")
         host = (urllib.parse.urlsplit(site).hostname or "") if site else ""
         sites = settings_mod.load().get("report", {}).get("sites") or []
-        allowed = bool(host) and host in sites
+        allowed = bool(site) and site in sites                     # the exact site: scheme, host and port
         if site:
             text += f"Copy the release name, then search for it on {host} and report it there."
             if not allowed:
-                text += (f"\n\nFrameMedic hasn't opened {host} before. Only allow it if it's an indexer or tracker "
+                text += (f"\n\nFrameMedic hasn't opened {site} before. Only allow it if it's an indexer or tracker "
                          "you use.")
         else:
             text += "Search for the release name on your indexer or tracker to report it there."
@@ -344,8 +345,8 @@ class ReplacementsPage(QWidget):
             if not allowed:                                            # remembered: you allowed this site
                 s = settings_mod.load()
                 s.setdefault("report", {}).setdefault("sites", [])
-                if host not in s["report"]["sites"]:
-                    s["report"]["sites"].append(host)
+                if site not in s["report"]["sites"]:
+                    s["report"]["sites"].append(site)
                 settings_mod.save(s)
             QDesktopServices.openUrl(QUrl(site))                       # the site's home page, never the link
 
