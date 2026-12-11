@@ -345,7 +345,47 @@ def apply(new_exe: str, current: str, expected_sha: str | None = None, new_versi
         raise UpdateError(f"{new_version} isn't newer than this version ({__version__}); nothing was changed")
     ensure_verified(new_exe)
     with _UpdateLock(current):
+        # the build on disk now, from its own version information: it must be the version that's running (so
+        # nothing else updated it meanwhile), and the new one must be newer than it unless you chose to go back
+        installed = _installed_version(current)
+        if installed != __version__:
+            raise UpdateError(f"the installed FrameMedic is {installed or 'an unknown version'}, not {__version__} "
+                              "that is running; nothing was changed")
+        if new_version and not allow_older and parse_version(new_version) <= parse_version(installed):
+            raise UpdateError(f"{new_version} isn't newer than the installed {installed}; nothing was changed")
         return _apply(new_exe, current, expected_sha)
+
+
+def _installed_version(exe: str) -> str:
+    """The full version (such as 0.3.0-beta.15) a FrameMedic exe carries in its Windows version information
+    (ProductVersion); "" if it can't be read."""
+    try:
+        import ctypes
+        import ctypes.wintypes as W
+        ver = ctypes.WinDLL("version", use_last_error=True)
+        ver.GetFileVersionInfoSizeW.argtypes = [W.LPCWSTR, ctypes.c_void_p]
+        ver.GetFileVersionInfoSizeW.restype = W.DWORD
+        ver.GetFileVersionInfoW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, ctypes.c_void_p]
+        ver.GetFileVersionInfoW.restype = W.BOOL
+        ver.VerQueryValueW.argtypes = [ctypes.c_void_p, W.LPCWSTR, ctypes.POINTER(ctypes.c_void_p),
+                                       ctypes.POINTER(W.UINT)]
+        ver.VerQueryValueW.restype = W.BOOL
+        size = ver.GetFileVersionInfoSizeW(exe, None)
+        if not size:
+            return ""
+        buf = ctypes.create_string_buffer(size)
+        if not ver.GetFileVersionInfoW(exe, 0, size, buf):
+            return ""
+        p, n = ctypes.c_void_p(), W.UINT()
+        if not ver.VerQueryValueW(buf, "\\VarFileInfo\\Translation", ctypes.byref(p), ctypes.byref(n)) or n.value < 4:
+            return ""
+        lang, cp = ctypes.cast(p, ctypes.POINTER(W.WORD))[0], ctypes.cast(p, ctypes.POINTER(W.WORD))[1]
+        key = f"\\StringFileInfo\\{lang:04x}{cp:04x}\\ProductVersion"
+        if not ver.VerQueryValueW(buf, key, ctypes.byref(p), ctypes.byref(n)) or not n.value:
+            return ""
+        return ctypes.wstring_at(p, n.value).rstrip("\x00").strip()
+    except (OSError, AttributeError, ValueError):
+        return ""
 
 
 _STARTED_SHA: dict[str, str] = {}
@@ -423,7 +463,7 @@ class _UpdateLock:
         except (OSError, AttributeError):
             return self                          # not Windows
         base = "FrameMedic-update-" + hashlib.sha1(_target_key(self.target).encode("utf-8")).hexdigest()
-        h = k32.CreateMutexW(None, False, "Global\\" + base) or k32.CreateMutexW(None, False, "Local\\" + base)
+        h = k32.CreateMutexW(None, False, "Global\\" + base)   # every Windows session; no fallback to one session
         if not h:
             raise UpdateError("couldn't make sure no other update is running; nothing was changed")
         r = k32.WaitForSingleObject(h, 0)

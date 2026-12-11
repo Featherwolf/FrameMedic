@@ -123,5 +123,47 @@ class TestTheDecoderReadsTheHeldFile(unittest.TestCase):
             self.assertIsNone(engine._deep_check_of_this_file({}, p, 0, {}, False)["qid"])
 
 
+class TestTheInstalledBuildDecides(_Home):
+    def _files(self):
+        folder = tempfile.mkdtemp(prefix="fm-b15p-")
+        cur, new = os.path.join(folder, "FrameMedic.exe"), os.path.join(folder, "download.exe")
+        for p, data in ((cur, b"old version"), (new, b"new version")):
+            with open(p, "wb") as f:
+                f.write(data)
+        return cur, new
+
+    def test_an_unreadable_or_different_installed_version_refuses(self):
+        cur, new = self._files()
+        self.assertEqual(updater._installed_version(cur), "")          # not a Windows program
+        with mock.patch.object(updater, "ensure_verified"):
+            with self.assertRaises(updater.UpdateError):
+                updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
+            with mock.patch.object(updater, "_installed_version", return_value="99.0.0"):
+                with self.assertRaises(updater.UpdateError):           # another update installed 99.0.0 meanwhile
+                    updater.apply(new, cur, expected_sha=updater._sha256_of(cur), new_version="98.0.0")
+        with open(cur, "rb") as f:
+            self.assertEqual(f.read(), b"old version")
+
+    @unittest.skipUnless(os.name == "nt", "Windows")
+    def test_reads_a_real_programs_version(self):
+        self.assertTrue(updater._installed_version(sys.executable))
+
+    @unittest.skipUnless(os.name == "nt", "Windows")
+    def test_no_shared_lock_no_update(self):
+        cur, new = self._files()
+        k32, W = updater._kernel32()
+        fake = mock.Mock(wraps=k32)
+        fake.CreateMutexW = mock.Mock(return_value=None)
+        with mock.patch.object(updater, "_kernel32", return_value=(fake, W)):
+            with self.assertRaises(updater.UpdateError):
+                with updater._UpdateLock(cur):
+                    pass
+
+    def test_the_manual_updater_shows_the_updaters_errors(self):
+        from framemedic.gui import dialog_update
+        src = open(dialog_update.__file__, encoding="utf-8").read()
+        self.assertIn("except (OSError, updater.UpdateError) as e:", src)
+
+
 if __name__ == "__main__":
     unittest.main()
