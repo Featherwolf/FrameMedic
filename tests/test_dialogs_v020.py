@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 except ImportError:
     QApplication = None
@@ -149,6 +150,42 @@ class TestNewWindows(unittest.TestCase):
         self.assertFalse(d.url.isEnabled())
         d.connected.setChecked(True)
         self.assertTrue(d.url.isEnabled())
+
+    def test_quarantine_tick_boxes_and_ready_to_delete(self):
+        import time as _t
+        from framemedic import engine, settings, store
+        from framemedic.gui import page_replacements
+        con = store.connect()
+        _KEEP.append(con)
+        qdir = tempfile.mkdtemp(prefix="fm-q-")
+        for i in range(3):
+            q = os.path.join(qdir, f"f{i}.mkv")
+            with open(q, "wb") as fh:
+                fh.write(b"x" * 100)
+            con.execute("INSERT INTO actions(pkey, path, label, status, quarantine_path, created, updated) "
+                        "VALUES(?,?,?,?,?,?,?)", (f"f{i}", rf"D:\\Lib\\f{i}.mkv", f"File {i}",
+                                                  "verified" if i else "pending", q, _t.time(), _t.time()))
+        con.commit()
+        page = page_replacements.ReplacementsPage(lambda: con, lambda: engine.Context(settings.load()))
+        _KEEP.append(page)
+        page.reload()
+        self.assertFalse(page.delete_btn.isEnabled())
+        page.q_all.setChecked(True)
+        page._q_select_all(True)
+        self.assertEqual(len(page.ticked), 3)
+        page._q_select_all(False)
+        page.q.item(0, 0).setCheckState(Qt.Checked)            # tick one row
+        self.assertEqual(len(page.ticked), 1)
+        self.assertTrue(page.delete_btn.isEnabled())
+        page.reload()                                           # ticks survive a refresh
+        self.assertEqual(len(page.ticked), 1)
+        asked = []
+        with mock.patch("framemedic.gui.page_replacements.confirm", lambda *a: asked.append(a[2]) or True), \
+                mock.patch("framemedic.gui.page_replacements.info"):
+            page.ready_to_delete()
+        self.assertIn("can't be undone", asked[0])
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM actions WHERE status='purged'").fetchone()[0], 1)
+        self.assertEqual(page.q.rowCount(), 2)
 
     def test_deletion_log_opens(self):
         from framemedic import engine, paths, settings, store

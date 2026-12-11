@@ -467,3 +467,39 @@ class TestAudioShorterThanVideo(unittest.TestCase):
 
     def test_audio_a_few_seconds_short_is_fine(self):
         self.assertEqual(self._probe("00:44:57.000000000")["status"], "ok")
+
+
+class TestReadyToDelete(_Rules):
+    def _quarantined(self, n=2):
+        self.confirm(CORRUPT)
+        self.plan(limit=n)
+        return self.con.execute("SELECT * FROM actions ORDER BY id").fetchall()
+
+    def test_deleted_now_logged_and_listed_as_done(self):
+        acts = self._quarantined()
+        res = engine.request_deletion(self.con, self.ctx, [acts[0]["id"]])
+        self.assertEqual(res["deleted"], 1)
+        self.assertFalse(os.path.exists(acts[0]["quarantine_path"]))
+        self.assertTrue(os.path.exists(acts[1]["quarantine_path"]))             # only what you ticked
+        self.assertEqual(self.con.execute("SELECT status FROM actions WHERE id=?", (acts[0]["id"],)).fetchone()[0], "purged")
+        with open(os.path.join(paths.log_dir(), "deletions.log"), encoding="utf-8") as fh:
+            self.assertIn("Ready to delete", fh.read())
+
+    def test_while_a_run_is_going_it_waits_for_the_run(self):
+        acts = self._quarantined(1)
+        with engine.RunLock(wait=1):
+            res = engine.request_deletion(self.con, self.ctx, [acts[0]["id"]])
+        self.assertEqual((res["deleted"], res["waiting"]), (0, 1))
+        self.assertTrue(os.path.exists(acts[0]["quarantine_path"]))
+        with engine.RunLock(wait=1):
+            engine.delete_requested(self.con, self.ctx)                     # what the run does at its start/end
+        self.assertFalse(os.path.exists(acts[0]["quarantine_path"]))
+
+    def test_restore_cancels_the_request(self):
+        acts = self._quarantined(1)
+        self.con.execute("UPDATE actions SET delete_requested=1")
+        self.con.commit()
+        self.arr.rescan = lambda pid: None
+        engine.restore_action(self.con, self.ctx, acts[0]["id"])
+        engine.delete_requested(self.con, self.ctx)
+        self.assertTrue(os.path.exists(acts[0]["path"]) or os.path.exists(acts[0]["path"].replace(".mkv", ".restored.mkv")))
