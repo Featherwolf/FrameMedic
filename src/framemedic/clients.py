@@ -290,6 +290,23 @@ class Plex:
         return out
 
 
+def parse_server_time(text: str):
+    """A Jellyfin/Emby timestamp ("2026-12-11T04:03:50.4935332Z": up to 7 decimals, Z or an offset) as an
+    aware UTC datetime, or None."""
+    import datetime as _dt
+    import re as _re
+    m = _re.match(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$", (text or "").strip())
+    if not m:
+        return None
+    frac = (m.group(2) or "0")[:6].ljust(6, "0")
+    tz = m.group(3) or "Z"
+    tz = "+00:00" if tz == "Z" else (tz if ":" in tz else tz[:3] + ":" + tz[3:])
+    try:
+        return _dt.datetime.fromisoformat(f"{m.group(1)}.{frac}{tz}").astimezone(_dt.timezone.utc)
+    except ValueError:
+        return None
+
+
 class MediaBrowser:
     """Jellyfin or Emby (Jellyfin grew out of Emby; their APIs are the same family). FrameMedic only reads:
     the server's library folders, the items it couldn't read (no duration, streams or video), and whether
@@ -367,15 +384,9 @@ class MediaBrowser:
             for it in items:
                 if it.get("LocationType") == "Virtual" or it.get("IsPlaceHolder"):
                     continue
-                created = it.get("DateCreated") or ""
-                try:
-                    when = _dt.datetime.fromisoformat(created.replace("Z", "+00:00")[:32])
-                    if when.tzinfo is None:
-                        when = when.replace(tzinfo=_dt.timezone.utc)
-                    if when > cutoff:
-                        continue
-                except ValueError:
-                    pass
+                when = parse_server_time(it.get("DateCreated") or "")
+                if when is not None and when > cutoff:
+                    continue                      # just added: the server may not have read it yet
                 sources = it.get("MediaSources") or [{"Path": it.get("Path"), "RunTimeTicks": it.get("RunTimeTicks"),
                                                       "MediaStreams": it.get("MediaStreams")}]
                 for src in sources:
