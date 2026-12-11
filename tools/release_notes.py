@@ -22,7 +22,7 @@ def section(version: str) -> str:
     body = m.group(1).strip() if m else "See CHANGELOG.md."
     if version != core:
         body = (f"**Beta of {core}, for testing.** It isn't offered as an update unless *Include beta versions* "
-                "is on in Settings > Updates.\n\n" + body)
+                "is on in Settings > App > Updates.\n\n" + body)
     return (f"{body}\n\n**Install:** download `FrameMedic-Setup.exe` below (per-user install, no admin needed). "
             "Prefer a portable app? Download `FrameMedic-Portable.exe` instead (`FrameMedic.exe` is the same file, "
             "kept so older versions can update). FrameMedic updates itself from About > "

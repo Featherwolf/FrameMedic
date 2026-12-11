@@ -171,7 +171,8 @@ class DashboardPage(QWidget):
     MAX_BANNERS = 3
     NOTICE_ORDER = {"err": 0, "warn": 1, "update": 2, "info": 3, "tip": 4}
     PAGE_BUTTONS = {"connections": "Open Connections", "settings": "Open Settings", "drives": "Open Drives",
-                    "logs": "Open Activity log", "settings:tools": "Open Tools", "fix:task": "Point it here"}
+                    "logs": "Open Activity log", "settings:tools": "Open Tools", "fix:task": "Point it here",
+                    "about": "Open About"}
 
     def _finding_notices(self) -> list:
         """Setup check results as notices: problems, warnings and tips, each with its button."""
