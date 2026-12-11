@@ -340,9 +340,9 @@ def connection_key_for(conn_id: str, url: str) -> tuple[str, str]:
 
 def set_connection_key(conn_id: str, key: str, url: str) -> None:
     old = _record(f"conn:{conn_id}")[0]
-    _save(f"conn:{conn_id}", key, url)
     if old and old != key:
-        _forget_folders_of(conn_id, old)
+        _forget_folders_of(conn_id, old)   # first: if that can't be saved, the old key stays and nothing changes
+    _save(f"conn:{conn_id}", key, url)
 
 
 def plex_token() -> str:
