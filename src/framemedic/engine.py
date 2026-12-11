@@ -955,6 +955,13 @@ def log_deletion(path: str, why: str) -> None:
         pass
 
 
+def _location_reachable(p: str) -> bool:
+    """Whether the drive (or network share) a path is on can be reached right now."""
+    drive = os.path.splitdrive(p)[0]
+    root = drive + os.sep if drive else os.path.dirname(p)
+    return bool(root) and os.path.exists(root)
+
+
 def _put_back(con, a, note_ok: str) -> str:
     """Move a quarantined original back where it was. If something already exists at the original path
     (a new copy arrived), keep the original in quarantine, visible and restorable."""
@@ -973,16 +980,22 @@ def _put_back(con, a, note_ok: str) -> str:
             except OSError:
                 pass
     if not q or not os.path.exists(q):
-        if q and not os.path.exists(orig):
-            # neither the original nor its copy in quarantine can be seen (a drive offline?): nothing is decided
-            # now; the entry stays as it is and is looked at again next run
+        if q and not _location_reachable(q):
+            # the quarantine folder's drive can't be reached: nothing is decided now; looked at again next run
             con.execute("UPDATE actions SET note=?, updated=? WHERE id=?",
-                        ("neither the original nor its copy in quarantine can be found right now (a drive "
-                         "offline?); looked at again next run", now(), a["id"]))
+                        ("its copy in quarantine can't be reached right now (a drive offline?); looked at again "
+                         "next run", now(), a["id"]))
             return "unknown"
-        con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?",
-                    (note_ok, now(), a["id"]))
-        return "rolled_back"
+        if os.path.exists(orig) or not q or (a["stage"] or "start") == "start":
+            # nothing is in quarantine: the original is in place, or nothing had been moved yet
+            con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?",
+                        (note_ok + ("" if os.path.exists(orig) else "; the original is no longer there"),
+                         now(), a["id"]))
+            return "rolled_back"
+        con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
+                    (note_ok + "; neither the original nor its copy in quarantine can be found: check it",
+                     now(), a["id"]))
+        return "kept"
     if os.path.exists(orig) and (a["stage"] or "") in ("start", "quarantining"):
         # the move was cut off after copying: the copy in quarantine is probably a duplicate, but a rollback
         # never deletes anything; both are kept and listed, and Ready to delete is yours
@@ -994,6 +1007,14 @@ def _put_back(con, a, note_ok: str) -> str:
         con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
                     (note_ok + "; a file already exists at the original path, so the original copy stays in "
                      "quarantine (restore it from the Replacements page if you want it back)", now(), a["id"]))
+        return "kept"
+    keys = a.keys() if hasattr(a, "keys") else a
+    recorded = a["quarantine_qid"] if "quarantine_qid" in keys else None
+    if not recorded or quick_id(q) != recorded:
+        # the file at the quarantine path isn't confirmed to be the one FrameMedic moved there: nothing is moved
+        con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
+                    (note_ok + "; the file in quarantine couldn't be confirmed as the one FrameMedic moved, so "
+                     "nothing was moved back: check it", now(), a["id"]))
         return "kept"
     safe_move(q, orig)
     con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?",
@@ -1029,11 +1050,11 @@ def recover_interrupted_replacements(con, ctx: Context) -> int:
         stage = a["stage"] or "start"
         if (a["item_key"] or "").startswith("hold:"):
             q = a["quarantine_path"]
-            if q and os.path.exists(q) and not os.path.exists(a["path"]):
-                con.execute("UPDATE actions SET status='held', stage='held', note=?, quarantine_qid=?, updated=? "
-                            "WHERE id=?",
+            if q and os.path.exists(q) and not os.path.exists(a["path"]) and a["quarantine_qid"] \
+                    and quick_id(q) == a["quarantine_qid"]:      # the very file that was being moved
+                con.execute("UPDATE actions SET status='held', stage='held', note=?, updated=? WHERE id=?",
                             ("held in quarantine: no Sonarr/Radarr to replace it (finished after an interruption)",
-                             quick_id(q), now(), a["id"]))
+                             now(), a["id"]))
                 con.execute("DELETE FROM files WHERE pkey=?", (a["pkey"],))
             else:
                 _put_back(con, a, "interrupted while moving it to quarantine")
@@ -1142,8 +1163,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                      a["new_path"])
         elif f and checked_after and f["verdict"] == "ok":
             con.execute("UPDATE actions SET status='verified', verified_at=?, verified_size=?, verified_mtime=?, "
-                        "verified_qid=?, verified_proof=?, updated=? WHERE id=?",
-                        (now(), f["size"], f["mtime"], f["local_deep_qid"],
+                        "verified_qid=?, verified_seq=?, verified_proof=?, updated=? WHERE id=?",
+                        (now(), f["size"], f["mtime"], f["local_deep_qid"], f["local_deep_seq"],
                          store.verification_proof(a["id"], a["arrival_seq"], f["local_deep_seq"], f["local_deep_qid"]),
                          now(), a["id"]))
             # the re-check queued when it arrived is used up by this check (one you asked for later is kept)
@@ -1184,7 +1205,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             good = next((g for g in con.execute(
                 "SELECT * FROM actions WHERE item_key=? AND id>? AND status='verified' "
                 "AND verified_at IS NOT NULL AND verified_at<? AND imported IS NULL ORDER BY verified_at DESC",
-                (a["item_key"], a["id"], cutoff)).fetchall() if _replacement_still_fine(con, g)[0]), None)
+                (a["item_key"], a["id"], cutoff)).fetchall() if _fine_or_rebound(con, g)[0]), None)
             ok = good is not None
         if not ok:
             continue
@@ -1214,29 +1235,38 @@ def _rebind_later_check(con, a) -> bool:
     tied to that later check, made by this version on this PC after the arrival, instead of starting the
     quarantine period again. Only for a verification this version recorded itself."""
     keys = a.keys() if hasattr(a, "keys") else a
-    if "verified_proof" not in keys or not a["verified_proof"] or not a["verified_qid"] or not a["arrival_seq"]:
-        return False
+    if "verified_seq" not in keys or not a["verified_proof"] or not a["verified_qid"] or not a["arrival_seq"] \
+            or not a["verified_seq"] or a["verified_proof"] != store.verification_proof(
+                a["id"], a["arrival_seq"], a["verified_seq"], a["verified_qid"]):
+        return False                     # only a verification this version recorded, bound to its own check
     f = con.execute("SELECT verdict, deep_status, local_deep_qid, local_deep_seq, local_deep_proof FROM files "
                     "WHERE pkey=?", (key_of(a["new_path"] or ""),)).fetchone()
     if not f or f["verdict"] != "ok" or f["local_deep_qid"] != a["verified_qid"] or not f["local_deep_seq"] \
             or f["local_deep_seq"] <= a["arrival_seq"] \
             or f["local_deep_proof"] != store.check_proof(f["local_deep_seq"], f["local_deep_qid"], f["deep_status"]):
         return False
-    con.execute("UPDATE actions SET verified_proof=?, updated=? WHERE id=?",
-                (store.verification_proof(a["id"], a["arrival_seq"], f["local_deep_seq"], f["local_deep_qid"]),
-                 now(), a["id"]))
+    con.execute("UPDATE actions SET verified_seq=?, verified_proof=?, updated=? WHERE id=?",
+                (f["local_deep_seq"], store.verification_proof(a["id"], a["arrival_seq"], f["local_deep_seq"],
+                                                               f["local_deep_qid"]), now(), a["id"]))
     con.commit()
     return True
+
+
+def _fine_or_rebound(con, g, read: str | None = None):
+    """_replacement_still_fine, after tying a verification to a later check of the same file (see
+    _rebind_later_check). Returns (fine, why, the action row as it is now)."""
+    fine, why = _replacement_still_fine(con, g, read=read)
+    if not fine and why == NOT_CHECKED_HERE and g["status"] == "verified" and _rebind_later_check(con, g):
+        g = con.execute("SELECT * FROM actions WHERE id=?", (g["id"],)).fetchone()
+        fine, why = _replacement_still_fine(con, g, read=read)
+    return fine, why, g
 
 
 def _purge_one(con, ctx, a, good, rc, out, held=None) -> None:
     """The last checks and the deletion of one original, while its replacement is held: the checks read the held
     file itself, and the original is deleted only if the library path still leads to that file."""
     exact = _bound_path(held, good["new_path"]) if held else None
-    fine, why = _replacement_still_fine(con, good, read=exact)      # then the files themselves, last
-    if not fine and why == NOT_CHECKED_HERE and a["status"] == "verified" and _rebind_later_check(con, good):
-        good = con.execute("SELECT * FROM actions WHERE id=?", (good["id"],)).fetchone()
-        fine, why = _replacement_still_fine(con, good, read=exact)
+    fine, why, good = _fine_or_rebound(con, good, read=exact)        # then the files themselves, last
     if not fine and why in ("changed since its check", NOT_CHECKED_HERE) and a["status"] == "verified":
         # another file took its place: it has to pass its own check, and the period starts again
         con.execute("UPDATE actions SET status='replaced', verified_at=NULL, verified_proof=NULL, arrived_at=?, "
@@ -1524,7 +1554,7 @@ def deletion_risk(con, a, ctx=None) -> str:
     if a["status"] == "held":
         return "held: there's no replacement"
     if a["status"] == "verified":
-        fine, why = _replacement_still_fine(con, a)
+        fine, why = _fine_or_rebound(con, a)[:2] if ctx is not None else _replacement_still_fine(con, a)
         if not fine:
             return f"its replacement is {why}"
         if ctx is not None and not _still_its_file(ctx, a, a["new_path"]):
@@ -1536,7 +1566,7 @@ def deletion_risk(con, a, ctx=None) -> str:
         good = next((g for g in con.execute(
             "SELECT * FROM actions WHERE item_key=? AND id>? AND status='verified' "
             "AND verified_at IS NOT NULL AND imported IS NULL", (a["item_key"], a["id"])).fetchall()
-            if _replacement_still_fine(con, g)[0]), None)
+            if (_fine_or_rebound(con, g)[0] if ctx is not None else _replacement_still_fine(con, g)[0])), None)
         if good and ctx is not None and not _still_its_file(ctx, good, good["new_path"]):
             return "Sonarr/Radarr couldn't confirm its replacement is still the item's file"
         return "" if good else "no replacement has passed its check"
@@ -1817,10 +1847,11 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                 qid = _still_same_and_broken(con, ctx, f, o, outcomes)
                 if not qid or not _still_wanted(con, f, o, outcomes):
                     continue
-                done += 1
-                today += f["user_override"] != "replace"
-                outcomes.append({**o, **hold_one(con, ctx, f, reason, stamp, auto=f["user_override"] != "replace",
-                                                 checked_qid=qid), "attempted": True})
+                res = hold_one(con, ctx, f, reason, stamp, auto=f["user_override"] != "replace", checked_qid=qid)
+                if not res.get("not_attempted"):          # counted only once it reached the move
+                    done += 1
+                    today += f["user_override"] != "replace"
+                outcomes.append({**o, **res, "attempted": not res.get("not_attempted")})
             else:
                 outcomes.append({**o, "outcome": "reported",
                                  "note": "not replaced: no Sonarr/Radarr connection for this folder (report only)"})
@@ -1889,11 +1920,12 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         qid = _still_same_and_broken(con, ctx, f, o, outcomes)
         if not qid or not _still_wanted(con, f, o, outcomes):
             continue
-        done += 1                       # the attempt counts against the limit whatever happens next
-        today += f["user_override"] != "replace"
         res = replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp,
                           auto=f["user_override"] != "replace", checked_qid=qid)
-        outcomes.append({**o, **res, "attempted": True})
+        if not res.get("not_attempted"):  # counted against the limits once it reached the move, whatever followed
+            done += 1
+            today += f["user_override"] != "replace"
+        outcomes.append({**o, **res, "attempted": not res.get("not_attempted")})
     return outcomes
 
 
@@ -2085,9 +2117,16 @@ def _arr_changed(arr, m, f) -> str:
             if getattr(arr, "kind", "") == "sonarr" and hasattr(arr, "call"):
                 for i in m["item_ids"]:                # each episode still belongs to this series and this file
                     ep = arr.call("GET", f"/episode/{i}")
-                    if not isinstance(ep, dict) or ep.get("seriesId") != m["parent_id"] \
+                    if not isinstance(ep, dict) or ep.get("id") != i or ep.get("seriesId") != m["parent_id"] \
                             or ep.get("episodeFileId") != m["file_id"]:
                         return f"{arr.name}'s episodes for this file changed"
+            if getattr(arr, "kind", "") == "radarr" and hasattr(arr, "call"):
+                mv = arr.call("GET", f"/movie/{m['parent_id']}")     # the movie still owns exactly this file
+                mf = (mv.get("movieFile") or {}) if isinstance(mv, dict) else {}
+                if not isinstance(mv, dict) or mv.get("id") != m["parent_id"] or not mv.get("hasFile") \
+                        or not isinstance(mf, dict) or mf.get("id") != m["file_id"] \
+                        or mf.get("movieId") not in (None, m["parent_id"]):
+                    return f"{arr.name}'s movie for this file changed"
         if hasattr(arr, "queued_ids"):
             if hasattr(arr, "_queue"):
                 arr._queue = None                 # fetch the queue again, not the copy from earlier
@@ -2104,18 +2143,20 @@ def hold_one(con, ctx, f, reason, stamp, auto: bool = False, checked_qid: str | 
     why = _still_the_checked_file(con, f, checked_qid or quick_id(f["path"]))
     if why:
         log.warning("NOT held: %s: %s", why, f["path"])
-        return {"outcome": "skipped", "note": why}
+        return {"outcome": "skipped", "note": why, "not_attempted": True}
     qpath = unique_path(quarantine_path_for(ctx.cfg, f["path"], stamp))
     # recorded before the move, so an interruption can always be finished or undone
     aid = _record(con, f, None, "", reason, qpath, "in_progress", 1, "", f"hold:{f['pkey']}", stage="quarantining")
+    con.execute("UPDATE actions SET quarantine_qid=? WHERE id=?", (checked_qid or quick_id(f["path"]), aid))
+    con.commit()                        # which file is being moved, recorded before the move
+    why = _still_the_checked_file(con, f, checked_qid or quick_id(f["path"]))   # once more, right before the move
+    if why:
+        con.execute("DELETE FROM actions WHERE id=?", (aid,))   # nothing was done: no record, no attempt
+        con.commit()
+        return {"outcome": "skipped", "note": why, "not_attempted": True}
     if auto:
         con.execute("UPDATE actions SET auto_attempt=? WHERE id=?", (now(), aid))
         con.commit()
-    why = _still_the_checked_file(con, f, checked_qid or quick_id(f["path"]))   # once more, right before the move
-    if why:
-        con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?", (why, now(), aid))
-        con.commit()
-        return {"outcome": "skipped", "note": why}
     try:
         mark_quarantine_dir(ctx.cfg, qpath)
         safe_move(f["path"], qpath)
@@ -2150,10 +2191,16 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
             grab = arr.find_grab(f["path"], m["parent_id"], m["item_ids"]) if hasattr(arr, "find_grab") else "legacy"
         except ApiError as e:
             grab = f"couldn't look up its download ({e}), so nothing was blocklisted"
+    # still that file, and still wanted: something may have taken its place, or you may have changed your mind,
+    # while Sonarr/Radarr was asked (no record and no attempt counted when it stops here)
+    why = _still_the_checked_file(con, f, checked_qid)
+    if why:
+        log.warning("NOT replaced: %s: %s", why, f["path"])
+        return {"outcome": "skipped", "note": why.replace("; nothing", " while Sonarr/Radarr was asked; nothing"),
+                "not_attempted": True}
     aid = _record(con, f, m, conn_id, reason, qpath, "in_progress", strikes + 1, "", item_key, stage="start")
-    if auto:
-        con.execute("UPDATE actions SET auto_attempt=? WHERE id=?", (now(), aid))
-        con.commit()
+    con.execute("UPDATE actions SET quarantine_qid=? WHERE id=?", (checked_qid, aid))
+    con.commit()                        # which file is being moved, recorded before the move
 
     def set_stage(s):
         con.execute("UPDATE actions SET stage=?, updated=? WHERE id=?", (s, now(), aid))
@@ -2165,11 +2212,14 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
         return {"outcome": "error", "note": msg}
 
     note = []
-    # still that file, and still wanted: something may have taken its place, or you may have changed your mind,
-    # while Sonarr/Radarr was asked
-    why = _still_the_checked_file(con, f, checked_qid)
+    why = _still_the_checked_file(con, f, checked_qid)          # once more, right before the move
     if why:
-        return roll_back(why.replace("; nothing", " while Sonarr/Radarr was asked; nothing"))
+        con.execute("DELETE FROM actions WHERE id=?", (aid,))   # nothing was done: no record, no attempt
+        con.commit()
+        return {"outcome": "skipped", "note": why, "not_attempted": True}
+    if auto:
+        con.execute("UPDATE actions SET auto_attempt=? WHERE id=?", (now(), aid))
+        con.commit()
     try:
         set_stage("quarantining")
         mark_quarantine_dir(ctx.cfg, qpath)
@@ -2186,16 +2236,6 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
         _put_back(con, a, "the move to quarantine didn't complete; nothing was deleted")
         con.commit()
         return {"outcome": "error", "note": "the move to quarantine didn't complete; nothing was deleted"}
-    if strikes:                         # you asked for another try: the exact bad download is blocklisted
-        try:
-            if grab == "legacy":
-                note.append(arr.blocklist_release_of(f["path"], m["parent_id"], m["item_ids"]))
-            elif isinstance(grab, dict):
-                note.append(arr.mark_failed(grab))
-            else:
-                note.append(grab or "couldn't identify its download, so nothing was blocklisted")
-        except ApiError as e:
-            note.append(f"blocklisting failed: {e}")
     # right before the delete: the record must still be this file, nothing may have started downloading,
     # and nothing may have arrived at the original path (Sonarr/Radarr would delete that instead)
     changed = _arr_changed(arr, m, f) or ("a file appeared at the original path" if os.path.exists(f["path"]) else "")
@@ -2210,6 +2250,17 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
         con.commit()
         return {"outcome": "skipped", "note": f"{changed}; nothing was deleted"
                 + ("" if r == "rolled_back" else " (the original stays in quarantine)")}
+    if strikes:                         # you asked for another try: the exact bad download is blocklisted
+        # (only now: Sonarr/Radarr confirmed the record just above, before any change there)
+        try:
+            if grab == "legacy":
+                note.append(arr.blocklist_release_of(f["path"], m["parent_id"], m["item_ids"]))
+            elif isinstance(grab, dict):
+                note.append(arr.mark_failed(grab))
+            else:
+                note.append(grab or "couldn't identify its download, so nothing was blocklisted")
+        except ApiError as e:
+            note.append(f"blocklisting failed: {e}")
     set_stage("deleting")
     try:
         arr.delete_file(m["file_id"])
@@ -2319,7 +2370,21 @@ def delete_requested(con, ctx: Context) -> dict:
                         (f"; not deleted: {risk} (press Ready to delete again if you're sure)", now(), a["id"]))
             out["kept"].append(a["id"])
             continue
+        good = _counting_replacement(con, a) if not risk else None
+        held = _hold_unchanged(good["new_path"]) if good is not None and good["new_path"] else None
         try:
+            if good is not None:
+                # Sonarr/Radarr confirmed above; now the replacement itself, held from here to the deletion
+                exact = _bound_path(held, good["new_path"]) if held else None
+                fine, why = _replacement_still_fine(con, good, read=exact)
+                if not fine or (os.name == "nt" and not (held and exact and _same_file(held, good["new_path"]))):
+                    risk = f"its replacement couldn't be confirmed at the moment of deleting ({why or 'not held'})"
+                    if not a["delete_risk_ok"]:
+                        con.execute("UPDATE actions SET delete_requested=NULL, note=COALESCE(note,'')||?, updated=? "
+                                    "WHERE id=?", (f"; not deleted: {risk} (press Ready to delete again if you're "
+                                                   "sure)", now(), a["id"]))
+                        out["kept"].append(a["id"])
+                        continue
             if not os.path.exists(q):
                 con.execute("UPDATE actions SET status='purged', note=COALESCE(note,'')||?, updated=? WHERE id=?",
                             ("; was already gone from quarantine", now(), a["id"]))
@@ -2340,10 +2405,25 @@ def delete_requested(con, ctx: Context) -> dict:
         except OSError as e:
             out["failed"].append((a["id"], f"#{a['id']}: {e.strerror or e}"))
             log.warning("couldn't delete %s: %s", q, e)
+        finally:
+            _release(held)
     con.commit()
     if out["deleted"]:
         prune_quarantine_dirs(ctx.cfg)
     return out
+
+
+def _counting_replacement(con, a):
+    """The replacement whose check lets this original go: its own (verified), or a later verified one for the
+    same item (superseded); None when there's no such replacement."""
+    if a["status"] == "verified":
+        return con.execute("SELECT * FROM actions WHERE id=?", (a["id"],)).fetchone()   # as it is now
+    if a["status"] == "superseded":
+        return next((g for g in con.execute(
+            "SELECT * FROM actions WHERE item_key=? AND id>? AND status='verified' "
+            "AND verified_at IS NOT NULL AND imported IS NULL", (a["item_key"], a["id"])).fetchall()
+            if _fine_or_rebound(con, g)[0]), None)
+    return None
 
 
 def release_of_action(ctx: Context, a: dict) -> dict | str:
@@ -2629,9 +2709,11 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
 
 def quarantine_junk(cfg, path: str, expect: tuple | None = None) -> str:
     """Move a junk file into the quarantine folder (same drive), with a note of where it came from. Only a plain
-    file (not a folder or a link), and with expect=(size, mtime) only the file that was listed."""
+    file (not a folder or a link), and only the file that was listed: expect=(size, mtime) as it was shown."""
     if not os.path.isfile(path) or _is_link(path):
         raise OSError("it isn't a plain file any more, so it wasn't moved")
+    if not expect or expect[0] is None:
+        raise OSError("couldn't confirm it's the file that was listed, so it wasn't moved")
     if expect:
         st = os.stat(path)
         if st.st_size != expect[0] or abs(st.st_mtime - (expect[1] or 0)) > 1:
@@ -2648,9 +2730,12 @@ def quarantine_junk(cfg, path: str, expect: tuple | None = None) -> str:
             except OSError:
                 pass
         raise OSError(str(e)) from None
-    with open(q + ".json", "w", encoding="utf-8") as fh:
-        json.dump({"original_path": path, "moved": dt.datetime.now().isoformat(timespec="seconds"),
-                   "reason": "junk or leftover file in a library folder"}, fh, indent=2)
+    try:
+        with open(q + ".json", "x", encoding="utf-8") as fh:      # a new note: never replaces one that's there
+            json.dump({"original_path": path, "moved": dt.datetime.now().isoformat(timespec="seconds"),
+                       "reason": "junk or leftover file in a library folder"}, fh, indent=2)
+    except FileExistsError:
+        log.warning("a note already exists next to %s; left as it is", q)
     return q
 
 

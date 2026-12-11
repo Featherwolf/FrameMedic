@@ -41,7 +41,7 @@ VERDICTS = ("ok", "pending", "suspect", "corrupt", "ignored")
 _MIGRATIONS = {
     "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL"),
              ("imported", "INTEGER")],
-    "actions": [("arrival_seq", "INTEGER"), ("verified_proof", "TEXT"), ("stage", "TEXT"), ("arrived_at", "REAL"), ("verified_at", "REAL"), ("delete_requested", "REAL"),
+    "actions": [("arrival_seq", "INTEGER"), ("verified_proof", "TEXT"), ("verified_seq", "INTEGER"), ("stage", "TEXT"), ("arrived_at", "REAL"), ("verified_at", "REAL"), ("delete_requested", "REAL"),
                 ("verified_size", "INTEGER"), ("verified_mtime", "REAL"), ("delete_risk_ok", "INTEGER"),
                 ("verified_qid", "TEXT"), ("quarantine_qid", "TEXT"), ("auto_attempt", "REAL"), ("delete_qid", "TEXT"),
                 ("imported", "INTEGER"), ("note_hash", "TEXT")],
@@ -255,7 +255,7 @@ def _repair_v14(con) -> None:
 
 # never copied from another database: they record what was done on this PC
 LOCAL_ONLY = {"local_deep_at", "local_deep_qid", "local_deep_seq", "local_deep_proof", "arrival_seq",
-              "verified_proof"}
+              "verified_proof", "verified_seq"}
 
 
 def check_proof(seq, qid, status) -> str:

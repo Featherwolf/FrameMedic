@@ -34,22 +34,29 @@ class _Db(unittest.TestCase):
 
 
 class TestALaterCheckKeepsTheVerification(_Db):
-    def _setup(self, verdict="ok", seq=7):
+    def _setup(self, verdict="ok", seq=7, bound=True):
         new = r"D:\TV\Show\Show - S01E01 new.mkv"
         proof = store.check_proof(seq, "QID", "ok")
         self.con.execute("INSERT INTO files(pkey, path, verdict, deep_status, local_deep_qid, local_deep_seq, "
                          "local_deep_proof) VALUES(?,?,?,?,?,?,?)", (key_of(new), new, verdict, "ok", "QID", seq, proof))
         cur = self.con.execute("INSERT INTO actions(pkey, path, status, new_path, created, updated, verified_qid, "
-                               "arrival_seq, verified_proof) VALUES(?,?,?,?,?,?,?,?,?)",
-                               ("k", r"D:\TV\Show\Show - S01E01.mkv", "verified", new, 1, 1, "QID", 3, "old proof"))
+                               "arrival_seq, verified_seq, verified_proof) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                               ("k", r"D:\TV\Show\Show - S01E01.mkv", "verified", new, 1, 1, "QID", 3, 5, "x"))
+        aid = cur.lastrowid
+        # recorded by this version when it verified the replacement with check 5
+        self.con.execute("UPDATE actions SET verified_proof=? WHERE id=?",
+                         (store.verification_proof(aid, 3, 5, "QID") if bound else "a proof an older version left", aid))
         self.con.commit()
-        return self.con.execute("SELECT * FROM actions WHERE id=?", (cur.lastrowid,)).fetchone()
+        return self.con.execute("SELECT * FROM actions WHERE id=?", (aid,)).fetchone()
 
     def test_a_later_check_of_this_version_is_bound_to(self):
         a = self._setup()
         self.assertTrue(engine._rebind_later_check(self.con, a))
-        got = self.con.execute("SELECT verified_proof FROM actions WHERE id=?", (a["id"],)).fetchone()[0]
-        self.assertEqual(got, store.verification_proof(a["id"], 3, 7, "QID"))
+        got = self.con.execute("SELECT verified_seq, verified_proof FROM actions WHERE id=?", (a["id"],)).fetchone()
+        self.assertEqual(tuple(got), (7, store.verification_proof(a["id"], 3, 7, "QID")))
+
+    def test_only_a_verification_this_version_recorded(self):
+        self.assertFalse(engine._rebind_later_check(self.con, self._setup(bound=False)))
 
     def test_only_a_good_check_after_the_arrival(self):
         self.assertFalse(engine._rebind_later_check(self.con, self._setup(verdict="corrupt")))
@@ -75,16 +82,34 @@ class TestMalformedAnswers(unittest.TestCase):
 
 
 class TestNothingDecidedWhenNeitherCopyIsVisible(_Db):
-    def test_neither_copy_visible_is_never_rolled_back(self):
-        gone = tempfile.mkdtemp(prefix="fm-b15r6-g-")
+    def _action(self, orig, q, stage="quarantined"):
         cur = self.con.execute("INSERT INTO actions(pkey, path, quarantine_path, status, created, updated, stage) "
-                               "VALUES(?,?,?,?,?,?,?)", ("k", os.path.join(gone, "orig.mkv"),
-                                                         os.path.join(gone, "q", "orig.mkv"), "in_progress", 1, 1,
-                                                         "quarantined"))
-        a = self.con.execute("SELECT * FROM actions WHERE id=?", (cur.lastrowid,)).fetchone()
-        self.assertEqual(engine._put_back(self.con, a, "rolled back"), "unknown")
-        self.assertEqual(self.con.execute("SELECT status FROM actions WHERE id=?", (a["id"],)).fetchone()[0],
-                         "in_progress")
+                               "VALUES(?,?,?,?,?,?,?)", ("k", orig, q, "in_progress", 1, 1, stage))
+        return self.con.execute("SELECT * FROM actions WHERE id=?", (cur.lastrowid,)).fetchone()
+
+    def _status(self, a):
+        return self.con.execute("SELECT status FROM actions WHERE id=?", (a["id"],)).fetchone()[0]
+
+    def test_a_quarantine_drive_out_of_reach_decides_nothing(self):
+        gone = tempfile.mkdtemp(prefix="fm-b15r6-g-")
+        free = next((d for d in "QRSTUVWXYZ" if not os.path.exists(d + ":\\")), None)
+        if not free:
+            self.skipTest("no unused drive letter")
+        for orig in (os.path.join(gone, "orig.mkv"), __file__):          # original missing, or a file there
+            a = self._action(orig, free + r":\FrameMedic-quarantine\orig.mkv")
+            self.assertEqual(engine._put_back(self.con, a, "rolled back"), "unknown")
+            self.assertEqual(self._status(a), "in_progress")
+
+    def test_neither_copy_on_reachable_drives_is_never_rolled_back(self):
+        gone = tempfile.mkdtemp(prefix="fm-b15r6-g-")
+        a = self._action(os.path.join(gone, "orig.mkv"), os.path.join(gone, "q", "orig.mkv"))
+        self.assertEqual(engine._put_back(self.con, a, "x"), "kept")
+        self.assertEqual(self._status(a), "needs_attention")
+
+    def test_nothing_moved_yet_and_the_original_gone_is_settled(self):
+        gone = tempfile.mkdtemp(prefix="fm-b15r6-g-")
+        a = self._action(os.path.join(gone, "orig.mkv"), os.path.join(gone, "q", "orig.mkv"), stage="start")
+        self.assertEqual(engine._put_back(self.con, a, "x"), "rolled_back")
 
 
 class TestStillWantedRightBeforeTheMove(_Db):

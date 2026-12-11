@@ -59,10 +59,16 @@ class JunkDialog(QDialog):
                 it = QTableWidgetItem(v)
                 it.setToolTip(v)
                 it.setData(Qt.UserRole, j["path"])
+                it.setData(Qt.UserRole + 1, (j["size"], j["mtime"]))   # the file as it was listed
                 self.t.setItem(i, c, it)
 
     def selected(self) -> list[str]:
         return [self.t.item(i.row(), 1).data(Qt.UserRole) for i in self.t.selectionModel().selectedRows()]
+
+    def selected_listed(self) -> list[tuple]:
+        """(path, (size, mtime) as listed) of each selected row."""
+        return [(self.t.item(i.row(), 1).data(Qt.UserRole), self.t.item(i.row(), 1).data(Qt.UserRole + 1))
+                for i in self.t.selectionModel().selectedRows()]
 
     def open_folder(self):
         sel = self.selected()
@@ -73,15 +79,14 @@ class JunkDialog(QDialog):
         QGuiApplication.clipboard().setText("\n".join(self.selected()))
 
     def quarantine(self):
-        sel = self.selected()
+        sel = self.selected_listed()           # the files as they were listed, not as the table is now
         if not sel or not confirm(self, "Move to quarantine",
                                   f"Move {len(sel)} file(s) to the quarantine folder on the same drive?", "Move"):
             return
         done, errs = 0, []
-        for p in sel:
+        for p, listed in sel:
             try:
-                row = self.con.execute("SELECT size, mtime FROM junk WHERE path=?", (p,)).fetchone()
-                engine.quarantine_junk(self.ctx.cfg, p, (row["size"], row["mtime"]) if row else None)
+                engine.quarantine_junk(self.ctx.cfg, p, tuple(listed) if listed else None)
                 self.con.execute("DELETE FROM junk WHERE path=?", (p,))
                 done += 1
             except OSError as e:
