@@ -152,6 +152,33 @@ class TestRepliesNeverLeakTheKey(unittest.TestCase):
         self.assertEqual(clients.safe_field("<a href=x>Sonarr</a>", long_key), "")
         self.assertEqual(clients.safe_field(True, long_key), "")
 
+    def test_paths_with_a_run_of_the_key_are_dropped(self):
+        self.assertEqual(clients.safe_path(f"/data/{KEY[3:12]}/tv", KEY), "")
+        self.assertEqual(clients.safe_path("/data/tv", KEY), "/data/tv")
+        self.assertEqual(clients.safe_path("/data/" + "x" * 500, KEY), "")
+
+    def test_saved_health_results_belong_to_this_version_and_address(self):
+        before = os.environ.get("FRAMEMEDIC_HOME")
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-030b4-")
+        try:
+            from framemedic import paths
+            old = {"c1": {"id": "c1", "name": "Sonarr", "ok": False, "problem": f"that address is {KEY}",
+                          "advice": "", "url": "http://192.0.2.72:8989"}}
+            with open(os.path.join(paths.sub("state"), "health.json"), "w", encoding="utf-8") as f:
+                json.dump(old, f)                                        # saved by an earlier version
+            self.assertEqual(health.load(), {})
+            health.save({"c1": {**old["c1"], "problem": "nothing answered"}})
+            s = {"connections": [{"id": "c1", "kind": "sonarr", "enabled": True, "connected": True,
+                                  "url": "http://192.0.2.99:8989", "libraries": []}]}
+            self.assertEqual(health.failing(s), [])                      # checked another address: not shown
+            s["connections"][0]["url"] = "http://192.0.2.72:8989"
+            self.assertEqual(len(health.failing(s)), 1)
+        finally:
+            if before is None:
+                os.environ.pop("FRAMEMEDIC_HOME", None)
+            else:
+                os.environ["FRAMEMEDIC_HOME"] = before
+
     def test_arr_health_never_echoes_a_key(self):
         conn = {"id": "c9", "kind": "sonarr", "name": "Sonarr", "url": "http://192.0.2.71:8989"}
         for st in ({"appName": KEY, "version": "4.0.1"}, {"appName": "Sonarr", "version": KEY},

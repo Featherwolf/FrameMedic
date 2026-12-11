@@ -47,6 +47,24 @@ VERSION_RE = r"\d+(\.\d+){0,4}([-+][0-9A-Za-z.]{1,20})?"
 NAME_RE = r"[A-Za-z0-9][A-Za-z0-9 ._()'-]{0,59}"
 
 
+def has_key_run(text: str, secret: str) -> bool:
+    """True if text contains the key or any run of 8 of its characters (ignoring case)."""
+    if not isinstance(secret, str) or not secret or not isinstance(text, str):
+        return False
+    low, sec = text.lower(), secret.lower()
+    runs = [sec[i:i + 8] for i in range(len(sec) - 7)] if len(sec) >= 8 else [sec]
+    return any(r in low for r in runs)
+
+
+def safe_path(value, secret: str = "", limit: int = 400) -> str:
+    """A folder path from a server's reply that is safe to show and save: a plain string with no control
+    characters, not too long, sharing no run of the key; otherwise ""."""
+    t = value.strip() if isinstance(value, str) else ""
+    if not t or len(t) > limit or any(ord(ch) < 32 for ch in t) or has_key_run(t, secret):
+        return ""
+    return t
+
+
 def safe_field(value, secret: str = "", pattern: str = NAME_RE, limit: int = 60) -> str:
     """A short field from a server's reply (a version, an app or server name) that is safe to show and save:
     plain text matching `pattern`, checked before any shortening, sharing no run of 8 characters with the
@@ -56,12 +74,7 @@ def safe_field(value, secret: str = "", pattern: str = NAME_RE, limit: int = 60)
     t = str(value).strip()
     if not t or len(t) > limit or not re.fullmatch(pattern, t):
         return ""
-    if isinstance(secret, str) and secret:
-        low, sec = t.lower(), secret.lower()
-        runs = [sec[i:i + 8] for i in range(len(sec) - 7)] if len(sec) >= 8 else [sec]
-        if any(r in low for r in runs):
-            return ""
-    return t
+    return "" if has_key_run(t, secret) else t
 
 
 def _redact(text: str, headers: dict) -> str:
@@ -455,12 +468,9 @@ class MediaBrowser:
                                  self._key)) from None
 
     def _text(self, v, limit: int = 80) -> str:
-        """A plain string from the server's reply (a folder path), never containing the key; "" if it's too
+        """A plain string from the server's reply (a folder path), sharing no run of the key; "" if it's too
         long rather than shortened."""
-        t = v.strip() if isinstance(v, str) else ""
-        if not t or len(t) > limit or any(ord(ch) < 32 for ch in t) or scrub(t, self._key) != t:
-            return ""
-        return t
+        return safe_path(v, self._key, limit)
 
     def identity(self, timeout: float = 120) -> dict:
         info = self.get("/System/Info", timeout=timeout)
