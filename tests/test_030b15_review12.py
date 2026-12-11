@@ -55,7 +55,8 @@ class TestDriveFailuresKept(unittest.TestCase):
         self.assertEqual([d["status"] for d in smart.keep_failures(prev, new, complete=False)], ["healthy", "failing"])
         self.assertEqual([d["status"] for d in smart.keep_failures(prev, new, complete=True)], ["healthy"])
         rechecked = new + [{"disk": "/dev/sda", "serial": "S1", "status": "healthy"}]
-        self.assertEqual(len(smart.keep_failures(prev, rechecked, complete=False)), 2)    # re-checked: not carried
+        self.assertEqual(len(smart.keep_failures(prev, rechecked, complete=True)), 2)     # re-checked: not carried
+        self.assertEqual(len(smart.keep_failures(prev, rechecked, complete=False)), 3)    # an incomplete check never clears
 
     def test_the_scan_says_when_it_couldnt_finish(self):
         rep = {}
