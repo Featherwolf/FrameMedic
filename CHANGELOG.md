@@ -106,7 +106,9 @@
 - **Connection checks never show or keep your server's address** in their messages (it can hold a sign-in
   value); folder and release names a server sends are checked against every key you've saved.
 - **A failing drive is never hidden** when Windows and smartctl disagree about a disk: if Windows reports
-  it failing, it counts as failing.
+  it failing, it counts as failing. A disk SMART found failing stays failing (with replacements and
+  automatic deletions paused) until smartctl reads it again: if smartctl can't (it isn't found, a `.cmd`
+  or `.bat` wrapper is no longer accepted, or it needs administrator rights), the Drives page says so.
 - **Opening FrameMedic while a scan runs.** The window no longer fails with "database is locked" when a
   scan is running: opening the database only needs to wait when it's being upgraded (and then it says so
   and offers to try again), and a scan saves its progress after every check instead of every 20.
