@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLabel,
@@ -10,6 +9,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
 from .. import engine
 from ..util import fmt_ts, human_size
 from .widgets import Card, alert_row, choose, confirm, error, info, page_header
+from .shell import open_path
 
 STATUS_TEXT = {"pending": "Waiting for download", "in_progress": "Replacing",
                "replaced": "Downloaded, waiting for its check",
@@ -373,6 +373,6 @@ class ReplacementsPage(QWidget):
         ctx = self.get_ctx()
         for p in reversed(engine.quarantine_dirs(ctx.cfg)):     # the chosen folder first, if there is one
             if os.path.isdir(p):
-                os.startfile(p)
+                open_path(p)
                 return
         info(self, "Quarantine", "The quarantine folder doesn't exist yet (nothing has been quarantined).")

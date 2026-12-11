@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
@@ -12,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QHB
 from .. import engine
 from ..util import fmt_ts, human_size
 from .widgets import confirm, info
+from .shell import show_in_folder
 
 KIND = {"dangerous": "Program / script / shortcut", "leftover": "Leftover download or archive"}
 
@@ -67,7 +67,7 @@ class JunkDialog(QDialog):
     def open_folder(self):
         sel = self.selected()
         if sel and os.path.exists(sel[0]):
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(sel[0])])
+            show_in_folder(sel[0])
 
     def copy(self):
         QGuiApplication.clipboard().setText("\n".join(self.selected()))
