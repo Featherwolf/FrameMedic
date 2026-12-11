@@ -202,7 +202,11 @@ class ConnectionDialog(QDialog):
                          url=self.url.text().strip(), enabled=self.enabled.isChecked(),
                          connected=self.connected.isChecked(), libraries=self._collect_libs())
         if self.key.text().strip():
-            credstore.set_connection_key(self.conn["id"], self.key.text().strip(), self.url.text().strip())
+            try:
+                credstore.set_connection_key(self.conn["id"], self.key.text().strip(), self.url.text().strip())
+            except ValueError as e:
+                error(self, "Connection", f"The API key wasn't saved: {e}.")
+                return
         s_now = settings_mod.load()
         for lib in self.conn["libraries"]:
             target = lib["local"] or lib["path"]
@@ -351,7 +355,11 @@ class MediaServerCard(FormCard):
         conf["paths"] = self.pairs()
         settings_mod.save(s)
         if self.key.text().strip():
-            credstore.set_media_key(self.kind, self.key.text().strip(), url)
+            try:
+                credstore.set_media_key(self.kind, self.key.text().strip(), url)
+            except ValueError as e:
+                error(self, self.name, f"The API key wasn't saved: {e}.")
+                return
         self.reload(settings_mod.load(), force=True)
         self.status.setText("Saved.")
         self.saved.emit()
@@ -726,7 +734,11 @@ class ConnectionsPage(QWidget):
         s["plex"]["url"] = url
         settings_mod.save(s)
         if self.plex_tok.text().strip():
-            credstore.set_plex_token(self.plex_tok.text().strip(), url)
+            try:
+                credstore.set_plex_token(self.plex_tok.text().strip(), url)
+            except ValueError as e:
+                error(self, "Plex", f"The token wasn't saved: {e}.")
+                return
         self._plex_dirty = False
         self.reload()
         self.plex_status.setText("Saved.")
@@ -766,10 +778,9 @@ def import_kometa_file(path: str) -> list[str]:
             s["connections"].append(conn)
             added.append(kind.capitalize())
     pl = read_kometa_section(text, "plex")
-    if pl.get("token") and not credstore.plex_token():
-        if pl.get("url"):
-            s["plex"]["url"] = pl["url"]
-        credstore.set_plex_token(pl["token"], s["plex"]["url"])
+    if pl.get("token") and pl.get("url") and credstore.origin_of(pl["url"]) and not credstore.plex_token():
+        s["plex"]["url"] = pl["url"]
+        credstore.set_plex_token(pl["token"], pl["url"])
         s["plex"]["enabled"] = True
         added.append("Plex token")
     settings_mod.save(s)

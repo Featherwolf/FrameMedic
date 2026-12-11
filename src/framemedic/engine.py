@@ -51,19 +51,28 @@ class Context:
         for c in s["connections"]:
             if not settings_mod.connected(c):
                 continue
-            key, _ = credstore.connection_key_for(c["id"], c["url"])     # only for the address it was saved for
+            key, state = credstore.connection_key_for(c["id"], c["url"])  # only for the address it was saved for
+            if state == "moved":
+                log.warning("%s: its address changed since its API key was saved, so it isn't used; enter the key "
+                            "again under Connections", c.get("name") or c["kind"])
             if key:
                 self.arrs[c["id"]] = Arr(c["kind"], c["url"], key, settings_mod.path_maps(c), c["name"], c["id"])
         self.plex = None
         if s["plex"].get("enabled"):
-            tok, _ = credstore.plex_token_for(s["plex"]["url"])
+            tok, state = credstore.plex_token_for(s["plex"]["url"])
+            if state == "moved":
+                log.warning("Plex: its address changed since its token was saved, so it isn't used; enter the token "
+                            "again under Connections")
             if tok:
                 self.plex = Plex(s["plex"]["url"], tok)
         # every media server in use: [(kind, client)]; all read-only
         self.media_servers: list[tuple[str, object]] = [("plex", self.plex)] if self.plex else []
         for kind in ("jellyfin", "emby"):
             if s.get(kind, {}).get("enabled"):
-                key, _ = credstore.media_key_for(kind, s[kind]["url"])
+                key, state = credstore.media_key_for(kind, s[kind]["url"])
+                if state == "moved":
+                    log.warning("%s: its address changed since its API key was saved, so it isn't used; enter the "
+                                "key again under Connections", MediaBrowser.NAMES[kind])
                 if key:
                     self.media_servers.append((kind, MediaBrowser(kind, s[kind]["url"], key,
                                                                   settings_mod.media_maps(s, kind))))
