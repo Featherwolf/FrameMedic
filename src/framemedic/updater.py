@@ -332,8 +332,43 @@ def _sha256_of(path: str) -> str:
 
 
 def apply(new_exe: str, current: str) -> str:
-    """Swap the running exe for the new one. Returns the path of the renamed old copy."""
+    """Swap the running exe for the new one. Returns the path of the renamed old copy. One update at a time
+    for this data folder (the window, the tray and the command line)."""
     ensure_verified(new_exe)
+    with _UpdateLock():
+        return _apply(new_exe, current)
+
+
+class _UpdateLock:
+    """Held through a whole portable swap; raises if another update holds it."""
+    def __enter__(self):
+        self.f = None
+        try:
+            import msvcrt
+        except ImportError:
+            return self
+        self.f = open(_state_path() + ".apply.lock", "a+b")
+        try:
+            self.f.seek(0)
+            msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            self.f.close()
+            self.f = None
+            raise UpdateError("another update is in progress; nothing was changed")
+        return self
+
+    def __exit__(self, *a):
+        if self.f:
+            try:
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            self.f.close()
+
+
+def _apply(new_exe: str, current: str) -> str:
     folder = os.path.dirname(current)
     base = os.path.join(folder, os.path.splitext(os.path.basename(current))[0])
     old = base + ".old.exe"
@@ -350,12 +385,22 @@ def apply(new_exe: str, current: str) -> str:
     if _sha256_of(staged) != new_sha:
         os.remove(staged)                        # the copy this made, and it isn't right
         raise OSError("the copied update didn't match the verified download")
-    # 2. the old exe is set aside (allowed while running; fails rather than overwrite), recorded so the next
-    #    start can remove it, but only once the new version is in place and only if it's still this backup
+    try:
+        # 2. the backup is recorded before anything moves (no record, no swap), so the next start can remove it
+        #    once the new version is in place, and only if it's still this backup
+        _update_state(lambda st: st.__setitem__("backups", [b for b in (st.get("backups") or [])
+                                                            if isinstance(b, dict)]
+                                                + [{"path": old, "for": current, "sha": new_sha, "old_sha": old_sha}]),
+                      strict=True)
+        # 3. the exe is still the one this update started from (another update didn't put its own in place)
+        if _sha256_of(current) != old_sha:
+            raise OSError("FrameMedic was changed by something else during the update; nothing was swapped")
+    except BaseException:
+        os.remove(staged)                        # the copy this made
+        raise
+    # 4. two renames back to back, nothing in between: the old exe aside (allowed while running; never over a
+    #    file), the checked copy into its place (same folder, never over a file)
     os.rename(current, old)
-    _update_state(lambda st: st.__setitem__("backups", [b for b in (st.get("backups") or []) if isinstance(b, dict)]
-                                            + [{"path": old, "for": current, "sha": new_sha, "old_sha": old_sha}]))
-    # 3. the checked copy takes its place: a rename in the same folder, which never replaces a file
     try:
         os.rename(staged, current)
     except OSError:
