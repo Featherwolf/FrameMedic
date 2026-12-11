@@ -58,8 +58,9 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
 Source: "..\dist\FrameMedic.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+; under FrameMedic's own names: never another program's LICENSE in a folder you chose
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "FrameMedic-LICENSE.txt"; Flags: ignoreversion
+Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; DestName: "FrameMedic-THIRD_PARTY_NOTICES.md"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\FrameMedic"; Filename: "{app}\FrameMedic.exe"

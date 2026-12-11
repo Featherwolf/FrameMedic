@@ -660,15 +660,21 @@ def _apply(new_exe: str, current: str, expected_sha: str) -> str:
     # 4. the old exe gets a second name (the backup), then the new one replaces it in one step, so the exe you
     #    start is always a complete one, even if this is interrupted. Where the drive or Windows can't do that
     #    (FAT32, some network drives, Windows before 10 1709), nothing is changed: use Save to Downloads.
-    if not _hardlink(current, old) or _identity(old) != ident:
-        if os.path.exists(old) and _identity(old) == _identity(current):
+    linked = _hardlink(current, old)
+    if not linked or _identity(old) != ident:
+        if linked:                               # a second name this made itself (never one it didn't create)
             try:
-                os.remove(old)                   # only the second name this made
+                os.remove(old)
             except OSError:
                 pass
         give_back()
         raise PublishError("this folder can't be updated in place (its drive can't keep a second name for the exe); "
                            "nothing was changed. Use Save to Downloads and replace the exe by hand")
+    try:                                         # which file the backup is: only that file is ever removed later
+        _update_state(lambda st: [b.__setitem__("ident", list(ident)) for b in (st.get("backups") or [])
+                                  if isinstance(b, dict) and b.get("path") == old], strict=True)
+    except Exception:                            # noqa: BLE001 - no record of it: it's simply never removed
+        pass
     if _identity(current) != ident:              # something took its place since it was checked: nothing changes
         try:
             os.remove(old)
@@ -745,7 +751,9 @@ def cleanup_after_update() -> None:
         # remove it only once the new version is in place (the file it was swapped out for is the exact
         # verified download), and only if the file there is still the backup this updater made
         installed = isinstance(target, str) and os.path.exists(target) and sha and _sha256_of(target) == sha
-        ours = bool(b.get("old_sha")) and _sha256_of(p) == b.get("old_sha")
+        ident = _identity(p)
+        ours = bool(b.get("old_sha")) and isinstance(b.get("ident"), list) and ident is not None \
+            and list(ident) == b["ident"] and _sha256_of(p) == b.get("old_sha")   # the very file it set aside
         if p == exe or not installed or not ours:
             left.append(b)
             continue
