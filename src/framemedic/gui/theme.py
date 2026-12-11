@@ -202,8 +202,10 @@ QLabel#infoHint {{ color: {t['ink2']}; border: 1px solid {t['axis']}; border-rad
   font-size: 10px; font-family: Georgia, serif; background: {t['surface']}; }}
 QLabel#infoHint:hover {{ color: {t['accent']}; border-color: {t['accent']}; }}
 #sideStatus {{ background: transparent; }}
-QLabel#sideLine {{ color: {t['ink2']}; font-size: 9pt; }}
-QLabel#sideHeader {{ color: {t['ink2']}; font-size: 8pt; font-weight: 600; letter-spacing: 0.5px; }}
+QLabel#sideLine {{ color: {t['ink']}; font-size: 10pt; }}
+QLabel#sideHeader {{ color: {t['ink2']}; font-size: 9pt; font-weight: 600; letter-spacing: 0.5px; }}
+QToolButton#sideCaret {{ color: {t['ink2']}; border: none; padding: 0; }}
+QToolButton#sideCaret:hover {{ color: {t['accent']}; }}
 QPushButton#dismiss {{ padding: 0; border: none; background: transparent; color: {t['ink2']}; font-size: 13px; }}
 QPushButton#dismiss:hover {{ color: {t['ink']}; background: {t['grid']}; border-radius: 13px; }}
 QTabWidget::pane {{ border: none; border-top: 1px solid {t['border']}; }}

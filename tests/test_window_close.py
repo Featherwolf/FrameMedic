@@ -121,7 +121,27 @@ class TestWindowClose(unittest.TestCase):
         i = lines.index("Connections")
         self.assertEqual(lines[i + 1:i + 6], ["Sonarr", r"D:\TV", r"E:\Kids", "Radarr", r"D:\Movies"])
         self.assertEqual(lines[i + 6], "Drives")
+        # collapsed: one bubble per connection (grey until checked); the caret opens the full list
+        lv = w.side_status.bubble_levels("Connections")
+        self.assertEqual(len(lv), 2)
+        self.assertTrue(set(lv) <= {"ok", "warn", "bad", "unknown"})
+        from framemedic.gui import sidebar
+        self.assertFalse(any(isinstance(x, sidebar.QLabel) and x.objectName() == "sideLine" and x.text() == "Sonarr"
+                             for x in w.side_status.findChildren(sidebar.QLabel) if x.isVisibleTo(w.side_status)))
+        w.side_status.toggle("Connections")
+        names = [x.text() for x in w.side_status.findChildren(sidebar.QLabel) if x.objectName() == "sideLine"
+                 and not x.isHidden()]
+        self.assertIn("Sonarr", names)
+        self.assertIn("Connections", sidebar.load_open())          # remembered
+        w.side_status.toggle("Connections")
         w.quit_app(force=True)
+
+    def test_sidebar_bubble_for_a_connection_and_its_folders(self):
+        from framemedic.gui import sidebar
+        self.assertEqual(sidebar.summary_level("bad", ["ok"]), "bad")
+        self.assertEqual(sidebar.summary_level("ok", ["ok", "bad"]), "warn")     # works, but a folder doesn't
+        self.assertEqual(sidebar.summary_level("ok", ["ok", "unknown"]), "unknown")
+        self.assertEqual(sidebar.summary_level("ok", ["ok"]), "ok")
 
 
 if __name__ == "__main__":
