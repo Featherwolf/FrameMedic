@@ -16,7 +16,8 @@ All team members use multi-factor authentication on GitHub and SignPath.
 
 ## What gets signed
 
-Only `FrameMedic.exe` and its installer `FrameMedic-Setup.exe`, built by GitHub-hosted runners from a
+Only `FrameMedic.exe` (published as `FrameMedic-Portable.exe`, and also as `FrameMedic.exe` so older
+versions' updaters find it) and its installer `FrameMedic-Setup.exe`, built by GitHub-hosted runners from a
 tagged commit in this repository. The
 build bundles the open-source components listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 No third-party binaries are signed with the project's certificate.
