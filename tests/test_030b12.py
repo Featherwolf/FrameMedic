@@ -179,5 +179,37 @@ class TestOnePortableUpdateAtATime(_Home):
             self.assertEqual(f.read(), b"old version")
 
 
+class TestTheCommandLineNeverGoesBack(_Home):
+    def test_an_older_release_is_refused(self):
+        from framemedic import cli
+        older = {"version": "0.2.0", "page": "https://example.invalid", "exe_url": "x", "setup_url": "y"}
+        a = mock.Mock(install=True, force=True)
+        with mock.patch.object(updater, "latest", return_value=older), \
+                mock.patch.object(updater, "current_exe", return_value=r"C:\Apps\FrameMedic-Portable.exe"), \
+                mock.patch.object(updater, "apply") as apply, mock.patch.object(updater, "run_setup") as setup, \
+                mock.patch.object(updater, "download") as download:
+            with self.assertRaises(SystemExit):
+                cli.cmd_update(a)
+        apply.assert_not_called()
+        setup.assert_not_called()
+        download.assert_not_called()
+
+    def test_a_portable_update_holds_the_scan_lock(self):
+        from framemedic import cli
+        newer = {"version": "99.0.0", "page": "https://example.invalid", "exe_url": "x", "setup_url": ""}
+        a = mock.Mock(install=True, force=False)
+        held = {}
+
+        def apply(path, exe):
+            held["lock"] = engine.run_active()
+        with mock.patch.object(updater, "latest", return_value=newer), \
+                mock.patch.object(updater, "current_exe", return_value=r"C:\Apps\FrameMedic-Portable.exe"), \
+                mock.patch.object(updater, "install_dir", return_value=None), \
+                mock.patch.object(updater, "download", return_value="new.exe"), \
+                mock.patch.object(updater, "apply", apply), mock.patch("builtins.print"):
+            cli.cmd_update(a)
+        self.assertTrue(held.get("lock"))
+
+
 if __name__ == "__main__":
     unittest.main()
