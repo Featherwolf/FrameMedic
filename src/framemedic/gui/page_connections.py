@@ -8,7 +8,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDial
                                QRadioButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import credstore, settings as settings_mod
-from ..clients import NAME_RE, VERSION_RE, ApiError, Arr, MediaBrowser, Plex, read_kometa_section, safe_field
+from ..clients import (NAME_RE, VERSION_RE, ApiError, Arr, MediaBrowser, Plex, read_kometa_section, safe_field,
+                       safe_path)
 from ..util import key_of
 
 MOVED_UI = ("The address changed, so enter the API key again: FrameMedic only ever sends a key to the address it "
@@ -187,8 +188,10 @@ class ConnectionDialog(QDialog):
             self.status.setText(" ".join(notes))
             known = {os.path.normcase(l["path"]): l for l in self._collect_libs()}
             libs = []
-            for r in roots:
-                p = r.get("path", "")
+            for r in roots if isinstance(roots, list) else []:
+                p = safe_path(r.get("path") if isinstance(r, dict) else None, key)    # never a key-bearing path
+                if not p:
+                    continue
                 old = known.get(os.path.normcase(p))
                 libs.append(old or {"path": p, "local": "", "enabled": True})
             self.conn["libraries"] = libs

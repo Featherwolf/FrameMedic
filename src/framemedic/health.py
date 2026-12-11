@@ -18,16 +18,22 @@ def _state_path() -> str:
     return os.path.join(paths.sub("state"), "connections.json")
 
 
+RESULTS_VERSION = 3      # results saved by earlier versions (whose fields weren't checked) are ignored
+
+
 def load() -> dict:
     try:
         with open(_state_path(), encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: r for k, r in data.items() if isinstance(r, dict) and r.get("v") == RESULTS_VERSION}
 
 
 def save(results: dict) -> None:
+    results = {k: {**r, "v": RESULTS_VERSION} for k, r in results.items() if isinstance(r, dict)}
     try:
         with open(_state_path(), "w", encoding="utf-8") as f:
             json.dump(results, f)
@@ -156,10 +162,11 @@ def failing(s: dict, results: dict | None = None, arr_only: bool = False) -> lis
     """Results that failed, for connections that are still configured and enabled."""
     results = load() if results is None else results
     from . import settings as settings_mod
-    live = {c["id"] for c in s.get("connections", []) if settings_mod.connected(c)}
+    live = {c["id"]: c.get("url", "") for c in s.get("connections", []) if settings_mod.connected(c)}
     if not arr_only:
-        live |= {k for k in ("plex", "jellyfin", "emby") if s.get(k, {}).get("enabled")}
-    return [r for k, r in results.items() if k in live and not r.get("ok")]
+        live.update({k: s[k].get("url", "") for k in ("plex", "jellyfin", "emby") if s.get(k, {}).get("enabled")})
+    # a result is about the address it checked: after an address change (or a restore) it no longer applies
+    return [r for k, r in results.items() if k in live and not r.get("ok") and r.get("url", "") == live[k]]
 
 
 def message(r: dict) -> str:
