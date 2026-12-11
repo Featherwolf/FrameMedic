@@ -154,6 +154,15 @@ check, 14 days later by default.
 </details>
 
 <details>
+<summary><b>How do I share my logs when asking for help?</b></summary>
+
+**Activity log > Export logs...** saves a zip to your Downloads folder. The default, *De-identified*, replaces
+file and folder names, server addresses, your Windows user name and similar details with placeholders such as
+`<folder 3>`, so it's safe to attach to a GitHub issue. API keys and tokens are always removed. Nothing is
+sent anywhere.
+</details>
+
+<details>
 <summary><b>Does it work without Sonarr or Radarr?</b></summary>
 
 Yes. Add plain folders, or switch a connection to *scan only*. FrameMedic reports what it finds (or

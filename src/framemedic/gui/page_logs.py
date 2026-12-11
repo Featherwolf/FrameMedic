@@ -26,13 +26,18 @@ class LogsPage(QWidget):
         self.t.setFont(f)
         lay.addWidget(self.t, 1)
         row = QHBoxLayout()
-        for text, fn in (("Reload", self.reload), ("Open log folder", lambda: open_path(paths.log_dir())),
+        for text, fn in (("Reload", self.reload), ("Export logs...", self.export_logs),
+                         ("Open log folder", lambda: open_path(paths.log_dir())),
                          ("Open data folder", lambda: open_path(paths.home()))):
             b = QPushButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
         row.addStretch(1)
         lay.addLayout(row)
+
+    def export_logs(self):
+        from .dialog_export import ExportLogsDialog
+        ExportLogsDialog(self).exec()
 
     def reload(self):
         p = os.path.join(paths.log_dir(), "framemedic.log")
