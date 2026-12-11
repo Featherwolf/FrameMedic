@@ -70,7 +70,18 @@ class ReplacementsPage(QWidget):
         self.acts = QTableWidget(0, 6)
         self.acts.setHorizontalHeaderLabels(["#", "Item", "Status", "Since", "Why", "Note"])
         self._table(self.acts, "replacements")
+        self.acts.itemSelectionChanged.connect(self._acts_selected)
         c.add(self.acts, 1)
+        row = QHBoxLayout()
+        self.report_btn = QPushButton("Report broken download")
+        self.report_btn.setToolTip("Open the page of the release the new copy came from, so you can report it to "
+                                   "the indexer or tracker")
+        self.report_btn.setEnabled(False)
+        self.report_btn.clicked.connect(self.report_download)
+        row.addWidget(self.report_btn)
+        row.addStretch(1)
+        c.lay.addLayout(row)
+        self.act_rows: dict[str, dict] = {}
         lay.addWidget(c, 3)
 
         c = Card("Quarantine")
@@ -164,6 +175,7 @@ class ReplacementsPage(QWidget):
             sql += f" WHERE status IN ({','.join('?' * len(st))})"
             params = list(st)
         rows = con.execute(sql + " ORDER BY id DESC LIMIT 2000", params).fetchall()
+        self.act_rows = {str(a["id"]): dict(a) for a in rows}
         self.acts.setRowCount(0)
         self.acts._column_widths.fit_soon()
         for a in rows:
@@ -274,6 +286,48 @@ class ReplacementsPage(QWidget):
         info(self, "Ready to delete", msg)
         self.reload()
         self.changed.emit()
+
+    def _report_target(self) -> dict | None:
+        """The one selected replacement that has a downloaded copy from Sonarr/Radarr, else None."""
+        ids = self._selected_ids(self.acts)
+        a = self.act_rows.get(next(iter(ids))) if len(ids) == 1 else None
+        return a if a and a.get("new_path") and a.get("service") else None
+
+    def _acts_selected(self):
+        self.report_btn.setEnabled(self._report_target() is not None)
+
+    def report_download(self):
+        a = self._report_target()
+        if a is None:
+            return
+        if not confirm(self, "Report broken download",
+                       "Only report a download you've checked yourself: FrameMedic's checks can be wrong.\n\n"
+                       "FrameMedic looks up where the new copy came from in Sonarr/Radarr, then you can open the "
+                       "release's page to report it. Nothing is changed or sent."):
+            return
+        from .worker import run_job
+        ctx = self.get_ctx()
+        run_job(self, lambda: engine.release_of_action(ctx, a), key="report-download", busy=self.report_btn,
+                on_done=self._show_release, on_fail=lambda e: error(self, "Report broken download", str(e)))
+
+    def _show_release(self, r):
+        if isinstance(r, str):
+            info(self, "Report broken download", r)
+            return
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices, QGuiApplication
+        text = f"Release: {r['title'] or '(no name recorded)'}\nFrom: {r['indexer'] or '(not recorded)'}\n\n"
+        text += (r["url"] if r["url"] else "The indexer didn't give a page for this release. Search for the release "
+                 "name on the indexer or tracker to report it.")
+        options = (["Open release page"] if r["url"] else []) + (["Copy release name"] if r["title"] else [])
+        if not options:
+            info(self, "Report broken download", text)
+            return
+        pick = choose(self, "Report broken download", text, options)
+        if pick is not None and options[pick] == "Open release page":
+            QDesktopServices.openUrl(QUrl(r["url"]))
+        elif pick is not None:
+            QGuiApplication.clipboard().setText(r["title"])
 
     def restore(self):
         ids = self._q_ids()

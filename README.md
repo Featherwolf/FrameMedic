@@ -160,6 +160,14 @@ holds broken files in quarantine if you choose), but can't fetch replacements wi
 </details>
 
 <details>
+<summary><b>What if the new copy is broken too?</b></summary>
+
+FrameMedic never replaces the same file twice on its own: it keeps both copies and asks you. If the new
+download really is broken, select it on the Replacements page and press *Report broken download* to open
+the release's page on your indexer or tracker and report it there.
+</details>
+
+<details>
 <summary><b>How long does the first pass take?</b></summary>
 
 The quick check covers a large library in a night or two. Deep checks and checksums take longer; the

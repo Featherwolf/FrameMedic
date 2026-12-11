@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -68,6 +69,35 @@ def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 
     if not raw:
         return None
     return json.loads(raw)
+
+
+_SECRET_PARAM = re.compile(r"^(r|i)$|api|key|token|pass|auth|sig|secret|sess|rss|uid|user|login|cookie", re.I)
+# (newznab feeds put the user's id and API key in "i" and "r")
+
+
+def release_page_url(url) -> str | None:
+    """A release's page link from Sonarr/Radarr history, made safe to open: http(s) only, no user name or
+    password, no key-like query values, and never an API or download link (those carry the indexer key)."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        u = urllib.parse.urlsplit(url.strip())
+        port = u.port
+    except ValueError:
+        return None
+    host = u.hostname or ""
+    if u.scheme.lower() not in ("http", "https") or not host:
+        return None
+    path = u.path.rstrip("/").lower()
+    q = [(k, v) for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True) if not _SECRET_PARAM.search(k)]
+    if path.endswith(("/api", "/download", ".nzb", ".torrent")) or "/api/" in path + "/" or \
+            any(k.lower() == "t" for k, _ in q):
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    if port:
+        host += f":{port}"
+    return urllib.parse.urlunsplit((u.scheme.lower(), host, u.path, urllib.parse.urlencode(q), ""))
 
 
 class Arr:
@@ -243,6 +273,18 @@ class Arr:
         if not grab:
             return "found the import but not the matching grab, so nothing was blocklisted"
         return grab
+
+    def release_of(self, path: str, parent_id: int, item_ids: list[int]) -> dict | str:
+        """The release that produced local `path`, from the download history: {title, indexer, url}. url is
+        the release's page (made safe by release_page_url) or None. The download link is never read: it
+        carries the indexer's API key. Read-only."""
+        grab = self.find_grab(path, parent_id, item_ids)
+        if isinstance(grab, str):
+            return (f"{self.name} has no download record for this file (its history may have been cleaned up, "
+                    "or the file was imported by hand), so FrameMedic can't tell where it came from.")
+        data = grab.get("data") or {}
+        return {"title": str(grab.get("sourceTitle") or ""), "indexer": str(data.get("indexer") or ""),
+                "url": release_page_url(data.get("nzbInfoUrl") or data.get("infoUrl"))}
 
 
 class Plex:

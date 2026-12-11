@@ -1938,6 +1938,28 @@ def delete_requested(con, ctx: Context) -> dict:
     return out
 
 
+def release_of_action(ctx: Context, a: dict) -> dict | str:
+    """Where a replacement's new copy came from, for "Report broken download": a read-only lookup in
+    Sonarr/Radarr's history. Changes nothing, blocklists nothing. `a` is the action row (read by the caller,
+    so this can run off the window's thread)."""
+    if not a.get("new_path"):
+        return "This replacement has no downloaded copy to report."
+    arr = ctx.arrs.get(a.get("service")) if a.get("service") else None
+    if not arr or not hasattr(arr, "release_of"):
+        return "Sonarr/Radarr isn't connected for this item, so FrameMedic can't look up the download."
+    try:
+        ids = json.loads(a.get("item_ids") or "[]")
+    except ValueError:
+        ids = []
+    try:
+        r = arr.release_of(a["new_path"], a.get("parent_id"), ids)
+    except Exception as e:
+        return f"Couldn't ask {arr.name}: {e}"
+    if isinstance(r, dict):
+        log.info("action %s: looked up where the new copy came from (for reporting)", a.get("id"))
+    return r
+
+
 def restore_action(con, ctx: Context, action_id: int) -> str:
     """Move a quarantined file back and ask Sonarr/Radarr to rescan. Returns a message. Never while a run
     is going (it could be deleting that same file)."""
