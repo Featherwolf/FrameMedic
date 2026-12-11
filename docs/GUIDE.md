@@ -193,8 +193,9 @@ running, not during a scheduled run on its own.
 Installed copies update by running the new installer quietly. Portable copies replace the exe in one step,
 keeping the previous exe as a backup until the new one is in place, so the exe you start is never missing or
 half-written; on a drive that can't do that (FAT32, some network drives) FrameMedic changes nothing and
-offers *Save to Downloads* instead. An update only ever replaces the version this copy started as, and never
-installs an older version unless you chose it (About > Install another version). Updating by hand uses a short wizard:
+offers *Save to Downloads* instead. An update only ever replaces the version this copy started as (read from
+the installed exe's own version information), and never installs an older version unless you chose it (About >
+Install another version). Updating by hand uses a short wizard:
 
 1. shows what's new
 2. downloads the new exe from this repository's releases
