@@ -146,7 +146,22 @@ def _beta14_windows_row(d: dict, rel: dict | None) -> dict:
     (d.get("FriendlyName") or "").strip()
     serial = (d.get("SerialNumber") or "").strip()
     serial.strip().upper()
+    _beta14_record_fields(d.get("Size"), temp, r.get("PowerOnHours"))
     return {"status": status, "serial": serial, "detail": "; ".join(notes) or "no problems reported"}
+
+
+def _beta14_record_fields(size, temp, hours, *texts) -> None:
+    """What 0.3.0-beta.14 did with a reading's details when saving it (raises where saving it failed, which
+    kept the earlier saved readings)."""
+    if size:
+        human_size(size)
+    if temp:
+        f"{temp} C"
+    if hours:
+        f"{hours:,} h on"
+    for t in texts:
+        if t is not None and not isinstance(t, (str, int, float, bytes)):
+            raise TypeError("a value the database can't store")
 
 
 def _beta14_smartctl(name: str, j: dict) -> dict:
@@ -188,8 +203,8 @@ def _beta14_smartctl(name: str, j: dict) -> dict:
     serial = j.get("serial_number") or ""
     if serial:
         serial.strip().upper()
-    (j.get("power_on_time") or {}).get("hours")
-    (j.get("user_capacity") or {}).get("bytes")
+    _beta14_record_fields((j.get("user_capacity") or {}).get("bytes"), temp, (j.get("power_on_time") or {}).get("hours"),
+                          j.get("model_name") or j.get("model_family") or "", serial, name)
     return {"status": status, "serial": serial, "detail": "; ".join(notes) or "no problems reported"}
 
 
