@@ -68,15 +68,16 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   queued for them, and nothing can be queued twice.
 - **Report broken download.** If a replacement's new copy is bad too, select it on the Replacements page
   and press *Report broken download* to open the release's page on your indexer or tracker and report it
-  there. Check the file yourself first: FrameMedic's checks can be wrong. It only reads Sonarr/Radarr's
+  there. It opens only a link that is clearly a release page; otherwise it copies the release name for you
+  to search. Check the file yourself first: FrameMedic's checks can be wrong. It only reads Sonarr/Radarr's
   history; the download link, which holds your indexer key, is never used.
 - **Light or dark.** Follows Windows, or pick one in Settings.
 - **Lives in the notification area.** Closing the window keeps FrameMedic running near the clock, so a
   scan carries on; right-click the icon to open it, run or stop a scan, or quit. The nightly run shows
   the icon too, with its progress and a Stop option.
-- **Connection watch.** Sonarr, Radarr, Plex, Jellyfin and Emby are checked every few minutes. If one can't be reached,
-  Connections and Replacements say why and what to check, with a **Try again** button, and a red **!**
-  marks every sidebar page that has something to fix.
+- **Connection watch.** Sonarr, Radarr, Plex, Jellyfin and Emby are checked every few minutes. If one can't be
+  reached, Connections says why and what to check, with a **Try again** button (Replacements says so too for
+  Sonarr and Radarr), and a red **!** marks every sidebar page that has something to fix.
 - **FrameMedic active hours.** A start time and an optional end time, even across midnight
   (22:00–06:00). Work pauses at the end and resumes at the next start.
 - **Reports.** Export HTML, PDF or CSV (flagged files, every file, replacements, run history, junk).
@@ -86,6 +87,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
     while it transcodes. For Jellyfin and Emby in Docker or on another PC, map their library folders to
     this PC's under Connections (*Read folders* fills the list).
   - Can import connections from a Kometa `config.yml`.
+  - Each API key or token is only ever sent to the address it was saved for. Change a connection's address
+    and FrameMedic asks for the key again.
 - **Gentle on your PC.** GPU decoding for HD/4K on the GPU you choose (handy when a PC has an
   onboard and a dedicated card), below-normal CPU priority, low-priority disk reads, and a
   configurable number of files at once.

@@ -136,9 +136,10 @@ that on. [How a file is judged →](docs/GUIDE.md#how-a-file-is-judged)
 | | |
 |---|---|
 | ![Dashboard, dark](docs/screenshots/dashboard-dark.png) | ![Files](docs/screenshots/files.png) |
-| ![Replacements and quarantine](docs/screenshots/replacements.png) | ![Settings](docs/screenshots/settings.png) |
-| ![Connections](docs/screenshots/connections.png) | ![Drive health](docs/screenshots/drives.png) |
-| ![First-time setup](docs/screenshots/setup-wizard.png) | ![What's new, dark](docs/screenshots/whats-new.png) |
+| ![Replacements and quarantine](docs/screenshots/replacements.png) | ![Settings: deep-check order](docs/screenshots/settings.png) |
+| ![Connections](docs/screenshots/connections.png) | ![Plex, Jellyfin and Emby, dark](docs/screenshots/connections-servers-dark.png) |
+| ![Drive health](docs/screenshots/drives.png) | ![First-time setup](docs/screenshots/setup-wizard.png) |
+| ![What's new](docs/screenshots/whats-new.png) | |
 
 <sub>Screenshots use invented demo data.</sub>
 

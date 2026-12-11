@@ -14,9 +14,13 @@
   arrow to see the full list. FrameMedic remembers which lists you opened.
 - **Report broken download.** When a replacement's new copy is bad too, select it on the Replacements page
   and press *Report broken download*. FrameMedic looks up the release in Sonarr/Radarr's history and offers
-  its page on the indexer or tracker, so you can report it there (or copies the release name if there's no
-  page). It only reads: nothing is blocklisted, sent or changed, and the download link (which holds your
-  indexer key) is never used.
+  its page on the indexer or tracker, so you can report it there. It opens only a link that is clearly a
+  release page; otherwise it copies the release name for you to search. It only reads: nothing is
+  blocklisted, sent or changed, and the download link (which holds your indexer key) is never used.
+- **Keys stay with their address.** Every API key and token is only ever sent to the address it was saved
+  for. If you change a connection's address, FrameMedic asks for its key again instead of sending the old
+  one to the new address. A redirect to another address is refused, and nothing a server sends back can put
+  a key in the log or on screen.
 
 ## 0.2.1
 
