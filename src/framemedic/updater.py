@@ -280,6 +280,42 @@ def download(info: dict, progress=None, cancel: threading.Event | None = None, o
 _verified: dict[str, str] = {}      # staged file -> the checksum it was verified against
 
 
+class _Held:
+    """A download held open (nobody can change, replace or rename it) after its checks, until it's used."""
+
+    def __init__(self, path: str, kind: str):
+        self.path, self.kind, self.f = path, kind, None
+
+    def __enter__(self):
+        if os.name == "nt":
+            from . import winfile
+            self.f = winfile.Handle(self.path, winfile.GENERIC_READ, winfile.SHARE_READ)
+            want = _verified.get(self.path)
+            if not want or self.f.sha256() != want:      # the published file, read through the hold
+                self.f.close()
+                raise UpdateError("the downloaded file changed after it was checked; nothing was changed")
+        try:
+            ensure_verified(self.path)
+            if _exe_kind(self.path) != self.kind:
+                raise UpdateError("the download isn't " + ("FrameMedic's installer" if self.kind == "setup"
+                                                           else "the FrameMedic app") + "; nothing was changed")
+        except BaseException:
+            if self.f:
+                self.f.close()
+            raise
+        return self.f
+
+    def __exit__(self, *exc):
+        if self.f:
+            self.f.close()
+
+
+def held(path: str, kind: str) -> _Held:
+    """with held(download, "app" | "setup") as f: ...  The download stays exactly the published, checked file
+    (its digest, kind and signer) until the block ends; f reads it (None where files can't be held)."""
+    return _Held(path, kind)
+
+
 def ensure_verified(path: str) -> None:
     """Right before running or installing a download: still the exact file that was verified, and (once
     releases are code-signed) signed by the same publisher as this copy of FrameMedic."""
@@ -363,7 +399,8 @@ def run_setup(setup_path: str, silent: bool = True, restart_app: bool = True, ne
     flags = 0x00000008 | 0x00000200               # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     env = dict(os.environ)
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-    subprocess.Popen(args, env=env, creationflags=flags, close_fds=True, cwd=os.path.dirname(setup_path))
+    with held(setup_path, "setup"):              # the checked installer is the one started (held until it is)
+        subprocess.Popen(args, env=env, creationflags=flags, close_fds=True, cwd=os.path.dirname(setup_path))
 
 
 def current_exe() -> str | None:
@@ -628,7 +665,9 @@ def _apply(new_exe: str, current: str, expected_sha: str) -> str:
     while os.path.exists(old):                   # never overwrite or delete a file that's already there
         n += 1
         old = f"{base}.old-{int(time.time())}-{n}.exe"
-    new_sha = _sha256_of(new_exe)
+    new_sha = _verified.get(new_exe) or ""         # the published digest the download was checked against
+    if not new_sha:
+        raise UpdateError("the download wasn't checked; nothing was changed")
     if _sha256_of(current) != expected_sha:      # another update got there first: nothing to do, download kept
         raise UpdateError("FrameMedic was changed by another update; nothing was changed")
     ident = _identity(current)                   # the very file that was checked: volume, file ID, size, time
@@ -636,21 +675,19 @@ def _apply(new_exe: str, current: str, expected_sha: str) -> str:
     #    file) and checked; until then the exe you start is untouched, whatever happens
     staged = f"{base}.update-{os.getpid()}-{int(time.time())}.exe"
     _place_new(new_exe, staged, keep_src=True)
+    staged_ident = _identity(staged)             # the staged copy this made: only it is ever removed
 
     def give_back():
         """The checked copy goes back where the download was (kept for another try); a copy across drives (the
         download is still there) is removed."""
         if os.path.exists(new_exe):
-            try:
-                os.remove(staged)
-            except OSError:
-                pass
+            _remove_own(staged, staged_ident)
             return
         try:
             os.rename(staged, new_exe)
         except OSError:
             pass                                 # kept where it is rather than lose the verified copy
-    if _sha256_of(staged) != new_sha:
+    if _sha256_of(staged) != new_sha:            # (checked again through a hold right before it's put in place)
         give_back()
         raise OSError("the copied update didn't match the verified download")
     try:
@@ -700,7 +737,8 @@ def _apply(new_exe: str, current: str, expected_sha: str) -> str:
 
 
 def _remove_own(path: str, ident) -> None:
-    """Remove path only if it's still the very file with this identity (checked and removed through one handle)."""
+    """Remove path only if it's still the very file with this identity (checked and removed through one handle;
+    a link is never followed)."""
     if os.name == "nt":
         from . import winfile
         winfile.delete_if_same(path, ident)

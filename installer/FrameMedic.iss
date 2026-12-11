@@ -10,10 +10,17 @@
 #ifndef AppVersionNumeric
   #define AppVersionNumeric "0.0.0.0"
 #endif
+; (both only changed for an isolated test build)
+#ifndef AppIdGuid
+  #define AppIdGuid "93E3F1F9-9958-4B6F-86F2-12217A6C82A2"
+#endif
+#ifndef AppKey
+  #define AppKey "Software\FrameMedic"
+#endif
 
 [Setup]
 ; Never change AppId: Windows uses it to find an existing installation to upgrade or uninstall.
-AppId={{93E3F1F9-9958-4B6F-86F2-12217A6C82A2}
+AppId={{{#AppIdGuid}}
 AppName=FrameMedic
 AppVersion={#AppVersion}
 AppVerName=FrameMedic {#AppVersion}
@@ -140,6 +147,47 @@ begin
   Result := ExpandConstant('{param:RESTARTAPP|0}') = '1';
 end;
 
+{ True if this installer (this app ID) installed FrameMedic in Dir, by Windows' record of the installation. }
+function InstalledHere(Dir: String): Boolean;
+var
+  P: String;
+  Key: String;
+begin
+  Result := False;
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{' + '{#AppIdGuid}' + '}_is1';
+  if RegQueryStringValue(HKLM, Key, 'Inno Setup: App Path', P) or
+     RegQueryStringValue(HKCU, Key, 'Inno Setup: App Path', P) then
+    Result := CompareText(RemoveBackslashUnlessRoot(P), RemoveBackslashUnlessRoot(Dir)) = 0;
+end;
+
+{ True if Exe is the FrameMedic.exe this installer put in its folder: installed here, and (once recorded) still
+  the exact file it installed. Only such a file is ever replaced, restarted or run. }
+function ExeIsOurs(Exe: String): Boolean;
+var
+  Want: String;
+begin
+  Result := False;
+  if not InstalledHere(ExtractFileDir(Exe)) then
+    Exit;
+  if RegQueryStringValue(HKA, '{#AppKey}', 'ExeSha256', Want) and (Want <> '') then
+  begin
+    try
+      Result := CompareText(GetSHA256OfFile(Exe), Want) = 0;
+    except
+      Result := False;
+    end;
+  end
+  else
+    Result := True;     { installed by a version that didn't record it yet: its own installation folder }
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    { which exact FrameMedic.exe this installer put here }
+    RegWriteStringValue(HKA, '{#AppKey}', 'ExeSha256', GetSHA256OfFile(ExpandConstant('{app}\FrameMedic.exe')));
+end;
+
 { Never put an older FrameMedic over a newer one by accident. Checked right before any file is written,
   while this setup holds its mutex (no other FrameMedic setup can run meanwhile), against the exe actually
   in the folder being installed to. Going back to an older version is only done from FrameMedic itself
@@ -153,7 +201,16 @@ var
 begin
   Result := '';
   Dest := ExpandConstant('{app}\FrameMedic.exe');
-  if (not FileExists(Dest)) or (ExpandConstant('{param:ALLOWOLDER|0}') = '1') then
+  if not FileExists(Dest) then
+    Exit;
+  if not ExeIsOurs(Dest) then
+  begin
+    Result := 'A FrameMedic.exe that this installer didn''t install is already in ' + ExpandConstant('{app}') +
+      ', so nothing was changed. Choose another folder.';
+    Log(Result);
+    Exit;
+  end;
+  if ExpandConstant('{param:ALLOWOLDER|0}') = '1' then
     Exit;
   if not StrToVersion('{#AppVersionNumeric}', Ours) then
   begin
@@ -194,10 +251,20 @@ begin
     Params := 'uninstall-cleanup';
     if RemoveData then
       Params := Params + ' --all';
-    { Removes the nightly scheduled task (and, with --all, the data folder and saved keys). }
-    Exec(ExpandConstant('{app}\FrameMedic.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    { Removes the nightly scheduled task (and, with --all, the data folder and saved keys); only run if it's
+      still the exact FrameMedic.exe this installer put here. }
+    ResultCode := 1;
+    if ExeIsOurs(ExpandConstant('{app}\FrameMedic.exe')) then
+      Exec(ExpandConstant('{app}\FrameMedic.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+    else
+      Log('FrameMedic.exe isn''t the file this installer put there; it wasn''t run.');
     if RemoveData and (ResultCode <> 0) and not UninstallSilent then
       MsgBox('Some of FrameMedic''s files couldn''t be removed (they may be in use). Delete the FrameMedic ' +
         'folder in %LOCALAPPDATA% by hand if you want them gone.', mbInformation, MB_OK);
   end;
+end;
+
+procedure DeinitializeUninstall;
+begin
+  RegDeleteKeyIncludingSubkeys(HKA, '{#AppKey}');    { the record of which exe was installed }
 end;

@@ -161,5 +161,20 @@ class TestPartC(_Home):
         self.assertIn("diagnostics.export(deidentified=deidentified)", src)
 
 
+
+_FAKE_VERIFIED = None
+
+
+def setUpModule():
+    """Hand-made download stand-ins count as checked as they are."""
+    global _FAKE_VERIFIED
+    _FAKE_VERIFIED = _testenv.checked_downloads()
+    _FAKE_VERIFIED.start()
+
+
+def tearDownModule():
+    _FAKE_VERIFIED.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

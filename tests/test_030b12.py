@@ -247,11 +247,15 @@ def setUpModule():
     _FAKE_EXE_KIND = _mock.patch.object(
         _u, "_exe_kind", side_effect=lambda p: "setup" if "setup" in __import__("os").path.basename(p).lower() else "app")
     _FAKE_EXE_KIND.start()
+    global _FAKE_VERIFIED                        # hand-made downloads count as checked as they are
+    _FAKE_VERIFIED = _testenv.checked_downloads()
+    _FAKE_VERIFIED.start()
 
 
 def tearDownModule():
     _FAKE_EXE_VERSION.stop()
     _FAKE_EXE_KIND.stop()
+    _FAKE_VERIFIED.stop()
 
 
 if __name__ == "__main__":

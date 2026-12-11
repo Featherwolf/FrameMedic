@@ -45,6 +45,7 @@ _MIGRATIONS = {
                 ("verified_size", "INTEGER"), ("verified_mtime", "REAL"), ("delete_risk_ok", "INTEGER"),
                 ("verified_qid", "TEXT"), ("quarantine_qid", "TEXT"), ("auto_attempt", "REAL"), ("delete_qid", "TEXT"),
                 ("imported", "INTEGER"), ("note_hash", "TEXT")],
+    "junk": [("file_id", "TEXT")],
     "files": [("hash", "TEXT"), ("hash_at", "REAL"), ("hash_status", "TEXT"), ("hash_detail", "TEXT"),
               ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT"),
               ("queued", "TEXT"), ("queued_at", "REAL"),
@@ -56,7 +57,7 @@ _MIGRATIONS = {
 }
 
 
-SCHEMA_VERSION = 15         # the last one-off repair below
+SCHEMA_VERSION = 16         # the last one-off repair below
 
 
 def _up_to_date(con) -> bool:
@@ -119,6 +120,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         _repair_v14(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 15:
         _repair_v15(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 16:
+        _repair_v16(con)
     con.commit()
     return con
 
@@ -261,6 +264,25 @@ def _repair_v15(con) -> None:
     con.execute("UPDATE actions SET note=? WHERE note LIKE '%blocklisted release:%'",
                 ("blocklisted the release it came from (the earlier note isn't shown: it quoted a server's text)",))
     con.execute("PRAGMA user_version=15")
+
+
+def _repair_v16(con) -> None:
+    """Once: a replacement's new path saved by an earlier version is written the way your inventory has it (a
+    server could name it with "." or ".." in it); one that can't be matched goes back to waiting for its own
+    arrival and check (nothing is deleted on its word)."""
+    import os as _os
+    for r in con.execute("SELECT id, new_path, status FROM actions WHERE new_path IS NOT NULL").fetchall():
+        p = r[1]
+        canon = _os.path.normpath(p)
+        if canon == p and not any(x in (".", "..") for x in p.replace("/", "\\").split("\\")):
+            continue
+        f = con.execute("SELECT path FROM files WHERE pkey=?", (key_of(canon),)).fetchone()
+        if f and f[0]:
+            con.execute("UPDATE actions SET new_path=? WHERE id=?", (f[0], r[0]))
+        else:
+            con.execute("UPDATE actions SET new_path=NULL, status=CASE WHEN status IN ('verified','replaced') "
+                        "THEN 'pending' ELSE status END, verified_at=NULL, verified_proof=NULL WHERE id=?", (r[0],))
+    con.execute("PRAGMA user_version=16")
 
 
 # never copied from another database: they record what was done on this PC

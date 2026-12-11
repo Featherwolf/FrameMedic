@@ -107,7 +107,10 @@ class TestNewWindows(unittest.TestCase):
         _KEEP.append(d)
         d.kind, d.new_exe = "setup", "setup.exe"
         from framemedic.gui import dialog_update
+        import contextlib
         with mock.patch.object(updater, "run_setup") as rs, \
+                mock.patch.object(updater, "held", return_value=contextlib.nullcontext(None)), \
+                mock.patch.object(updater, "_installed_version", return_value="0.0.1"), \
                 mock.patch.object(dialog_update, "separate_data_folder", return_value=False):
             d.install()
         self.assertTrue(rs.called)

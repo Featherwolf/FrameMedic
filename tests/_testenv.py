@@ -142,5 +142,28 @@ def prove_verified(con) -> None:
         seq = f["local_deep_seq"] if (f["local_deep_seq"] or 0) > arrival else store.next_seq(con)
         con.execute("UPDATE files SET local_deep_qid=?, local_deep_seq=?, local_deep_proof=? WHERE pkey=?",
                     (qid, seq, store.check_proof(seq, qid, f["deep_status"]), f["pkey"]))
-        con.execute("UPDATE actions SET verified_proof=? WHERE id=?",
-                    (store.verification_proof(a["id"], arrival, seq, qid), a["id"]))
+        con.execute("UPDATE actions SET verified_seq=?, verified_proof=? WHERE id=?",
+                    (seq, store.verification_proof(a["id"], arrival, seq, qid), a["id"]))
+
+
+
+class AutoVerified(dict):
+    """A stand-in for the updater's record of checked downloads: a download a test made by hand counts as
+    checked as it is (its digest now); one a test recorded explicitly keeps that record."""
+
+    def get(self, path, default=None):
+        if path in self:
+            return dict.get(self, path)
+        try:
+            import hashlib
+            with open(path, "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            return default
+
+
+def checked_downloads():
+    """A patch for tests that make download stand-ins by hand (see AutoVerified)."""
+    from unittest import mock
+    from framemedic import updater
+    return mock.patch.object(updater, "_verified", AutoVerified())

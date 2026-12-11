@@ -62,7 +62,7 @@ def is_rooted(p: str) -> bool:
     return isinstance(p, str) and bool(re.match(r"[A-Za-z]:[\\/]|\\\\[^\\]|/(?!/)", p))
 
 
-def shares_saved_key(text: str) -> bool:
+def shares_saved_key(text: str, extra_urls=()) -> bool:
     """Whether text shares a run with any key saved in FrameMedic (any service's), so it's never shown or kept."""
     if not text:
         return False
@@ -78,7 +78,7 @@ def shares_saved_key(text: str) -> bool:
         urls = [u for _n, _l, u in names] + [c.get("url", "") for c in s.get("connections", []) if isinstance(c, dict)]
     except Exception:                                      # noqa: BLE001 - can't tell: treat as shared
         return True
-    return any(has_key_run(text, v) for u in urls for v in url_secrets(u))
+    return any(has_key_run(text, v) for u in list(urls) + list(extra_urls) for v in url_secrets(u))
 
 
 def url_secrets(url: str) -> list[str]:
@@ -89,11 +89,14 @@ def url_secrets(url: str) -> list[str]:
         u = urllib.parse.urlsplit(url or "")
         out += [x for x in (u.username, u.password) if x]
         out += [v for _k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=False) if v]
-        out += [seg for seg in u.path.split("/")
-                if len(seg) >= 20 or (len(seg) >= 8 and re.search(r"\d", seg) and re.search(r"[A-Za-z]", seg))]
+        out += [seg for seg in u.path.split("/") if seg.lower() not in _SERVICE_WORDS]   # every path part
+        out += [urllib.parse.unquote(x) for x in list(out)]                              # and its decoded form
     except ValueError:
         pass
-    return [x for x in out if len(x) >= 6]
+    return sorted({x for x in out if len(x) >= 6})
+
+
+_SERVICE_WORDS = {"sonarr", "radarr", "plex", "jellyfin", "emby", "api", "web", "web/index.html"}
 
 
 def has_key_run(text: str, secret: str) -> bool:
@@ -283,8 +286,10 @@ def configured_site(history_site, sites) -> str | None:
 def release_title(title) -> str:
     """A release name from history, safe to show and copy: plain text on one line, no links, at most 300
     characters; "" when it doesn't look like a release name."""
-    t = str(title or "").strip()
-    if not t or len(t) > 300 or any(ord(ch) < 32 for ch in t) or "://" in t or "www." in t.lower() or \
+    if not isinstance(title, str):
+        return ""
+    t = title.strip()
+    if not t or re.search(r"[^\s:/@]+:[^\s/@]+@\S", t) or len(t) > 300 or any(ord(ch) < 32 for ch in t) or "://" in t or "www." in t.lower() or \
             re.search(r"(apikey|passkey|token|passw|pwd|secret|[?&](r|i)=)", t, re.I) or scrub_credentials(t) != t:
         return ""
     # a release name has words: letters and separators. A single long run of letters and digits (a key, a
@@ -328,11 +333,14 @@ class Arr:
         used, logged or saved)."""
         if not p or not isinstance(p, str) or has_key_run(p, self._key):
             return ""
-        k = key_of(p)
+        parts = [x for x in re.split(r"[\\/]+", p) if x]
+        if any(x in (".", "..") for x in parts):
+            return ""                           # a path with . or .. in it: never mapped (it can name another file)
+        low = [x.lower() for x in parts]
         for rk, lk, l in self.maps:
-            if k == rk or k.startswith(rk + os.sep) or k.startswith(rk + "/"):
-                rest = p[len(rk):].lstrip("\\/")
-                out = os.path.join(l, rest.replace("/", os.sep))
+            rparts = [x.lower() for x in re.split(r"[\\/]+", rk) if x]
+            if rparts and low[:len(rparts)] == rparts:          # the same parts the rest is taken from
+                out = os.path.join(l, *parts[len(rparts):])
                 return "" if has_key_run(out, self._key) else out
         return p
 
@@ -352,7 +360,7 @@ class Arr:
         reply = self.call("GET", "/rootfolder")
         for r in reply if isinstance(reply, list) else []:
             p = safe_path(r.get("path") if isinstance(r, dict) else None, self._key)
-            if p and is_rooted(p) and not shares_saved_key(p):
+            if p and is_rooted(p) and not shares_saved_key(p, (self.url,)):
                 out.append({"path": p})
         return out
 
@@ -377,8 +385,13 @@ class Arr:
             recs, page = [], 1
             while True:
                 r = self.call("GET", "/queue", page=page, pageSize=500)
-                recs += r.get("records", [])
-                if page * 500 >= r.get("totalRecords", 0):
+                # a page must be a page: its records and its count; anything else isn't "nothing queued"
+                if not isinstance(r, dict) or not isinstance(r.get("records"), list) \
+                        or not isinstance(r.get("totalRecords"), int) or isinstance(r.get("totalRecords"), bool) \
+                        or any(not isinstance(x, dict) for x in r["records"]):
+                    raise ApiError("the download queue's answer couldn't be read")
+                recs += r["records"]
+                if page * 500 >= r["totalRecords"] or not r["records"]:
                     break
                 page += 1
             field = "episodeId" if self.kind == "sonarr" else "movieId"
@@ -498,9 +511,18 @@ class Arr:
         rec = self.call("GET", f"/moviefile/{mf['id']}")      # the file record itself: this movie's, this file
         if not isinstance(rec, dict) or rec.get("id") != mf["id"] or rec.get("movieId") != parent_id:
             return None
-        p = rec.get("path") or mf.get("path") or (os.path.join(m["path"], mf["relativePath"])
-                                                  if m.get("path") and mf.get("relativePath") else "")
-        return self.to_local(p) if p else None
+
+        def where(r):
+            if isinstance(r.get("path"), str) and r["path"]:
+                return r["path"]
+            if isinstance(r.get("relativePath"), str) and r["relativePath"] and isinstance(m.get("path"), str):
+                return m["path"].rstrip("\\/") + "/" + r["relativePath"].lstrip("\\/")
+            return ""
+        p = where(rec)                          # the record's own path: never the movie's word for it alone
+        nested = where(mf)
+        if not p or (nested and key_of(self.to_local(nested) or nested) != key_of(self.to_local(p) or p)):
+            return None                         # the two answers name different files: not confirmed
+        return self.to_local(p) or None
 
     def _checked_match(self, m: dict) -> dict | None:
         """A match as Sonarr/Radarr described it, kept only if its IDs are what they must be (positive whole
@@ -590,7 +612,13 @@ class Plex:
         return http_json("GET", self.url + path, h, timeout=timeout, op=op_of(path))["MediaContainer"]
 
     def identity(self, timeout: float = 120) -> dict:
-        return self.get("/identity", timeout=timeout)
+        """Plex's identity; its version kept only if it shares nothing with this token, any saved key or the
+        address in use."""
+        r = self.get("/identity", timeout=timeout)
+        r = dict(r) if isinstance(r, dict) else {}
+        v = safe_field(r.get("version"), self._tok, VERSION_RE, 40)
+        r["version"] = "" if shares_saved_key(v, (self.url,)) else v
+        return r
 
     def transcoding(self, timeout: float = 20) -> int:
         mc = self.get("/status/sessions", timeout=timeout)
@@ -687,7 +715,8 @@ class MediaBrowser:
         info = info if isinstance(info, dict) else {}
         ver = safe_field(info.get("Version"), self._key, VERSION_RE, 40)
         name = safe_field(info.get("ServerName"), self._key)
-        return {"version": "" if shares_saved_key(ver) else ver, "name": "" if shares_saved_key(name) else name}
+        return {"version": "" if shares_saved_key(ver, (self.url,)) else ver,
+                "name": "" if shares_saved_key(name, (self.url,)) else name}
 
     def library_folders(self) -> list[str]:
         """The server's own paths of its movie and TV library folders (plain strings, at most 200)."""
@@ -699,7 +728,7 @@ class MediaBrowser:
             locs = vf.get("Locations")
             for loc in locs if isinstance(locs, list) else []:
                 t = self._text(loc, 400)
-                if t and t not in out and is_rooted(t) and not shares_saved_key(t):
+                if t and t not in out and is_rooted(t) and not shares_saved_key(t, (self.url,)):
                     out.append(t)
         return out[:200]
 

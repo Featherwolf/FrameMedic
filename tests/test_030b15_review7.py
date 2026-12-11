@@ -69,14 +69,15 @@ class TestExactItemsInSonarrRadarr(unittest.TestCase):
         arr.name, arr.kind = kind.capitalize(), kind
         arr.file_record.return_value = record
         arr.to_local.side_effect = lambda p: p
-        arr.call.side_effect = lambda method, path: items[path]
+        arr.call.side_effect = lambda method, path, *a, **kw: items[path]
         return arr
 
     def test_an_episode_answer_must_be_the_episode_asked_for(self):
         m = {"file_id": 3, "parent_id": 1, "item_ids": [9]}
         f = {"path": r"D:\TV\x.mkv", "size": 5}
         rec = {"id": 3, "seriesId": 1, "path": r"D:\TV\x.mkv", "size": 5}
-        arr = self._arr("sonarr", rec, {"/episode/9": {"id": 5, "seriesId": 1, "episodeFileId": 3}})
+        arr = self._arr("sonarr", rec, {"/episode": [{"id": 9, "seriesId": 1, "episodeFileId": 3}],
+                                        "/episode/9": {"id": 5, "seriesId": 1, "episodeFileId": 3}})
         self.assertIn("changed", engine._arr_changed(arr, m, f))
 
     def test_the_movie_must_still_own_exactly_this_file(self):
@@ -206,7 +207,7 @@ class TestWhatsWrittenOut(_Home):
         arr = clients.Arr("sonarr", "http://127.0.0.1:8989", "k" * 32)
         reply = [{"path": r"D:\TV"}, {"path": "SeCrEtToKeN0123456789"}, {"path": r"D:\SeCrEtToKeN0123456789"}]
         with mock.patch.object(arr, "call", return_value=reply), \
-                mock.patch.object(clients, "shares_saved_key", side_effect=lambda t: "SeCrEt" in t):
+                mock.patch.object(clients, "shares_saved_key", side_effect=lambda t, *a: "SeCrEt" in t):
             self.assertEqual(arr.root_folders(), [{"path": r"D:\TV"}])
 
     def test_a_saved_key_of_another_service_is_recognised(self):
