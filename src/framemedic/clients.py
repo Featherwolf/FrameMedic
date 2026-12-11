@@ -152,6 +152,29 @@ def release_site(url) -> str | None:
     return f"{u.scheme.lower()}://{host}{f':{port}' if port else ''}/"
 
 
+def configured_site(history_site, sites) -> str | None:
+    """For Report broken download: the site from your own list (Settings > Replacement) that the release came
+    from. Its address is taken from your list, never from the download history; None if it isn't listed."""
+    if not history_site or not isinstance(sites, list):
+        return None
+    h = (urllib.parse.urlsplit(history_site).hostname or "").lower().rstrip(".")
+    for entry in sites:
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        text = entry.strip() if "://" in entry else "https://" + entry.strip()
+        try:
+            u = urllib.parse.urlsplit(text)
+            port = u.port
+        except ValueError:
+            continue
+        host = (u.hostname or "").lower().rstrip(".")
+        if u.scheme.lower() not in ("http", "https") or not host or u.username is not None or port == 0:
+            continue
+        if h and (h == host or h.endswith("." + host)):
+            return f"{u.scheme.lower()}://{f'[{host}]' if ':' in host else host}{f':{port}' if port else ''}/"
+    return None
+
+
 def release_title(title) -> str:
     """A release name from history, safe to show and copy: plain text on one line, no links, at most 300
     characters; "" when it doesn't look like a release name."""

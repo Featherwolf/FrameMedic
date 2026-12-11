@@ -302,9 +302,9 @@ class ReplacementsPage(QWidget):
             return
         if not confirm(self, "Report broken download",
                        "Only report a download you've checked yourself: FrameMedic's checks can be wrong.\n\n"
-                       "FrameMedic looks up where the new copy came from in Sonarr/Radarr, copies the release "
-                       "name and can open the indexer's or tracker's site, where you report it. Nothing is changed "
-                       "or sent."):
+                       "FrameMedic looks up where the new copy came from in Sonarr/Radarr and copies the release "
+                       "name; if the site is in your list (Settings > Replacement), it opens that site in your "
+                       "browser, where you report it. FrameMedic itself changes and sends nothing."):
             return
         from .worker import run_job
         ctx = self.get_ctx()
@@ -320,21 +320,15 @@ class ReplacementsPage(QWidget):
         import urllib.parse
         from .. import settings as settings_mod
         text = f"Release: {r['title'] or '(no usable name recorded)'}\nFrom: {r['indexer'] or '(not recorded)'}\n\n"
-        site = r.get("site")
-        host = (urllib.parse.urlsplit(site).hostname or "") if site else ""
-        sites = settings_mod.load().get("report", {}).get("sites") or []
-        allowed = bool(site) and site in sites                     # the exact site: scheme, host and port
+        from ..clients import configured_site
+        site = configured_site(r.get("site"), settings_mod.load().get("report", {}).get("sites"))
+        host = urllib.parse.urlsplit(site).hostname if site else ""
         if site:
             text += f"Copy the release name, then search for it on {host} and report it there."
-            if not allowed:
-                text += (f"\n\nFrameMedic hasn't opened {site} before. Only allow it if it's an indexer or tracker "
-                         "you use.")
         else:
-            text += "Search for the release name on your indexer or tracker to report it there."
-        opener = None
-        if site:
-            what = "copy name and open" if r["title"] else "open"
-            opener = f"{what[0].upper() + what[1:]} {host}" if allowed else f"Allow {host}, {what}"
+            text += ("Search for the release name on your indexer or tracker to report it there. To open the site from "
+                     "here, list it under Settings > Replacement > Your indexer and tracker sites.")
+        opener = (f"Copy name and open {host}" if r["title"] else f"Open {host}") if site else None
         options = ([opener] if opener else []) + (["Copy release name"] if r["title"] else [])
         pick = choose(self, "Report broken download", text, options, plain=True)
         if pick is None:
@@ -342,13 +336,7 @@ class ReplacementsPage(QWidget):
         if r["title"]:
             QGuiApplication.clipboard().setText(r["title"])
         if options[pick] == opener:
-            if not allowed:                                            # remembered: you allowed this site
-                s = settings_mod.load()
-                s.setdefault("report", {}).setdefault("sites", [])
-                if site not in s["report"]["sites"]:
-                    s["report"]["sites"].append(site)
-                settings_mod.save(s)
-            QDesktopServices.openUrl(QUrl(site))                       # the site's home page, never the link
+            QDesktopServices.openUrl(QUrl(site))      # the site from your list, never a link from the history
 
     def restore(self):
         ids = self._q_ids()
