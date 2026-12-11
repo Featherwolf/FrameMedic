@@ -29,8 +29,11 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   - A cap on replacements per night.
   - Nothing that's already downloading is touched.
   - A safety brake stops everything if one run suddenly finds lots of new problems (usually a drive
-    issue), and replacements pause while a disk reports it's failing. What scans cut short or run in
-    Report only found is counted too, before Auto-replace acts on it.
+    issue), or many files fail the same way (usually a checking problem), and replacements pause while
+    a disk reports it's failing. What scans cut short or run in Report only found is counted too, before
+    Auto-replace acts on it. Both thresholds are in Settings > Replacement > Safety brake, where you can
+    also switch the brake off (not recommended; the dashboard says so while it's off).
+  - A database you import is history only: its results never count as the check a replacement needs.
 - **No half-measures.** If a run stops (end of active hours, Stop, crash or reboot):
   - a file is only recorded as checked if its check finished
   - a replacement is always completed or rolled back; if Sonarr/Radarr's answer was lost, FrameMedic
@@ -108,7 +111,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   - `winget install smartmontools.smartmontools`, or https://www.smartmontools.org/wiki/Download
 
   FrameMedic finds them on PATH or in common install folders. If yours live somewhere else, set the
-  program or its folder in **Settings > Tools** (or `FrameMedic.exe tools --set ...`). Each tool is
+  program or its folder in **Settings > App > Tools** (or `FrameMedic.exe tools --set ...`). Each tool is
   test-run and its version shown. The dashboard shows a clear error, with links and a *Set location*
   button, while either is missing.
 - To replace files: Sonarr v3/v4 and/or Radarr v3+ (API v3). Without them, FrameMedic scans plain
@@ -172,11 +175,22 @@ after setup), use **Run now > Quick check everything now**, or `FrameMedic.exe r
 
 ## Updates, going back and betas
 
-When a new version is out, a notice appears on the dashboard and an **Update to x.y** button in the
-status bar; both stay until you update or skip that version. Installed copies
-update by running the new installer quietly; portable copies swap the exe in place. FrameMedic checks
-at most once a day; you can turn that off in Settings > Updates. You can also use **About > Check
-for updates**. The wizard:
+FrameMedic checks for a new version when it starts (unless it checked within the last hour) and then
+every 24 hours while it runs; you can change the hours, or turn checking off, in **Settings > App >
+Updates**. When a new version is out, a notice appears on the dashboard and an **Update to x.y** button
+in the status bar; both stay until you update or skip that version. You can also use **About > Check
+for updates**.
+
+**Install updates automatically** (off unless you turn it on) downloads and verifies the new version,
+waits until no scan is running, then gives you a minute to choose *Not now* before it installs and
+restarts FrameMedic. It never installs a version you skipped, an older one, or a beta unless betas are
+on. An installation for all users still asks you first, because Windows needs your admin approval for
+it; if an automatic install fails, FrameMedic waits a day before trying that version again and keeps
+offering the button. Automatic updates happen while FrameMedic's window or notification-area icon is
+running, not during a scheduled run on its own.
+
+Installed copies update by running the new installer quietly; portable copies swap the exe in place
+(the previous exe is kept until the new one is in place). Updating by hand uses a short wizard:
 
 1. shows what's new
 2. downloads the new exe from this repository's releases
@@ -192,7 +206,7 @@ switches FrameMedic to Report only first (older versions don't know the newer sa
 version you left isn't offered again as an update (a newer one is).
 
 **Beta versions.** New versions are first published as betas (pre-releases) for testing. They're
-offered only if you tick **Include beta versions** in Settings > Updates.
+offered only if you tick **Include beta versions** in Settings > App > Updates.
 
 ## Uninstalling
 
