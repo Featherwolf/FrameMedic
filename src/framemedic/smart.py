@@ -113,9 +113,15 @@ def _smartctl_disks(smartctl: str, report: dict | None = None) -> list[dict] | N
             if report is not None:
                 report["complete"] = False
             continue
+        if not isinstance(j, dict):              # no report for this disk: it wasn't checked
+            if report is not None:
+                report["complete"] = False
+            continue
         try:
-            d = classify_smartctl(name, j if isinstance(j, dict) else {})     # its own verdict first
+            d = classify_smartctl(name, j)       # its own verdict first
         except Exception:                        # noqa: BLE001 - a malformed report: this disk only
+            if report is not None:
+                report["complete"] = False
             continue
         try:
             raw = ((j.get("smartctl") or {}).get("messages") or []) if isinstance(j, dict) else []
@@ -124,7 +130,9 @@ def _smartctl_disks(smartctl: str, report: dict | None = None) -> list[dict] | N
             msgs = ""
         denied = any(w in msgs.lower() for w in ("permission", "access denied", "administrator"))
         if denied and d["status"] != "failing":
-            continue      # not elevated for this disk, and nothing failing in what it could read: Windows covers it
+            if report is not None:
+                report["complete"] = False       # SMART couldn't be read for this disk this time
+            continue      # nothing failing in what it could read: Windows' view is shown for it
         results.append(d)
     return results or None
 
@@ -248,23 +256,49 @@ def scan(smartctl: str = "", report: dict | None = None) -> list[dict]:
     return out or sc
 
 
+def source_of(d: dict) -> str:
+    """Which check a reading came from ("smartctl" or "Windows"), for a new reading or a saved one."""
+    src = _text(d.get("source"))
+    if src:
+        return src
+    m = re.search(r"\[([^\[\]]*)\]\s*$", _text(d.get("detail")))     # the last [...] that record() added
+    last = m.group(1).split(";")[-1].strip() if m else ""
+    return last if last in ("smartctl", "Windows") else ""
+
+
 def keep_failures(prev: list[dict], new: list[dict], complete: bool) -> list[dict]:
-    """A scan that couldn't read everything never clears a failure: each disk last reported failing that this
-    scan didn't check again (no reading of it by serial, or by name when it has none) is kept as failing."""
-    if complete:
-        return new
+    """A failure is only cleared by a reading able to reassess it: each disk last reported failing is kept as
+    failing unless this scan read it again (by serial, or by name when it has none) from the same kind of check
+    that found the failure (Windows' basic view can't clear what SMART found), with a known result. A disk this
+    scan didn't see at all is kept too when the scan couldn't finish; after a complete scan it's gone."""
     out = list(new)
     for d in prev or []:
         if not isinstance(d, dict) or d.get("status") != "failing":
             continue
         ser = _text(d.get("serial")).strip().upper()
-        seen = any(isinstance(n, dict) and n.get("status") != "unknown" and
-                   ((ser and _text(n.get("serial")).strip().upper() == ser) or
-                    (not ser and _text(n.get("disk")) == _text(d.get("disk")))) for n in new)
-        if not seen:
-            out.append({**{k: d.get(k) for k in ("disk", "model", "serial")}, "status": "failing", "source": "earlier",
-                        "detail": "not checked again this run (a drive check couldn't finish); last reported failing"})
+        src = source_of(d)
+
+        def same(n):
+            return isinstance(n, dict) and ((ser and _text(n.get("serial")).strip().upper() == ser) or
+                                            (not ser and _text(n.get("disk")) == _text(d.get("disk"))))
+        readings = [n for n in new if same(n)]
+        if any(n.get("status") != "unknown" and (src != "smartctl" or source_of(n) == "smartctl") for n in readings):
+            continue                             # re-checked by a reading that can clear it
+        if not readings and complete:
+            continue                             # a complete scan doesn't see this disk any more
+        out.append({**{k: d.get(k) for k in ("disk", "model", "serial")}, "status": "failing", "source": src,
+                    "detail": "not checked again by the check that found it; last reported failing"})
     return out
+
+
+def check_and_record(con, smartctl: str = "") -> tuple[list[dict], bool]:
+    """One drive check, the same way everywhere (each run and Check now): scan, keep failures the scan couldn't
+    reassess, save. Returns (the readings, whether every drive could be read)."""
+    rep: dict = {}
+    found = scan(smartctl, rep)
+    disks = keep_failures(latest(con), found, bool(rep.get("complete")))
+    record(con, disks)
+    return disks, bool(rep.get("complete"))
 
 
 def record(con, disks: list[dict]) -> None:
@@ -300,7 +334,8 @@ def _record_rows(con, disks: list[dict]) -> None:
         src = _text(d.get("source"))
         con.execute("INSERT INTO drive_health(at,disk,model,serial,status,detail) VALUES(?,?,?,?,?,?)",
                     (t, _text(d.get("disk")), _text(d.get("model")), _text(d.get("serial")), status,
-                     detail + (f" [{', '.join(extra)}; {src}]" if extra else f" [{src}]")))
+                     detail + (f" [{', '.join(extra)}; {src}]" if extra and src else f" [{', '.join(extra)}]" if extra
+                               else f" [{src}]" if src else "")))
     con.execute("DELETE FROM drive_health WHERE at < ?", (t - 400 * 86400,))
 
 
