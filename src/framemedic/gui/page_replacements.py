@@ -303,8 +303,8 @@ class ReplacementsPage(QWidget):
         if not confirm(self, "Report broken download",
                        "Only report a download you've checked yourself: FrameMedic's checks can be wrong.\n\n"
                        "FrameMedic looks up where the new copy came from in Sonarr/Radarr and copies the release "
-                       "name; if the site is in your list (Settings > Replacement), it opens that site in your "
-                       "browser, where you report it. FrameMedic itself changes and sends nothing."):
+                       "name; if the site is in your list (Settings > Replacement), your browser opens that "
+                       "site's home page, where you report it."):
             return
         from .worker import run_job
         ctx = self.get_ctx()
@@ -321,7 +321,7 @@ class ReplacementsPage(QWidget):
         from .. import settings as settings_mod
         text = f"Release: {r['title'] or '(no usable name recorded)'}\nFrom: {r['indexer'] or '(not recorded)'}\n\n"
         from ..clients import configured_site
-        site = configured_site(r.get("site"), settings_mod.load().get("report", {}).get("sites"))
+        site = configured_site(r.get("site"), settings_mod.load().get("report", {}).get("my_sites"))
         host = urllib.parse.urlsplit(site).hostname if site else ""
         if site:
             text += f"Copy the release name, then search for it on {host} and report it there."

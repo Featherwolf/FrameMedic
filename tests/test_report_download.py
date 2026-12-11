@@ -146,7 +146,7 @@ class TestReportButton(unittest.TestCase):
         self.assertEqual(seen["options"], ["Copy release name"])
         self.assertIn("Settings > Replacement", seen["text"])
         s = settings.load()
-        s["report"]["sites"] = ["https://indexer.example"]
+        s["report"]["my_sites"] = ["https://indexer.example"]
         settings.save(s)
         with mock.patch.object(pr, "choose", fake_choose):
             page._show_release(rel)

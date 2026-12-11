@@ -44,8 +44,8 @@ DEFAULTS: dict = {
     # Jellyfin / Emby: read-only, like Plex. paths: [{"server": its library folder, "local": the same on this PC}]
     "jellyfin": {"enabled": False, "url": "http://127.0.0.1:8096", "flag_unanalysed": True, "paths": []},
     "emby": {"enabled": False, "url": "http://127.0.0.1:8096", "flag_unanalysed": True, "paths": []},
-    # Report broken download opens release pages only on sites you've allowed (host names)
-    "report": {"sites": []},
+    # Report broken download opens a site only if you've listed it here (addresses you typed)
+    "report": {"my_sites": []},
     # FrameMedic active hours: runs start at start_at; with an end_at ("" = none) work pauses at
     # end_at and resumes at the next start. Windows may cross midnight (e.g. 22:00-06:00).
     "schedule": {
@@ -145,7 +145,7 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
-def load(path: str | None = None) -> dict:
+def load(path: str | None = None, filtered: bool = True) -> dict:
     path = path or paths.settings_file()
     data = {}
     if os.path.exists(path):
@@ -168,30 +168,43 @@ def load(path: str | None = None) -> dict:
                 th["ignore_patterns"].append(p)
                 have.add(p.lower())
         th["ignore_builtins_seen"] = list(DEFAULT_IGNORE_PATTERNS)
+    rep = data.get("report")
+    if isinstance(rep, dict):
+        rep.pop("sites", None)          # 0.3.0-beta.6 filled this from download history: never trusted
     s = _merge(DEFAULTS, data)
-    _drop_key_folders(s)
+    if filtered:
+        _drop_key_folders(s)
     return s
 
 
-def _drop_key_folders(s: dict) -> None:
-    """Leave out saved library folders that share a run of their connection's key (an earlier beta could
-    save one from a server's reply), every time settings are read, so nothing ever uses one."""
+def _drop_key_folders(s: dict, keys: dict | None = None) -> bool:
+    """Leave out saved library folders that share a run of their connection's key (an earlier version could
+    save one from a server's reply), every time settings are read, so nothing ever uses them. keys: extra
+    keys to check per connection id (a key just replaced). True if anything was left out."""
     try:
         from . import credstore
         from .clients import has_key_run
     except Exception:
-        return
+        return False
+    changed = False
     for c in s.get("connections", []):
         libs = c.get("libraries") if isinstance(c, dict) else None
         if not libs or not c.get("id"):
             continue
         try:
-            key = credstore.connection_key(c["id"])
+            check = [credstore.connection_key(c["id"])]
         except Exception:
-            key = ""
-        if key:
-            c["libraries"] = [lib for lib in libs if isinstance(lib, dict)
-                              and not has_key_run(f"{lib.get('path', '')} {lib.get('local', '')}", key)]
+            check = []
+        check += [k for k in ((keys or {}).get(c["id"]) or []) if k]
+        check = [k for k in check if k]
+        if not check:
+            continue
+        keep = [lib for lib in libs if isinstance(lib, dict)
+                and not any(has_key_run(f"{lib.get('path', '')} {lib.get('local', '')}", k) for k in check)]
+        if len(keep) != len(libs):
+            c["libraries"] = keep
+            changed = True
+    return changed
 
 
 def save(s: dict, path: str | None = None) -> None:
