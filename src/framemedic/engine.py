@@ -449,11 +449,14 @@ class RunRecord:
         self.con.commit()
 
 
-def check_interrupted_runs(con, ctx: Context) -> int:
-    """Runs cut short (a crash, a power cut) never reached the safety brake's check of the corrupt files they
-    found, but their verdicts were saved. Before anything is replaced, count those findings and apply the
-    brake to them; each interrupted run is counted once. Returns the count."""
-    rows = con.execute("SELECT id, stats FROM runs WHERE status='interrupted'").fetchall()
+def check_unbraked_runs(con, ctx: Context, current_id: int | None = None) -> int:
+    """Corrupt files found by runs whose findings never went through the safety brake: runs cut short (a
+    crash, a power cut) and Report-only runs. Before anything is replaced, count them and apply the brake;
+    each run is counted once. For a run cut short, the files it judged corrupt are counted from the database
+    too (its saved count may be behind). Returns the count."""
+    rows = con.execute("SELECT id, stats, status, started, ended, updated FROM runs WHERE status != 'running'"
+                       + (" AND id != ?" if current_id is not None else ""),
+                       (current_id,) if current_id is not None else ()).fetchall()
     total, counted = 0, []
     for r in rows:
         try:
@@ -462,7 +465,13 @@ def check_interrupted_runs(con, ctx: Context) -> int:
             st = {}
         if not isinstance(st, dict) or st.get("brake_checked"):
             continue
-        total += len(st.get("new_corrupt") or [])
+        n = len(st.get("new_corrupt") or [])
+        if r["status"] == "interrupted":
+            end = r["ended"] or r["updated"] or now()
+            n = max(n, con.execute("SELECT COUNT(*) FROM files WHERE verdict='corrupt' AND "
+                                   "(deep_at BETWEEN ? AND ? OR probe_at BETWEEN ? AND ?)",
+                                   (r["started"], end, r["started"], end)).fetchone()[0])
+        total += n
         st["brake_checked"] = True
         counted.append((json.dumps(st, default=str), r["id"]))
     if counted:
@@ -470,6 +479,26 @@ def check_interrupted_runs(con, ctx: Context) -> int:
         con.executemany("UPDATE runs SET stats=? WHERE id=?", counted)
         con.commit()
     return total
+
+
+def acknowledge_findings(con=None) -> None:
+    """You switched on Auto-replace after seeing what earlier runs found: those findings count as reviewed, so
+    the brake doesn't stop the first Auto-replace run for them (the per-run and daily limits still apply)."""
+    own = con is None
+    con = con or store.connect()
+    try:
+        for r in con.execute("SELECT id, stats FROM runs WHERE status != 'running'").fetchall():
+            try:
+                st = json.loads(r["stats"] or "{}")
+            except ValueError:
+                st = {}
+            if isinstance(st, dict) and not st.get("brake_checked"):
+                st["brake_checked"] = True
+                con.execute("UPDATE runs SET stats=? WHERE id=?", (json.dumps(st, default=str), r["id"]))
+        con.commit()
+    finally:
+        if own:
+            con.close()
 
 
 def mark_interrupted_runs(con) -> int:
@@ -763,9 +792,12 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                 log.info({"user": "stopped by user", "hours": "end of FrameMedic active hours reached",
                           "time": "time limit reached"}.get(budget.reason, "stopping") + "; progress saved")
                 break
+    except BaseException:
+        con.rollback()            # an unfinished batch is never saved without the run's count of its findings
+        raise
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
-        con.commit()
+    con.commit()
     return stats
 
 
@@ -1399,6 +1431,8 @@ def set_brake(text: str) -> None:
     try:
         with open(paths.brake_file(), "w", encoding="utf-8") as fh:
             fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())          # on disk before anything that counts on it being there
     finally:
         if lock:
             lock.__exit__(None, None, None)
@@ -2202,7 +2236,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             outcomes: list[dict] = []
             # Replace what earlier runs found first, so a window that's full of checks can't starve them.
             if mode == "replace":
-                check_interrupted_runs(con, ctx)       # before any replacement: what cut-short runs found
+                check_unbraked_runs(con, ctx, rec.id)  # before any replacement: findings no brake has seen
             n = store.start_queued_rechecks(con)      # before any replacement: a re-check request wins
             if n:
                 log.info("%d file(s) you asked to check again go first", n)
@@ -2232,6 +2266,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                 log.warning("runtime check skipped: %s", e)
             if mode == "replace":
                 apply_brake(ctx, len(stats["new_corrupt"]))
+                stats["brake_checked"] = True           # saved with the run: not counted again later
             used = sum(1 for o in outcomes if o.get("attempted"))
             if mode == "replace" and not budget.expired():
                 # what this run's checks found about new copies is recorded before anything else moves

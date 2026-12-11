@@ -1,5 +1,6 @@
 """Opening FrameMedic while a run is saving: the window and background checks must never be kept waiting
 (0.2.0 crashed with "database is locked" when the window opened during a long nightly run)."""
+import json
 import os
 import sqlite3
 import sys
@@ -82,10 +83,10 @@ class TestACutShortRunStillMeetsTheBrake(_HomeCase):
         settings.save(s)
         ctx = engine.Context(settings.load())
         engine.release_brake() if engine.brake_message() else None
-        self.assertEqual(engine.check_interrupted_runs(con, ctx), 3)
+        self.assertEqual(engine.check_unbraked_runs(con, ctx), 3)
         self.assertTrue(engine.brake_message())
         engine.release_brake()
-        self.assertEqual(engine.check_interrupted_runs(con, ctx), 0)          # counted once
+        self.assertEqual(engine.check_unbraked_runs(con, ctx), 0)          # counted once
         self.assertFalse(engine.brake_message())
         con.close()
 
@@ -107,6 +108,91 @@ class TestACutShortRunStillMeetsTheBrake(_HomeCase):
         during = [x for x in saves if x[0]]
         self.assertTrue(during)
         self.assertTrue(all(count == held for count, held in during), during)
+
+
+class TestEveryRunsFindingsMeetTheBrake(_HomeCase):
+    def _run_row(self, con, status, found, stats_extra=None):
+        st = {"new_corrupt": list(found), **(stats_extra or {})}
+        con.execute("INSERT INTO runs(started, ended, mode, stats, status) VALUES(?,?,?,?,?)",
+                    (time.time() - 120, time.time() - 60, "report", json.dumps(st), status))
+        con.commit()
+
+    def _limit(self, n):
+        s = settings.load()
+        s["replace"]["abort_if_new_corrupt_over"] = n
+        settings.save(s)
+
+    def test_report_only_findings_are_counted_before_auto_replace_acts(self):
+        con = store.connect()
+        self._run_row(con, "completed", ["a", "b"])
+        self._limit(1)
+        if engine.brake_message():
+            engine.release_brake()
+        self.assertEqual(engine.check_unbraked_runs(con, engine.Context(settings.load())), 2)
+        self.assertTrue(engine.brake_message())
+        engine.release_brake()
+        con.close()
+
+    def test_turning_on_auto_replace_counts_them_as_reviewed(self):
+        con = store.connect()
+        self._run_row(con, "completed", ["a", "b"])
+        self._limit(1)
+        engine.acknowledge_findings(con)
+        self.assertEqual(engine.check_unbraked_runs(con, engine.Context(settings.load())), 0)
+        self.assertFalse(engine.brake_message())
+        con.close()
+
+    def test_a_cut_short_run_is_counted_from_the_database_too(self):
+        con = store.connect()
+        t0 = time.time() - 100
+        con.execute("INSERT INTO files(pkey, path, verdict, deep_at) VALUES('x','x','corrupt',?)", (t0 + 10,))
+        con.execute("INSERT INTO files(pkey, path, verdict, deep_at) VALUES('y','y','corrupt',?)", (t0 + 20,))
+        con.execute("INSERT INTO runs(started, updated, mode, stats, status) VALUES(?,?,?,?,?)",
+                    (t0, t0 + 30, "replace", '{"new_corrupt": []}', "interrupted"))
+        con.commit()
+        self._limit(1)
+        if engine.brake_message():
+            engine.release_brake()
+        self.assertEqual(engine.check_unbraked_runs(con, engine.Context(settings.load())), 2)
+        self.assertTrue(engine.brake_message())
+        engine.release_brake()
+        con.close()
+
+    def test_an_error_mid_batch_saves_nothing_of_that_batch(self):
+        calls = []
+
+        def deep(*a):
+            return {"status": "corrupt", "detail": "no frames decode at 0.0min", "errors": 30}
+        checks.probe, checks.deep_check = fake_probe, deep
+        ctx = engine.Context(settings.load())
+
+        def boom(phase, done, total, current=""):
+            calls.append(phase)
+            if phase.startswith("Deep") and done >= 2:
+                raise RuntimeError("the window went away")
+        ctx.progress = boom
+        with self.assertRaises(RuntimeError):
+            engine.run(ctx, respect_hours=False, report_only=True)
+        con = store.connect()
+        held = con.execute("SELECT COUNT(*) FROM files WHERE verdict='corrupt'").fetchone()[0]
+        counted = 0
+        for (st,) in con.execute("SELECT stats FROM runs"):
+            counted = max(counted, len(json.loads(st or "{}").get("new_corrupt") or []))
+        con.close()
+        self.assertLessEqual(held, counted)              # nothing saved that the run's count doesn't include
+
+    def test_old_runs_are_marked_counted_on_upgrade(self):
+        db = os.path.join(tempfile.mkdtemp(prefix="fm-v7-"), "library.db")
+        con = store.connect(db)
+        con.execute("INSERT INTO runs(started, stats, status) VALUES(1, '{\"new_corrupt\": [\"a\"]}', 'completed')")
+        con.execute("INSERT INTO runs(started, stats, status) VALUES(2, '{\"new_corrupt\": [\"b\"]}', 'interrupted')")
+        con.execute("PRAGMA user_version=6")
+        con.commit()
+        con.close()
+        con = store.connect(db)
+        marks = {r[0]: json.loads(r[1]).get("brake_checked") for r in con.execute("SELECT status, stats FROM runs")}
+        self.assertEqual(marks, {"completed": True, "interrupted": None})
+        con.close()
 
 
 if __name__ == "__main__":

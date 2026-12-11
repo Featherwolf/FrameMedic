@@ -899,7 +899,7 @@ class TestRepairV6(unittest.TestCase):
         con.commit()
         con.close()
         con = store.connect(db)
-        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 6)
+        self.assertGreaterEqual(con.execute("PRAGMA user_version").fetchone()[0], 6)     # and any later repairs
         v = dict(con.execute("SELECT pkey, verdict FROM files").fetchall())
         self.assertEqual(v, {"cover.mkv": "pending", "runaway.mkv": "pending", "real.mkv": "corrupt",
                              "short.mkv": None, "tiny.mkv": "corrupt"})
