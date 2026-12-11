@@ -29,7 +29,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   - A cap on replacements per night.
   - Nothing that's already downloading is touched.
   - A safety brake stops everything if one run suddenly finds lots of new problems (usually a drive
-    issue), and replacements pause while a disk reports it's failing.
+    issue), and replacements pause while a disk reports it's failing. What scans cut short or run in
+    Report only found is counted too, before Auto-replace acts on it.
 - **No half-measures.** If a run stops (end of active hours, Stop, crash or reboot):
   - a file is only recorded as checked if its check finished
   - a replacement is always completed or rolled back; if Sonarr/Radarr's answer was lost, FrameMedic
