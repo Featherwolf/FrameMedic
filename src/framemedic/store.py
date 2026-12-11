@@ -39,7 +39,8 @@ VERDICTS = ("ok", "pending", "suspect", "corrupt", "ignored")
 # columns added after 0.1.0 (added to existing databases on open)
 _MIGRATIONS = {
     "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL")],
-    "actions": [("stage", "TEXT"), ("arrived_at", "REAL"), ("verified_at", "REAL"), ("delete_requested", "REAL")],
+    "actions": [("stage", "TEXT"), ("arrived_at", "REAL"), ("verified_at", "REAL"), ("delete_requested", "REAL"),
+                ("verified_size", "INTEGER"), ("verified_mtime", "REAL")],
     "files": [("hash", "TEXT"), ("hash_at", "REAL"), ("hash_status", "TEXT"), ("hash_detail", "TEXT"),
               ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT"),
               ("queued", "TEXT"), ("queued_at", "REAL")],
@@ -51,6 +52,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
+    # one connection at a time decides and applies upgrades (several FrameMedic processes may open at once)
+    con.execute("BEGIN IMMEDIATE")
     for table, cols in _MIGRATIONS.items():
         have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
         for name, typ in cols:
@@ -64,7 +67,7 @@ def connect(path: str | None = None) -> sqlite3.Connection:
     return con
 
 
-FALSE_ALARM = "%Consider increasing the value for the%"
+FALSE_ALARM = "%Consider increasing the value for the 'analyzeduration'%"
 
 
 def _repair_v2(con) -> None:

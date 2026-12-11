@@ -147,6 +147,13 @@ def pending_update() -> dict | None:
         return None
     if st.get("skipped") == info["version"] or not is_newer(info["version"]):
         return None
+    if info.get("prerelease"):
+        try:
+            from . import settings as settings_mod
+            if not settings_mod.load()["updates"].get("include_betas"):
+                return None               # betas switched off since this was found
+        except Exception:
+            return None
     return info
 
 

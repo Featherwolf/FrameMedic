@@ -289,11 +289,15 @@ class TestCrashRecovery(_HomeCase):
         q = con.execute("SELECT quarantine_path FROM actions").fetchone()[0]
         self.assertTrue(q.startswith(self.qroot) and os.path.exists(q))
 
-    def test_lost_answer_still_listed_puts_file_back(self):
+    def test_lost_answer_still_listed_keeps_it_in_quarantine(self):
+        # the delete may still be on its way: nothing is put back where Sonarr/Radarr might delete it
         con = store.connect()
         res = self._replace(con, FakeArr(lost_answer=True, listed=self.files[2]))
         self.assertEqual(res["outcome"], "error")
-        self.assertTrue(os.path.exists(self.files[2]))
+        row = con.execute("SELECT status, quarantine_path FROM actions").fetchone()
+        self.assertEqual(row[0], "needs_attention")
+        self.assertTrue(os.path.exists(row[1]))
+        self.assertFalse(os.path.exists(self.files[2]))
 
     def test_lost_answer_unknown_keeps_file_in_quarantine(self):
         con = store.connect()

@@ -52,6 +52,9 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
 
 - **Report-only until you say otherwise.** Out of the box FrameMedic only reads your files. Nothing is
   moved, deleted or replaced until you switch on Auto-replace.
+- **Brakes against a checking mistake.** A replacement that fails like the original pauses that item
+  with both copies kept; 3 or more files flagged for the same kind of error message put on the safety
+  brake; and a file judged only on error counts must fail a second, plain CPU decode before it moves.
 - **Fresh evidence before anything moves.** Before a file is replaced it must be unchanged since it
   was checked, and a new check must find the damage again. A file that can't be read (locked, busy, a
   share that dropped) is retried later, never counted as corrupt. A runtime shorter than expected is
@@ -62,7 +65,7 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
   after it arrived, and the quarantine period (14 days by default) has passed since then; never while
   the safety brake is on, and only while the replacement is still there and good. Every permanent
   deletion is written to a **deletion log** (Replacements > Deletion log) with what was deleted, when
-  and why.
+  and why. To clear quarantine sooner, tick files there and press **Ready to delete**.
 - **Folders you didn't connect stay yours.** A file in a folder that isn't connected to Sonarr/Radarr
   (or inside one) is never sent to them, and moves to a quarantine folder on another drive never
   overwrite anything or remove an original that changed.

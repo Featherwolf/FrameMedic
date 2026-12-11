@@ -45,6 +45,8 @@ SolidCompression=yes
 CloseApplications=no
 RestartApplications=no
 VersionInfoVersion={#AppVersionNumeric}
+; held while setup runs: FrameMedic doesn't start a run while it exists
+SetupMutex=FrameMedicSetup,Global\FrameMedicSetup
 VersionInfoProductName=FrameMedic
 VersionInfoDescription=FrameMedic installer
 

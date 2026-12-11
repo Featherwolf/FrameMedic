@@ -2,10 +2,15 @@
 
 ## 0.2.0
 
-A safety release, after two rounds of independent adversarial review of the code. Out of the box
+A safety release, after three rounds of independent adversarial review of the code. Out of the box
 nothing has changed: FrameMedic only reads your files until you turn on Auto-replace.
 
 **Replacing files: stricter rules**
+- **Brakes against a checking mistake.** If a replacement's new copy fails its check too, that item is
+  paused with both copies kept, and nothing about it is replaced or blocklisted again until you decide.
+  If 3 or more files are flagged only for the same kind of error message, the safety brake goes on
+  before anything is replaced (releasing it accepts that kind of message). And a file judged only on
+  the number of error messages must also fail a second, plain CPU decode before it's moved.
 - **A file can't be read? That's not damage.** A locked or busy file, a permission error or a share
   that dropped is now "couldn't read, will try again", never "corrupt". The same goes for a check of
   the end of a file that timed out.
@@ -14,6 +19,8 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
   full check instead.
 - **A short runtime is reported, never replaced.** Being shorter than Sonarr/Radarr's runtime makes
   a file *suspect*, not *corrupt*.
+- **Replacements are tracked in Report only too.** Arrivals and checks of new copies are followed in
+  every mode, so earlier replacements complete; only deleting the old copies waits for Auto-replace.
 - **Re-check requests come first.** Files you asked to check again are checked before any
   replacement, and are never replaced while they wait, even if you ask while a run is checking them.
 - **Matching is stricter.** If more than one Sonarr/Radarr record matches a file (also two series in one
@@ -27,13 +34,20 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
   the release or delete their record. If their answer to a delete is lost, FrameMedic asks what
   happened (a gateway timeout counts as "not sure"); if it can't tell, the file stays in quarantine and
   is flagged. Putting a file back never overwrites a newer copy.
+- **Before the delete,** if a file appeared at the original path meanwhile, nothing is deleted; and if
+  Sonarr/Radarr don't confirm a delete but still list the file, the original stays in quarantine rather
+  than being put back where an unfinished delete could reach it.
 - **Moving to another drive is safe.** The copy never overwrites anything, a copy that's cut off (a full
   disk, a crash) is cleaned up, and the original is removed only if it's unchanged; otherwise both are
   kept and listed. Holding a file in quarantine is recorded before it moves, so it can't get lost.
 - **Deleting old copies.** A quarantined original is deleted only once its replacement arrived,
   passed a check made *after* it arrived, and the quarantine period has passed since then, and only if
-  the replacement is still in the library, unchanged and good at that moment. Never while the safety
-  brake is on. Every deletion is written to a new **deletion log** (Replacements >
+  the replacement is still in the library, unchanged and good at that moment (the exact file that
+  passed: if another file takes its place, it has to pass its own check and the period starts again).
+  Never while the safety brake is on.
+- **Ready to delete.** On the Replacements page, tick quarantined files (or Select all) and press *Ready
+  to delete* to remove them for good now instead of after the quarantine period, after a confirmation
+  that warns about any without a checked replacement. Each deletion goes in the deletion log. Every deletion is written to a new **deletion log** (Replacements >
   Deletion log).
 - **Limits hold.** Every attempt (also held files and failed tries) counts towards the per-run limit,
   and restoring a file can't happen while a run is deleting files.
@@ -41,7 +55,7 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
 **New**
 - **First-time setup.** A short wizard on first start: libraries, what happens to broken files,
   quarantine, when to check, decoding device and tools. Nothing is preset: automatic checks are off until
-  you tick them. Cancel offers to undo the libraries you added. Run it again from Settings > General.
+  you tick them, and the first quick check only reports. Cancel offers to undo the libraries you added. Run it again from Settings > General.
 - **Run without Sonarr/Radarr.** Each connection has a *Connect to Sonarr/Radarr* switch, and plain
   folders can be added under Connections. Those folders are checked and reported. Connections says
   that FrameMedic can't replace files there, and lets you choose: report only, or hold broken files
@@ -71,7 +85,11 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
   affected are repaired once after upgrading. Verdicts are also recalculated under the new rules then.
 - A GPU decode that fails part-way is redone on the CPU, and a file that becomes locked during a check
   is checked again later instead of being judged.
-- Quick checks that couldn't read a new file are retried.
+- Quick checks that couldn't read a new file are retried, and a read of a file's end that fails part-way
+  is retried instead of being taken as a cut-off file.
+- Folders are compared by their real location (links and junctions resolved) when deciding which
+  library a file belongs to, and a FrameMedic quarantine folder can't be added as a library.
+- No run starts while FrameMedic's installer is working.
 - Junk files can be moved to a quarantine folder on another drive; tidying quarantine only removes
   empty folders FrameMedic made, and never follows links.
 - What's new shows the notes when moving between betas and to the final release.
