@@ -123,8 +123,14 @@ def latest(fetch=None, include_betas: bool | None = None) -> dict:
     return info
 
 
+# test builds that were replaced before the final release, and must never be installed again: their key
+# handling was changed after review (going back to one could misread keys saved since)
+SUPERSEDED = {"0.3.0-beta.1", "0.3.0-beta.2", "0.3.0-beta.3", "0.3.0-beta.4"}
+
+
 def releases(fetch=None) -> list[dict]:
-    """Every published release that can be installed, newest first (betas marked "prerelease")."""
+    """Every published release that can be installed, newest first (betas marked "prerelease"); superseded
+    test builds are left out."""
     if fetch is None:
         with _get(API_LIST) as r:
             data = json.loads(r.read())
@@ -135,9 +141,11 @@ def releases(fetch=None) -> list[dict]:
         if rel.get("draft"):
             continue
         try:
-            out.append(parse_release(rel))
+            r = parse_release(rel)
         except UpdateError:
             continue                       # very old releases without the exe and its checksum
+        if r["version"] not in SUPERSEDED:
+            out.append(r)
     out.sort(key=lambda r: parse_version(r["version"]), reverse=True)
     return out
 
