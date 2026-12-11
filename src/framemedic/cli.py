@@ -367,6 +367,10 @@ def main(argv: list[str]) -> int:
     attach_console()
     a = build_parser().parse_args(argv)
     engine.setup_logging(console=a.cmd in ("run",))
+    try:                                   # keys saved by an older version: tie them to their addresses now
+        credstore.bind_saved_keys(settings_mod.load())
+    except Exception:
+        pass
     if a.cmd != "update":
         try:
             from . import updater

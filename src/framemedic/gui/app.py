@@ -1002,6 +1002,11 @@ def main() -> int:
         updater.cleanup_after_update()
     except Exception:
         pass
+    try:                                   # keys saved by an older version: tie them to their addresses now
+        from .. import credstore
+        credstore.bind_saved_keys(settings_mod.load())
+    except Exception:
+        pass
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     # one window per user and data folder: starting FrameMedic again brings the open one (perhaps hidden

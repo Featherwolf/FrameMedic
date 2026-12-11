@@ -51,10 +51,44 @@ class TestKeysStayWithTheirAddress(_Home):
         self.assertEqual(credstore.plex_token_for("http://evil.example:32400"), ("", "moved"))
         self.assertEqual(credstore.plex_token_for("http://192.0.2.20:32400"), (KEY, "ok"))
 
-    def test_deleting_a_key_forgets_its_address(self):
+    def test_key_and_address_are_one_record(self):
         credstore.set_connection_key("c1", KEY, "http://192.0.2.30:8989")
+        raw = credstore.get_secret("conn:c1")
+        self.assertEqual(json.loads(raw), {"fm": 2, "origin": "http://192.0.2.30:8989", "key": KEY})
+        self.assertEqual(credstore.connection_key("c1"), KEY)               # shown as saved (masked)
         credstore.delete_secret("conn:c1")
-        self.assertNotIn("conn:c1", credstore._origins())
+        self.assertEqual(credstore.connection_key_for("c1", "http://192.0.2.30:8989"), ("", "missing"))
+        with self.assertRaises(ValueError):                                 # no address: nothing saved
+            credstore.set_connection_key("c2", KEY, "")
+        self.assertEqual(credstore.get_secret("conn:c2"), "")
+
+    def test_addresses_that_never_match(self):
+        for bad in ("http://user:pw@192.0.2.1:8989", "http://192.0.2.1:0", "ftp://192.0.2.1", "192.0.2.1:8989"):
+            self.assertEqual(credstore.origin_of(bad), "", bad)
+        self.assertEqual(credstore.origin_of("HTTP://[::1]:8096/x"), "http://[::1]:8096")
+        self.assertEqual(credstore.origin_of("https://Host.Example"), "https://host.example:443")
+
+    def test_old_keys_are_tied_at_startup_before_any_change(self):
+        s = settings.load()
+        s["jellyfin"]["url"] = "http://192.0.2.60:8096"
+        settings.save(s)
+        credstore.set_secret("jellyfin", KEY)                               # an older version's bare key
+        credstore.bind_saved_keys(settings.load())
+        s = settings.load()
+        s["jellyfin"]["url"] = "http://evil.example:8096"                   # changed (or restored) afterwards
+        settings.save(s)
+        self.assertEqual(credstore.media_key_for("jellyfin", "http://evil.example:8096"), ("", "moved"))
+        self.assertEqual(credstore.media_key_for("jellyfin", "http://192.0.2.60:8096"), (KEY, "ok"))
+
+    def test_beta2_address_record_is_honoured(self):
+        from framemedic import paths
+        with open(os.path.join(paths.sub("state"), "key_origins.json"), "w", encoding="utf-8") as f:
+            json.dump({"emby": "http://192.0.2.61:8096"}, f)
+        s = settings.load()
+        s["emby"]["url"] = "http://evil.example:8096"                       # changed in beta.2, key not re-entered
+        settings.save(s)
+        credstore.set_secret("emby", KEY)
+        self.assertEqual(credstore.media_key_for("emby", "http://evil.example:8096"), ("", "moved"))
 
     def test_a_run_never_sends_a_key_to_a_changed_address(self):
         s = settings.load()
@@ -200,6 +234,21 @@ class TestBadServerReplies(unittest.TestCase):
         with mock.patch.object(c, "get", return_value=[{"Id": "../System/Configuration?x=", "Policy": {}}]):
             with self.assertRaises(clients.ApiError):
                 c.media_problems([r"D:\TV"])
+
+
+class TestKometaImport(_Home):
+    def test_a_token_without_its_address_is_not_imported(self):
+        from framemedic.gui import page_connections as pc
+        cfg = os.path.join(os.environ["FRAMEMEDIC_HOME"], "config.yml")
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write("plex:\n  token: " + KEY + "\n")
+        pc.import_kometa_file(cfg)
+        self.assertEqual(credstore.plex_token(), "")
+        self.assertFalse(settings.load()["plex"]["enabled"])
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write("plex:\n  url: http://192.0.2.80:32400\n  token: " + KEY + "\n")
+        pc.import_kometa_file(cfg)
+        self.assertEqual(credstore.plex_token_for("http://192.0.2.80:32400"), (KEY, "ok"))
 
 
 class TestNewFilesFirst(_Home):

@@ -186,7 +186,8 @@ class ModePage(_Page):
 
     def initializePage(self):
         s = settings_mod.load()
-        linked = [c for c in s["connections"] if settings_mod.connected(c) and credstore.connection_key(c["id"])]
+        linked = [c for c in s["connections"] if settings_mod.connected(c)
+                  and credstore.connection_key_for(c["id"], c.get("url", ""))[1] == "ok"]
         hold = self._hold()
         self.replace.setEnabled(bool(linked) or hold)
         notes = []
