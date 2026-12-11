@@ -316,6 +316,7 @@ class Arr:
             self._movies = self.call("GET", "/movie")
         return self._movies
 
+    @_readable
     def queued_ids(self) -> set[int]:
         """episodeIds (sonarr) or movieIds (radarr) with something in the download queue."""
         if self._queue is None:
@@ -330,6 +331,7 @@ class Arr:
             self._queue = {x[field] for x in recs if x.get(field)}
         return self._queue
 
+    @_readable
     def file_record(self, file_id: int) -> dict | None:
         """The episode/movie file record by id, or None if it no longer exists (raises ApiError otherwise)."""
         try:
