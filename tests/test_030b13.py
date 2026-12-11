@@ -218,29 +218,32 @@ class TestMoreIsDeidentified(unittest.TestCase):
 
 
 class TestTheTestsOnlyRemoveTheirOwnFolder(unittest.TestCase):
-    def test_only_a_recorded_folder_of_a_run_that_ended(self):
+    def test_only_a_recorded_folder_of_a_run_that_has_certainly_ended(self):
+        import json
         import subprocess
         base = tempfile.mkdtemp(prefix="fm-b13-sweep-")
         unrelated = os.path.join(base, "fm-tests-fixtures")              # someone else's, same prefix
         wrong = os.path.join(base, "fm-tests-wrong")                     # recorded, but not our token
         ended = os.path.join(base, "fm-tests-ended")                     # ours, its run has ended
         running = os.path.join(base, "fm-tests-running")                 # ours, its run is still going
-        for d, tok in ((unrelated, None), (wrong, "other"), (ended, "t1"), (running, "t2")):
+        doubt = os.path.join(base, "fm-tests-doubt")                     # ours, Windows won't say (access denied)
+        for d, tok in ((unrelated, None), (wrong, "other"), (ended, "t1"), (running, "t2"), (doubt, "t3")):
             os.makedirs(d)
             if tok:
                 with open(os.path.join(d, _testenv._MARKER), "w", encoding="utf-8") as f:
                     f.write(tok)
         done = subprocess.Popen([sys.executable, "-c", "pass"])
         done.wait()
-        _testenv._write_runs(base, [{"root": wrong, "pid": done.pid, "token": "t0"},
-                                    {"root": ended, "pid": done.pid, "token": "t1"},
-                                    {"root": running, "pid": os.getpid(), "token": "t2"}])
+        for root, pid, tok in ((wrong, done.pid, "t0"), (ended, done.pid, "t1"), (running, os.getpid(), "t2"),
+                               (doubt, 4, "t3")):                        # 4: System, which a user can't open
+            with open(_testenv._record_path(base, tok + os.path.basename(root)), "w", encoding="utf-8") as f:
+                json.dump({"root": root, "pid": pid, "token": tok}, f)
         _testenv.sweep(base)
         self.assertTrue(os.path.isdir(unrelated))
         self.assertTrue(os.path.isdir(wrong))
         self.assertFalse(os.path.isdir(ended))
         self.assertTrue(os.path.isdir(running))
-        self.assertEqual([r["root"] for r in _testenv._read_runs(base)], [running])
+        self.assertTrue(os.path.isdir(doubt))
 
 
 if __name__ == "__main__":
