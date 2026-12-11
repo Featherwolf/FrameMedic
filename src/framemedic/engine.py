@@ -34,6 +34,11 @@ def setup_logging(console: bool = False, level=logging.INFO) -> None:
             sh.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
             log.addHandler(sh)
     log._configured = True
+    try:
+        from . import diagnostics
+        diagnostics.clean_since()               # remembers when this version first started (for exports)
+    except Exception:                           # noqa: BLE001
+        pass
 
 
 class SetupError(RuntimeError):
@@ -244,6 +249,11 @@ def classify_runtime(duration_s: float | None, expected_min: float | None, rc: d
     return "ok", ""
 
 
+def _number(v) -> float | None:
+    """A number Sonarr/Radarr sent, or None (never converted from text, whose error would quote it)."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
+
+
 def sync_runtimes(con, ctx: Context) -> int:
     """Store the runtime Sonarr/Radarr expect for each file (series runtime / movie runtime)."""
     if not ctx.cfg.get("runtime", {}).get("enabled", True):
@@ -254,14 +264,14 @@ def sync_runtimes(con, ctx: Context) -> int:
         try:
             if arr.kind == "sonarr":
                 for s in arr.series():
-                    if s.get("runtime"):
-                        by_series_dir[key_of(arr.to_local(s["path"]))] = float(s["runtime"])
+                    if _number(s.get("runtime")):
+                        by_series_dir[key_of(arr.to_local(s["path"]))] = _number(s.get("runtime"))
             else:
                 for m in arr.movies():
                     mf = m.get("movieFile") or {}
                     p = mf.get("path") or (os.path.join(m["path"], mf["relativePath"]) if mf.get("relativePath") else "")
-                    if p and m.get("runtime"):
-                        expected[key_of(arr.to_local(p))] = float(m["runtime"])
+                    if p and _number(m.get("runtime")):
+                        expected[key_of(arr.to_local(p))] = _number(m.get("runtime"))
         except ApiError as e:
             log.warning("runtime check: couldn't read %s: %s", arr.name, e)
     n = 0

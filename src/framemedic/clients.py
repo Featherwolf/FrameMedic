@@ -89,6 +89,8 @@ def safe_field(value, secret: str = "", pattern: str = NAME_RE, limit: int = 60)
 
 
 _CREDENTIAL_PATTERNS = (
+    # a whole cookie header: every name=value in it
+    (re.compile(r"(?i)\b(set-cookie|cookie)(\s*[:=]\s*)(?!\*\*\*)[^\r\n]+"), lambda m: m.group(1) + m.group(2) + "***"),
     # a whole Authorization header value, whatever its scheme
     (re.compile(r"(?i)\b((?:proxy-)?authorization)(\s*[:=]\s*)(?!\*\*\*)[^\r\n;]+"),
      lambda m: m.group(1) + m.group(2) + "***"),
@@ -154,11 +156,17 @@ def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 
             phrase = "error"
         raise ApiError(f"{where} -> HTTP {e.code} {phrase}", e.code) from None
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
-        reason = _redact(str(getattr(e, "reason", e)), headers)
-        raise ApiError(f"{where} -> {reason}") from None
+        # only the kind of failure: an exception's text can quote what the server sent
+        kind = type(getattr(e, "reason", e)).__name__
+        raise ApiError(f"{where} -> no answer ({'timed out' if 'Timeout' in kind else kind})") from None
+    except Exception as e:                  # noqa: BLE001 - a malformed answer (http.client and the like)
+        raise ApiError(f"{where} -> the answer couldn't be read ({type(e).__name__})") from None
     if not raw:
         return None
-    return json.loads(raw)
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise ApiError(f"{where} -> the answer wasn't valid JSON") from None
 
 
 _SECRET_PARAM = re.compile(r"^(r|i)$|api|key|token|pass|auth|sig|secret|sess|rss|uid|user|login|cookie", re.I)
