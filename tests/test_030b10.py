@@ -77,5 +77,50 @@ class TestANewKeyNeverKeepsTheOldOnesFolders(_Home):
         self.assertEqual(credstore.connection_key(c["id"]), NEW)
 
 
+class TestVerifiedReplacementsAreCheckedAgain(_Home):
+    def test_repair_v9_sends_verified_replacements_back_for_a_check_made_here(self):
+        con = store.connect()
+        _KEEP.append(con)
+        t = time.time()
+        new = r"D:\Lib\Film (2020)\Film.mkv"
+        con.execute("INSERT INTO files(pkey, path, verdict, deep_at) VALUES(?,?,?,?)",
+                    (engine.key_of(new), new, "ok", t))
+        con.execute("INSERT INTO actions(pkey, path, label, status, new_path, created, updated, arrived_at, verified_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?)", ("old", r"D:\Lib\Film (2020)\Film.old.mkv", "Film", "verified",
+                                                   new, t - 9000, t, t - 8000, t - 7000))
+        con.execute("INSERT INTO actions(pkey, path, label, status, created, updated) VALUES(?,?,?,?,?,?)",
+                    ("gone", r"D:\x.mkv", "Done", "purged", t, t))
+        con.execute("PRAGMA user_version=8")
+        con.commit()
+        store._repair_v9(con)
+        a = con.execute("SELECT * FROM actions WHERE pkey='old'").fetchone()
+        self.assertEqual(a["status"], "replaced")
+        self.assertIsNone(a["verified_at"])                               # its period starts again
+        f = con.execute("SELECT imported, queued FROM files WHERE pkey=?", (engine.key_of(new),)).fetchone()
+        self.assertEqual((f["imported"], f["queued"]), (1, "recheck"))   # waits for a deep check made here
+        self.assertEqual(con.execute("SELECT status FROM actions WHERE pkey='gone'").fetchone()[0], "purged")
+        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 9)
+
+
+class TestImportedProblemsAreCheckedHereFirst(_Home):
+    def test_an_imported_corrupt_file_is_never_a_replacement_candidate(self):
+        con = store.connect()
+        _KEEP.append(con)
+        old = time.time() - 30 * 86400
+        for name, imported in (("a.mkv", 1), ("b.mkv", None)):
+            con.execute("INSERT INTO files(pkey, path, verdict, mtime, imported) VALUES(?,?,?,?,?)",
+                        (engine.key_of(rf"D:\Lib\{name}"), rf"D:\Lib\{name}", "corrupt", old, imported))
+        con.commit()
+        rows = con.execute("SELECT path FROM files WHERE verdict='corrupt' AND mtime < ? AND queued IS NULL "
+                           "AND imported IS NULL", (time.time(),)).fetchall()
+        self.assertEqual([r[0] for r in rows], [r"D:\Lib\b.mkv"])
+        src = open(engine.__file__, encoding="utf-8").read()
+        self.assertIn("verdict='corrupt' AND mtime < ? AND queued IS NULL AND imported IS NULL", src)
+
+    def test_the_brake_never_counts_imported_rows(self):
+        src = open(engine.__file__, encoding="utf-8").read()
+        self.assertIn("verdict='corrupt' AND imported IS NULL AND", src)
+
+
 if __name__ == "__main__":
     unittest.main()
