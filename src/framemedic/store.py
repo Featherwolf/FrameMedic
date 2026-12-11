@@ -56,7 +56,7 @@ _MIGRATIONS = {
 }
 
 
-SCHEMA_VERSION = 14         # the last one-off repair below
+SCHEMA_VERSION = 15         # the last one-off repair below
 
 
 def _up_to_date(con) -> bool:
@@ -117,6 +117,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         _repair_v13(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 14:
         _repair_v14(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 15:
+        _repair_v15(con)
     con.commit()
     return con
 
@@ -251,6 +253,14 @@ def _repair_v14(con) -> None:
         if r[1]:
             con.execute("UPDATE actions SET label=? WHERE id=?", (_os.path.splitext(_os.path.basename(r[1]))[0], r[0]))
     con.execute("PRAGMA user_version=14")
+
+
+def _repair_v15(con) -> None:
+    """Once: notes earlier versions wrote after blocklisting quoted the release name a server sent (any text);
+    they're replaced by a fixed note."""
+    con.execute("UPDATE actions SET note=? WHERE note LIKE '%blocklisted release:%'",
+                ("blocklisted the release it came from (the earlier note isn't shown: it quoted a server's text)",))
+    con.execute("PRAGMA user_version=15")
 
 
 # never copied from another database: they record what was done on this PC

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDial
 
 from .. import credstore, settings as settings_mod
 from ..clients import (NAME_RE, VERSION_RE, ApiError, Arr, MediaBrowser, Plex, has_key_run, read_kometa_section,
-                       safe_field, safe_path)
+                       safe_field, safe_path, shares_saved_key)
 from ..util import key_of
 
 def _shown_libraries(conn: dict) -> list[dict]:
@@ -188,8 +188,9 @@ class ConnectionDialog(QDialog):
             st, roots, mm = res
             self.test_btn.setEnabled(True)
             st = st if isinstance(st, dict) else {}
-            app = safe_field(st.get("appName"), key, NAME_RE) or self.conn["kind"].capitalize()
-            notes = [f"Connected: {app} {safe_field(st.get('version'), key, VERSION_RE, 40)}."]
+            app = self.conn["kind"].capitalize()                 # a fixed name, never one from the reply
+            ver = safe_field(st.get("version"), key, VERSION_RE, 40)
+            notes = [f"Connected: {app} {'' if shares_saved_key(ver) else ver}".rstrip() + "."]
             if not mm.get("recycleBin"):
                 notes.append("Its recycle bin is off; that's fine, files are quarantined here before any delete.")
             if self.conn["kind"] == "radarr" and mm.get("autoUnmonitorPreviouslyDownloadedMovies"):
