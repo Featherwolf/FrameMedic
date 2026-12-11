@@ -40,6 +40,45 @@ E-AC3 Atmos, DTS-HD MA and more) with ffmpeg 8 on GPU and CPU.
 - **If the safety brake mentions "PPS changed between slices",** it was most likely this false alarm.
   After updating, let the files it names be checked again, and release the brake once they check clean.
 
+**0.2.1-beta.2: more false alarms from a real library, and real damage still found**
+
+- **Cover art and subtitles.** While opening a file, ffmpeg also looks at its cover picture and subtitle
+  tracks. A cover stored in the wrong format (a JPEG labelled as PNG, for example) or an odd subtitle picture
+  made it print an error, and because FrameMedic opens a file once for every sample it decodes, that one
+  error was counted 10 to 27 times. Good episodes and films were called corrupt. Messages about cover
+  pictures and subtitles no longer count (FrameMedic doesn't check those), and anything ffmpeg says while
+  opening a file counts once.
+- **One failure, one error.** ffmpeg 7 and 8 report a failing sound packet twice (the decoder's reason, then
+  "Error submitting packet to decoder"). That now counts once, as with older ffmpeg.
+- **Sound problems alone never make a file "corrupt".** A file whose picture decodes cleanly but whose sound
+  has errors is now *suspect*: listed for you to look at, never replaced automatically. Real damage almost
+  always reaches the picture too, and sound decoders differ much more between files and ffmpeg versions.
+  Mark such a file "Replace on next run" if you want a new copy.
+- **Older AVI and MPEG files:** after a jump into the file the sound decoder can need several packets to find
+  its footing (up to 10 messages, measured on real files that decode without a single error from start to
+  finish). Such messages are now tested: the sound is decoded again without the jump, and only what both
+  decodes report counts. If that second decode doesn't run cleanly to the end, nothing is taken off.
+- **Dolby Vision and other files that carry their decoder setup only now and then** ("PPS id out of range",
+  "VPS 0 does not exist" after a jump): such samples are decoded again with the start of the file first, as
+  was already done when nothing decoded at all. Real damage still shows.
+- **A sound track this ffmpeg can't decode.** Some TrueHD tracks use a feature ffmpeg 8 hasn't implemented
+  (ffmpeg 4.4 plays them). Every packet failed, and every sample read on to the end of the file: one film was
+  stored with 49,995,163 errors. Such a track is now left out of the checks, and the file is *suspect* with a
+  note saying which track couldn't be checked and that this isn't damage.
+- **H.264 after a jump:** up to two "mmco: unref short failure" per sample are forgiven when the sample jumped
+  into the file (the picture refers to pictures from before the jump). Anywhere else it still counts.
+- **Files that don't record their length** (written as a stream) were called corrupt. They're now *suspect*,
+  with how far their data actually runs, and checked like any other file. If the end of such a file can't be
+  read this time, it's tried again later.
+- **No check can run away:** a decode that writes an endless stream of messages is stopped (and its sample is
+  never counted as clean).
+- **After updating,** every result judged on the number of error messages, cut short by a timeout, or "duration
+  missing" is checked again. Nothing is moved or deleted by this.
+- **If the safety brake names one of these messages** ("Invalid PNG signature", "Header missing",
+  "Bitmap dimensions", "PPS id out of range", "No restart header"...), it was most likely one of these false
+  alarms. Let the files it names be checked again after updating, and release the brake once they check
+  clean.
+
 ## 0.2.0
 
 A safety release, after twelve rounds of independent adversarial review of the code. Out of the box
