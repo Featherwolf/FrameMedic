@@ -122,7 +122,13 @@ def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 
         data = json.dumps(body).encode()
         h["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=h, method=method)
-    where = f"{method} {urllib.parse.urlsplit(url).path}"
+    # the request as FrameMedic names it: the path's fixed words only (an ID, which a server's answer may have
+    # supplied, becomes {id})
+    secrets = [v for v in headers.values() if isinstance(v, str) and v]
+
+    def fixed(seg: str) -> bool:
+        return bool(re.fullmatch(r"[A-Za-z]{0,20}|v\d{1,2}", seg)) and not any(has_key_run(seg, v) for v in secrets)
+    where = f"{method} " + "/".join(seg if fixed(seg) else "{id}" for seg in urllib.parse.urlsplit(url).path.split("/"))
     try:
         with _opener.open(req, timeout=timeout) as r:
             raw = r.read()
@@ -308,20 +314,21 @@ class Arr:
             deepest = max(len(key_of(self.to_local(s["path"]))) for s in matches)
             best_all = [s for s in matches if len(key_of(self.to_local(s["path"]))) == deepest]
             if len(best_all) > 1:             # two series in the same folder: can't tell which
-                return {"ambiguous": True, "label": best_all[0]["title"]}
+                return {"ambiguous": True, "label": self._safe_title(best_all[0].get("title"))}
             best = best_all[0]
             sid = best["id"]
             if sid not in self._epfiles:
                 self._epfiles[sid] = self.call("GET", "/episodefile", seriesId=sid)
             found = [f for f in self._epfiles[sid] if key_of(self.to_local(f.get("path", ""))) == k]
             if len(found) > 1:
-                return {"ambiguous": True, "label": best["title"]}
+                return {"ambiguous": True, "label": self._safe_title(best.get("title"))}
             ef = found[0] if found else None
             if not ef:
                 return None
             eps = [e for e in self.call("GET", "/episode", seriesId=sid) if e.get("episodeFileId") == ef["id"]]
-            label = best["title"] + " " + ", ".join(
-                f"S{e['seasonNumber']:02d}E{e['episodeNumber']:02d}" for e in eps)
+            label = self._safe_title(best.get("title")) + " " + ", ".join(
+                f"S{e['seasonNumber']:02d}E{e['episodeNumber']:02d}" for e in eps
+                if isinstance(e.get("seasonNumber"), int) and isinstance(e.get("episodeNumber"), int))
             return {"parent_id": sid, "file_id": ef["id"], "item_ids": [e["id"] for e in eps],
                     "monitored": all(e.get("monitored") for e in eps), "label": label, "size": ef.get("size"),
                     "remote_path": ef.get("path")}
@@ -331,7 +338,8 @@ class Arr:
             p = mf.get("path") or (os.path.join(m["path"], mf["relativePath"]) if mf.get("relativePath") else "")
             if p and key_of(self.to_local(p)) == k:
                 found.append({"parent_id": m["id"], "file_id": mf["id"], "item_ids": [m["id"]],
-                              "monitored": bool(m.get("monitored")), "label": f"{m['title']} ({m.get('year')})",
+                              "monitored": bool(m.get("monitored")),
+                              "label": f"{self._safe_title(m.get('title'))} ({m.get('year') if isinstance(m.get('year'), int) else '?'})",
                               "size": mf.get("size"), "remote_path": p})
         if len(found) > 1:
             return {"ambiguous": True, "label": found[0]["label"]}
@@ -372,13 +380,22 @@ class Arr:
         mf = m.get("movieFile") or {}
         return self.to_local(mf.get("path") or os.path.join(m["path"], mf.get("relativePath", "")))
 
+    def _safe_title(self, title) -> str:
+        """A series or movie title as Sonarr/Radarr sent it, made fit to store and log: text only, no control
+        characters, at most 120 characters, and withheld if it carries part of this connection's key."""
+        t = re.sub(r"[\x00-\x1f\x7f]", " ", str(title or "")).strip()[:120]
+        return "(title withheld)" if not t or has_key_run(t, self._key) else t
+
     def blocklist_release_of(self, path: str, parent_id: int, item_ids: list[int]) -> str:
         """Mark the download that produced local `path` as failed, which blocklists it."""
         grab = self.find_grab(path, parent_id, item_ids)
         return self.mark_failed(grab) if isinstance(grab, dict) else grab
 
     def mark_failed(self, grab: dict) -> str:
-        self.call("POST", f"/history/failed/{grab['id']}")
+        rid = grab.get("id")
+        if not (isinstance(rid, int) and not isinstance(rid, bool) and rid > 0):
+            raise ApiError("its download record has no usable ID, so nothing was blocklisted")
+        self.call("POST", f"/history/failed/{rid}")
         # the release title comes from Sonarr/Radarr's history and can carry anything: it's never stored or logged
         return "blocklisted the release it came from"
 
