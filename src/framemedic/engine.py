@@ -973,6 +973,13 @@ def _put_back(con, a, note_ok: str) -> str:
             except OSError:
                 pass
     if not q or not os.path.exists(q):
+        if q and not os.path.exists(orig):
+            # neither the original nor its copy in quarantine can be seen (a drive offline?): nothing is decided
+            # now; the entry stays as it is and is looked at again next run
+            con.execute("UPDATE actions SET note=?, updated=? WHERE id=?",
+                        ("neither the original nor its copy in quarantine can be found right now (a drive "
+                         "offline?); looked at again next run", now(), a["id"]))
+            return "unknown"
         con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?",
                     (note_ok, now(), a["id"]))
         return "rolled_back"
@@ -1049,7 +1056,8 @@ def recover_interrupted_replacements(con, ctx: Context) -> int:
         if stage in ("start", "quarantining", "quarantined"):
             r = _put_back(con, a, "interrupted before Sonarr/Radarr deleted its record")
             log.warning("replacement #%d was interrupted (%s) - %s", a["id"], stage,
-                        "rolled back" if r == "rolled_back" else "original kept in quarantine")
+                        {"rolled_back": "rolled back", "unknown": "neither copy can be found right now; looked at "
+                         "again next run"}.get(r, "original kept in quarantine"))
             continue
         ids = json.loads(a["item_ids"] or "[]")
         try:
@@ -1138,6 +1146,9 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                         (now(), f["size"], f["mtime"], f["local_deep_qid"],
                          store.verification_proof(a["id"], a["arrival_seq"], f["local_deep_seq"], f["local_deep_qid"]),
                          now(), a["id"]))
+            # the re-check queued when it arrived is used up by this check (one you asked for later is kept)
+            con.execute("UPDATE files SET queued=NULL, queued_at=NULL WHERE pkey=? AND queued='recheck' AND "
+                        "queued_at <= ?", (key_of(a["new_path"]), (a["arrived_at"] or 0) + 5))
             log.info("action %d: the new copy passed its check: %s", a["id"], a["new_path"])
         elif a["status"] == "replaced" and f and \
                 max(f["probe_at"] or 0, f["deep_at"] or 0, f["hash_at"] or 0) >= arrived and f["verdict"] == "corrupt":
@@ -1198,11 +1209,34 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
     return out
 
 
+def _rebind_later_check(con, a) -> bool:
+    """A verified replacement checked again later (the same, unchanged file, still good): the verification is
+    tied to that later check, made by this version on this PC after the arrival, instead of starting the
+    quarantine period again. Only for a verification this version recorded itself."""
+    keys = a.keys() if hasattr(a, "keys") else a
+    if "verified_proof" not in keys or not a["verified_proof"] or not a["verified_qid"] or not a["arrival_seq"]:
+        return False
+    f = con.execute("SELECT verdict, deep_status, local_deep_qid, local_deep_seq, local_deep_proof FROM files "
+                    "WHERE pkey=?", (key_of(a["new_path"] or ""),)).fetchone()
+    if not f or f["verdict"] != "ok" or f["local_deep_qid"] != a["verified_qid"] or not f["local_deep_seq"] \
+            or f["local_deep_seq"] <= a["arrival_seq"] \
+            or f["local_deep_proof"] != store.check_proof(f["local_deep_seq"], f["local_deep_qid"], f["deep_status"]):
+        return False
+    con.execute("UPDATE actions SET verified_proof=?, updated=? WHERE id=?",
+                (store.verification_proof(a["id"], a["arrival_seq"], f["local_deep_seq"], f["local_deep_qid"]),
+                 now(), a["id"]))
+    con.commit()
+    return True
+
+
 def _purge_one(con, ctx, a, good, rc, out, held=None) -> None:
     """The last checks and the deletion of one original, while its replacement is held: the checks read the held
     file itself, and the original is deleted only if the library path still leads to that file."""
     exact = _bound_path(held, good["new_path"]) if held else None
     fine, why = _replacement_still_fine(con, good, read=exact)      # then the files themselves, last
+    if not fine and why == NOT_CHECKED_HERE and a["status"] == "verified" and _rebind_later_check(con, good):
+        good = con.execute("SELECT * FROM actions WHERE id=?", (good["id"],)).fetchone()
+        fine, why = _replacement_still_fine(con, good, read=exact)
     if not fine and why in ("changed since its check", NOT_CHECKED_HERE) and a["status"] == "verified":
         # another file took its place: it has to pass its own check, and the period starts again
         con.execute("UPDATE actions SET status='replaced', verified_at=NULL, verified_proof=NULL, arrived_at=?, "
@@ -1950,9 +1984,11 @@ def _still_the_checked_file(con, f, checked_qid) -> str | None:
     if not same:
         return "the file changed since its fresh check; nothing was moved"
     r = con.execute("SELECT queued, user_override, verdict FROM files WHERE pkey=?", (f["pkey"],)).fetchone()
-    if r is not None and (r["queued"] or r["user_override"] == "ignore"
-                          or (r["verdict"] is not None and r["verdict"] != "corrupt")):
-        return "you asked for a re-check or marked it to keep meanwhile; nothing was moved"
+    fk = f.keys() if hasattr(f, "keys") else f
+    was_marked = "user_override" in fk and f["user_override"] == "replace"
+    if r is not None and (r["queued"] or r["user_override"] == "ignore" or r["verdict"] != "corrupt"
+                          or (was_marked and r["user_override"] != "replace")):
+        return "you asked for a re-check, marked it to keep or withdrew your mark meanwhile; nothing was moved"
     return None
 
 
@@ -2037,6 +2073,8 @@ def _arr_changed(arr, m, f) -> str:
             rec = arr.file_record(m["file_id"])
             if rec is None:
                 return f"{arr.name} no longer has that file record"
+            if not isinstance(rec, dict):
+                return f"couldn't confirm with {arr.name} (its answer couldn't be read)"
             p = arr.to_local(rec.get("path") or "") if hasattr(arr, "to_local") else rec.get("path") or ""
             size = rec.get("size")
             if key_of(p) != key_of(f["path"]) or not isinstance(size, int) or size != int(f["size"] or 0) \
