@@ -60,8 +60,8 @@ choose. No Docker needed.
 </td>
 <td width="33%" valign="top">
 <h4>🔓 Open and accountable</h4>
-MIT licensed, no telemetry, keys in Windows Credential Manager. Every change is reviewed against
-written <a href="docs/DEVELOPMENT.md">safety rules</a>.
+MIT licensed, no telemetry, keys in Windows Credential Manager. Every release is independently
+reviewed and built from the public source.
 </td>
 </tr>
 </table>
@@ -184,7 +184,7 @@ Audio slightly out of sync, poor-quality or fake upscaled releases, and wrong la
 
 - 📖 **[User guide](docs/GUIDE.md):** features in full, the command line, updates and rolling back,
   where things are kept, uninstalling.
-- 🛠️ **[Build from source](docs/GUIDE.md#build-from-source)** and **[contributing](docs/DEVELOPMENT.md)**.
+- 🛠️ **[Build from source](docs/GUIDE.md#build-from-source)**.
 - 🐞 **[Issues](https://github.com/Featherwolf/FrameMedic/issues):** bug reports and ideas.
 - ⭐ **Star the repo** to help other media collectors find it.
 
