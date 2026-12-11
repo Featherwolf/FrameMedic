@@ -9,7 +9,7 @@ import re
 import time
 
 from . import credstore, paths
-from .clients import ApiError, Arr, MediaBrowser, Plex, scrub
+from .clients import VERSION_RE, ApiError, Arr, MediaBrowser, Plex, safe_field, scrub
 
 TIMEOUT = 10
 
@@ -72,15 +72,16 @@ def check_connection(conn: dict) -> dict:
         return res
     try:
         st = Arr(conn["kind"], conn["url"], key).status(timeout=TIMEOUT) or {}
-        app_name = (st.get("appName") or "").lower()
-        if app_name and app_name != conn["kind"]:
-            res["problem"] = f"that address is {st.get('appName')}, not {app}"
+        st = st if isinstance(st, dict) else {}
+        app_name = st.get("appName")
+        if app_name and str(app_name).lower() != conn["kind"]:
+            other = safe_field(app_name, key)
+            res["problem"] = f"that address is {other}, not {app}" if other else f"that address isn't {app}"
             res["advice"] = "Check the URL under Connections and try again."
             return res
-        res["ok"], res["version"] = True, str(st.get("version", ""))[:30]
+        res["ok"], res["version"] = True, safe_field(st.get("version"), key, VERSION_RE, 40)
     except (ApiError, ValueError, OSError) as e:
         res["problem"], res["advice"] = explain(app, res["url"], scrub(str(e), key))
-    res["version"] = scrub(res["version"], key)
     return res
 
 
@@ -97,7 +98,8 @@ def check_plex(plex: dict) -> dict:
         res["problem"], res["advice"] = "no Plex token is saved", "Add the token under Connections."
         return res
     try:
-        res["version"] = scrub(str((Plex(url, tok).identity(timeout=TIMEOUT) or {}).get("version", ""))[:30], tok)
+        ident = Plex(url, tok).identity(timeout=TIMEOUT)
+        res["version"] = safe_field((ident if isinstance(ident, dict) else {}).get("version"), tok, VERSION_RE, 40)
         res["ok"] = True
     except (ApiError, ValueError, OSError, KeyError, TypeError) as e:
         res["problem"], res["advice"] = explain("Plex", url, scrub(str(e), tok))
