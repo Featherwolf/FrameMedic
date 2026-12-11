@@ -77,9 +77,12 @@
   location you set (a full path; a relative one is never used), PATH folders and the usual install folders,
   and are only ever started from a full path.
 - **Moves only what you chose.** Restoring from quarantine moves the file back only if it's the one FrameMedic
-  put there; *Move to quarantine* for junk moves only the plain file that was listed; a replacement moves only
-  the file its fresh check confirmed. *Ready to delete* asks Sonarr/Radarr again, at the moment of deleting,
-  that the replacement is still the item's file.
+  put there; *Move to quarantine* for junk moves only the plain file that was listed; a replacement, or a hold
+  in quarantine for a folder without Sonarr/Radarr, moves only the very file its fresh check read (a good copy
+  put at that path meanwhile is left alone), and not if you asked for a re-check or marked it to keep while
+  it was being prepared. *Ready to delete* asks Sonarr/Radarr again, at the moment of deleting, that the
+  replacement is still the item's file. A file held in quarantine after an interruption can be restored.
+- **An unreadable record from Sonarr/Radarr** skips that item instead of stopping the run.
 - **A failing drive is never hidden:** when Windows and smartctl disagree about a disk, the worse report
   counts, and one of them failing to answer never hides what the other found.
 - **Opening FrameMedic while a scan runs.** The window no longer fails with "database is locked" when a
