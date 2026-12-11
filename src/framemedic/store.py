@@ -50,7 +50,7 @@ _MIGRATIONS = {
 }
 
 
-SCHEMA_VERSION = 6          # the last one-off repair below
+SCHEMA_VERSION = 7          # the last one-off repair below
 
 
 def _up_to_date(con) -> bool:
@@ -95,8 +95,27 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         _repair_v5(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 6:
         _repair_v6(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 7:
+        _repair_v7(con)
     con.commit()
     return con
+
+
+def _repair_v7(con) -> None:
+    """Once, after upgrading to 0.3.0: from now on a run's findings are counted by the safety brake before
+    anything is replaced, unless they already were. Runs that finished before the upgrade were handled by the
+    rules of their version (or were Report only, with findings you saw), so they're marked as counted; runs
+    that were cut short stay unmarked, so what they found is counted before anything is replaced."""
+    import json
+    for r in con.execute("SELECT id, stats FROM runs WHERE status NOT IN ('running', 'interrupted')").fetchall():
+        try:
+            st = json.loads(r[1] or "{}")
+        except ValueError:
+            st = {}
+        if isinstance(st, dict):
+            st["brake_checked"] = True
+            con.execute("UPDATE runs SET stats=? WHERE id=?", (json.dumps(st, default=str), r[0]))
+    con.execute("PRAGMA user_version=7")
 
 
 FALSE_ALARM = "%Consider increasing the value for the 'analyzeduration'%"
