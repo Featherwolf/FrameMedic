@@ -200,5 +200,112 @@ class TestToolsOnlyFromFullPaths(unittest.TestCase):
             proc.run_tool(["ffmpeg.exe", "-version"], timeout=5)
 
 
+
+class TestRoundFifteen(_Home):
+    """The second review of this beta: a check needs its own proof; deletion needs a hold at the confirmed path;
+    the download's own version; Sonarr/Radarr values checked where they arrive; PowerShell by full path."""
+
+    def test_a_check_without_its_own_proof_never_verifies(self):
+        con = store.connect()
+        _KEEP.append(con)
+        p = os.path.join(tempfile.mkdtemp(prefix="fm-b15c-"), "New.mkv")
+        with open(p, "wb") as f:
+            f.write(b"y" * 5000)
+        arrival = store.next_seq(con)
+        seq = store.next_seq(con)
+        con.execute("INSERT INTO files(pkey, path, verdict, deep_status, size, mtime, local_deep_qid, local_deep_seq) "
+                    "VALUES(?,?,?,?,?,?,?,?)", (store.key_of(p), p, "ok", "ok", 5000, os.stat(p).st_mtime,
+                                                quick_id(p), seq))            # what beta.14's check left: no proof
+        con.execute("INSERT INTO actions(pkey, path, status, new_path, arrived_at, arrival_seq, created, updated, "
+                    "service) VALUES('o', 'o.mkv', 'replaced', ?, 1, ?, 1, 1, 'c1')", (p, arrival))
+        con.commit()
+        with mock.patch.object(engine, "_still_its_file", return_value=True):
+            engine.follow_up_actions(con, engine.Context(settings.load()), purge=False)
+        self.assertEqual(con.execute("SELECT status FROM actions").fetchone()[0], "replaced")
+        con.execute("UPDATE files SET local_deep_proof=?", (store.check_proof(seq, quick_id(p), "ok"),))
+        con.commit()
+        with mock.patch.object(engine, "_still_its_file", return_value=True):
+            engine.follow_up_actions(con, engine.Context(settings.load()), purge=False)
+        self.assertEqual(con.execute("SELECT status FROM actions").fetchone()[0], "verified")
+
+    def test_an_arrival_from_an_earlier_version_gets_one_now(self):
+        con = store.connect()
+        _KEEP.append(con)
+        con.execute("INSERT INTO files(pkey, path, verdict) VALUES(?, 'n.mkv', 'ok')", (store.key_of("n.mkv"),))
+        con.execute("INSERT INTO actions(pkey, path, status, new_path, created, updated, service) "
+                    "VALUES('o', 'o.mkv', 'replaced', 'n.mkv', 1, 1, 'c1')")
+        con.commit()
+        with mock.patch.object(engine, "_still_its_file", return_value=True):
+            engine.follow_up_actions(con, engine.Context(settings.load()), purge=False)
+        self.assertTrue(con.execute("SELECT arrival_seq FROM actions").fetchone()[0])
+        self.assertEqual(con.execute("SELECT queued FROM files").fetchone()[0], "recheck")
+
+    @unittest.skipUnless(os.name == "nt", "Windows")
+    def test_no_hold_or_another_file_at_the_path_keeps_the_original(self):
+        t = TestOnlyThisVersionsVerificationAllowsADeletion()
+        for patcher in (mock.patch.object(engine, "_hold_unchanged", return_value=None),
+                        mock.patch.object(engine, "_same_file", return_value=False)):
+            con, q = t._verified(proof=True)
+            with patcher:
+                t._purge(con)
+            self.assertTrue(os.path.exists(q))
+
+    def test_the_downloads_own_version(self):
+        folder = tempfile.mkdtemp(prefix="fm-b15d-")
+        cur, new = os.path.join(folder, "FrameMedic.exe"), os.path.join(folder, "download.exe")
+        for p, data in ((cur, b"old"), (new, b"new")):
+            with open(p, "wb") as f:
+                f.write(data)
+        for candidate, offered in (("98.0.0", "99.0.0"), ("0.0.1", None), ("", "99.0.0")):
+            ver = mock.patch.object(updater, "_installed_version",
+                                    side_effect=lambda p, c=candidate: c if p == new else updater.__version__)
+            with mock.patch.object(updater, "ensure_verified"), ver:
+                with self.assertRaises(updater.UpdateError):
+                    updater.apply(new, cur, expected_sha=updater._sha256_of(cur), new_version=offered)
+        with open(cur, "rb") as f:
+            self.assertEqual(f.read(), b"old")
+
+    def test_sonarr_radarr_values(self):
+        arr = clients.Arr("radarr", "http://h:7878", "1234567890" * 3 + "12")
+        with self.assertRaises(clients.ApiError):
+            arr._checked_match({"parent_id": "1234567890" * 3, "file_id": 2, "item_ids": [1]})
+        m = arr._checked_match({"parent_id": 1, "file_id": 2, "item_ids": [1], "label": "A Film (2001)",
+                                "size": 5, "remote_path": "/movies/" + "1234567890" * 3})
+        self.assertIsNone(m["remote_path"])
+        self.assertEqual(clients._year(12345678901234), "?")
+        self.assertEqual(clients._year(2001), "2001")
+        src = open(engine.__file__, encoding="utf-8").read()
+        self.assertIn('"ids": {k: m.get(k) for k in ("parent_id", "file_id", "item_ids")}', src)
+
+    def test_powershell_by_full_path(self):
+        from framemedic import scheduler, smart
+        if os.name == "nt":
+            self.assertTrue(os.path.isabs(proc.system_powershell()))
+        for mod in (scheduler, smart):
+            src = open(mod.__file__, encoding="utf-8").read()
+            self.assertIn("run_tool([system_powershell(), ", src)
+            self.assertNotIn('run_tool(["powershell"', src)
+
+    def test_the_release_build_checks_its_tag(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        wf = open(os.path.join(root, ".github", "workflows", "release.yml"), encoding="utf-8").read()
+        self.assertIn("doesn't match the code's version", wf)
+
+    def test_a_download_across_drives_stays_until_the_swap_succeeds(self):
+        folder = tempfile.mkdtemp(prefix="fm-b15x-")
+        src, dest = os.path.join(tempfile.mkdtemp(prefix="fm-b15y-"), "dl.exe"), os.path.join(folder, "s.exe")
+        with open(src, "wb") as f:
+            f.write(b"new")
+        real = os.rename
+
+        def other_drive(a, b):
+            if a == src:
+                raise OSError(18, "not the same device")
+            return real(a, b)
+        with mock.patch.object(updater.os, "rename", side_effect=other_drive):
+            updater._place_new(src, dest, keep_src=True)
+        self.assertTrue(os.path.exists(src) and os.path.exists(dest))
+
+
 if __name__ == "__main__":
     unittest.main()
