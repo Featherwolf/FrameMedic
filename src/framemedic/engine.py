@@ -724,14 +724,13 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         stats["new_" + v].append(r["path"])
                         log.warning("%s [%s] %s: %s", v.upper(), task, r["path"], res.get("detail", ""))
                     done_count += 1
-                    if done_count % 20 == 0:
-                        con.commit()
                     if record:
                         record.save(stats)
                     if not stats["stopped_early"]:
                         ctx.progress(label, done_count, len(keys), os.path.basename(r["path"]))
                     if done_count % (500 if task in ("probe", "hash", "verify") else 100) == 0:
                         log.info("  %s: %d/%d done", task, done_count, len(keys))
+                con.commit()        # saved before waiting again: the window is never kept waiting by a run
             con.commit()
             if stats["stopped_early"]:
                 log.info({"user": "stopped by user", "hours": "end of FrameMedic active hours reached",
@@ -1017,6 +1016,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
     rc = ctx.cfg["replace"]
     out = {"replaced": 0, "timed_out": 0, "purged": 0}
     for a in con.execute("SELECT * FROM actions WHERE status='pending'").fetchall():
+        con.commit()                 # never hold the database while asking Sonarr/Radarr
         arr = ctx.arrs.get(a["service"])
         if not arr:
             continue
@@ -1040,6 +1040,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
     for a in con.execute("SELECT * FROM actions WHERE (status IN ('replaced','superseded') OR "
                          "(status='needs_attention' AND stage='searched')) AND new_path IS NOT NULL "
                          "AND imported IS NULL").fetchall():
+        con.commit()             # never hold the database while asking Sonarr/Radarr
         f = con.execute("SELECT verdict, deep_at, probe_at, hash_at, size, mtime, deep_detail, probe_detail "
                         "FROM files WHERE pkey=?", (key_of(a["new_path"] or ""),)).fetchone()
         arrived = a["arrived_at"] or a["updated"] or 0
@@ -1081,6 +1082,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
     cutoff = now() - 86400 * rc["quarantine_days"]
     for a in con.execute("SELECT * FROM actions WHERE status IN ('verified','superseded') "
                          "AND quarantine_path IS NOT NULL AND imported IS NULL").fetchall():
+        con.commit()             # never hold the database while asking Sonarr/Radarr
         if a["status"] == "verified":
             ok = a["verified_at"] is not None and a["verified_at"] < cutoff
             good = a

@@ -18,6 +18,9 @@
   release page, and only on a site you've allowed (it asks the first time); otherwise it copies the release
   name for you to search. It only reads: nothing is blocklisted, sent or changed, and the download link
   (which holds your indexer key) is never used.
+- **Opening FrameMedic while a scan runs.** The window no longer fails with "database is locked" when a
+  scan is running: opening the database only needs to wait when it's being upgraded (and then it says so
+  and offers to try again), and a scan saves its progress after every check instead of every 20.
 - **Keys stay with their address.** Every API key and token is only ever sent to the address it was saved
   for. If you change a connection's address, FrameMedic asks for its key again instead of sending the old
   one to the new address. A key and its address are saved together.

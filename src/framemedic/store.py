@@ -1,6 +1,7 @@
 """SQLite database: every file checked, every replacement made, every run."""
 from __future__ import annotations
 
+import re
 import sqlite3
 
 from . import paths
@@ -49,10 +50,29 @@ _MIGRATIONS = {
 }
 
 
+SCHEMA_VERSION = 6          # the last one-off repair below
+
+
+def _up_to_date(con) -> bool:
+    """True when every table, index and column exists and every repair is done: opening then needs no write
+    lock, so the window and background checks open while a run is saving (they used to wait for it)."""
+    names = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+    if any(n not in names for n in re.findall(r"IF NOT EXISTS (\w+)", SCHEMA)):
+        return False
+    for table, cols in _MIGRATIONS.items():
+        have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        if any(name not in have for name, _ in cols):
+            return False
+    return con.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION
+
+
 def connect(path: str | None = None) -> sqlite3.Connection:
     con = sqlite3.connect(path or paths.db_file(), timeout=30, check_same_thread=False)
     con.row_factory = sqlite3.Row
-    con.execute("PRAGMA journal_mode=WAL")
+    if con.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+        con.execute("PRAGMA journal_mode=WAL")
+    if _up_to_date(con):
+        return con
     con.executescript(SCHEMA)
     # one connection at a time decides and applies upgrades (several FrameMedic processes may open at once)
     con.execute("BEGIN IMMEDIATE")
