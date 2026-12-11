@@ -43,7 +43,8 @@ _EXTS = ("mkv", "mp4", "m4v", "avi", "ts", "m2ts", "mts", "wmv", "mov", "webm", 
          "partial", "tmp", "exe", "dll", "log", "db", "json", "html", "pdf", "zip", "py")
 _EXT_RE = re.compile(r"\.(%s)(?![A-Za-z0-9])" % "|".join(_EXTS), re.I)
 _ILLEGAL = set('<>:"|?*\r\n')                     # never in a Windows file or folder name
-_WIN_START = re.compile(r'(?<![A-Za-z0-9])([A-Za-z]:)(?=[\\/])|(\\\\[^\\<>:"|?*\r\n\s]+)(?=\\|\s|$)')
+_WIN_START = re.compile(r'(?<![A-Za-z0-9])([A-Za-z]:)(?=[\\/])|(\\\\[^\\<>:"|?*\r\n\s]+)(?=[\\\s"\')\],;]|$)'
+                        r'|(?<![\w:/])(//[A-Za-z0-9][A-Za-z0-9._-]*)(?=/)')
 _POSIX_START = re.compile(r'(?:(?<=^)|(?<=[\s\'"(\[=]))/(?=[A-Za-z0-9._ -]+/)')
 _URL = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]{1,15}://[^\s\"'<>]+")
 _IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)")
@@ -93,7 +94,8 @@ class Deidentifier:
     def _dictionary(self, values, kind: str) -> list[tuple[re.Pattern, str]]:
         out = []
         for v in sorted({v.strip() for v in values if isinstance(v, str)}, key=len, reverse=True):
-            if len(v) < 3 or v.lower() in _KEEP or v.lower() in ("sonarr", "radarr", "plex", "jellyfin", "emby"):
+            if len(v) < 2 or v.isdigit() or v.lower() in _KEEP or \
+                    v.lower() in ("sonarr", "radarr", "plex", "jellyfin", "emby"):
                 continue
             out.append((re.compile(r"(?<![\w])%s(?![\w])" % re.escape(v), re.I), self.token(kind, v)))
         return out
@@ -144,8 +146,10 @@ class Deidentifier:
                 if i < len(parts) - 1:
                     out.append(sep + self._component(part, last=False))
                     continue
-                m = _EXT_RE.search(part)
-                if m and m.end() < len(part):          # a known file type ends the name; the rest is the message
+                m = None
+                for m in _EXT_RE.finditer(part):       # the last known file type ends the name; the rest is the message
+                    pass
+                if m and m.end() < len(part):
                     out.append(sep + self._component(part[:m.end()], last=True))
                     out.append(part[m.end():])
                 else:
@@ -164,7 +168,7 @@ class Deidentifier:
                 out.append(root.upper())
                 node = self.tree.get(root.lower())
             else:
-                unc = m.group(2)
+                unc = (m.group(2) or m.group(3)).replace("/", "\\")
                 server, _, share = unc[2:].partition("\\")
                 out.append("\\\\" + self.token("server", server) + ("\\" + self._component(share, False) if share
                                                                      else ""))
@@ -197,7 +201,7 @@ class Deidentifier:
             port = f":{u.port}" if u.port else ""
         except ValueError:
             return "<server>"
-        return f"{u.scheme}://{self.token('server', host) if host else '<server>'}{port}"
+        return f"{u.scheme}://{self.token('server', host) if host else '<server>'}"
 
     def _ip(self, m: re.Match) -> str:
         v = m.group(0)
@@ -343,6 +347,23 @@ def deidentifier_for(s: dict, con=None) -> Deidentifier:
                         computer=os.environ.get("COMPUTERNAME", ""))
 
 
+# the values the summary shows as they are; anything else (an imported database can hold any text) is "other"
+_VERDICTS = {"ok", "suspect", "corrupt", "pending", "error", "ignored", "drm", "not checked", "unreadable"}
+_STATUSES = {"pending", "in_progress", "replaced", "verified", "superseded", "purged", "restored", "rolled_back",
+             "resolved", "needs_attention", "failed", "held"}
+_RUN_MODES = {"replace", "report", "quick", "deep", "full", "checksums", "sample"}
+_RUN_STATUSES = {"", "running", "completed", "stopped", "interrupted", "paused", "failed"}
+_DRIVE_STATUSES = {"healthy", "warning", "failing", "unknown", "error"}
+
+
+def _counted(con, sql: str, allowed: set) -> list[tuple[str, int]]:
+    out: dict[str, int] = {}
+    for v, n in con.execute(sql):
+        k = v if v in allowed else "other"
+        out[k] = out.get(k, 0) + n
+    return sorted(out.items())
+
+
 def _summary(s: dict, con, d: Deidentifier, deidentified: bool) -> str:
     from . import proc, updater
     show = d.line if deidentified else d.secrets_only
@@ -363,14 +384,17 @@ def _summary(s: dict, con, d: Deidentifier, deidentified: bool) -> str:
     if con is not None:
         try:
             lines.append(f"Files: {con.execute('SELECT COUNT(*) FROM files').fetchone()[0]}")
-            for v, n in con.execute("SELECT COALESCE(verdict,'not checked'), COUNT(*) FROM files GROUP BY 1"):
+            for v, n in _counted(con, "SELECT COALESCE(verdict,'not checked'), COUNT(*) FROM files GROUP BY 1",
+                                 _VERDICTS):
                 lines.append(f"  {v}: {n}")
             lines.append("Replacements:")
-            for st, n in con.execute("SELECT status, COUNT(*) FROM actions GROUP BY status"):
+            for st, n in _counted(con, "SELECT status, COUNT(*) FROM actions GROUP BY status", _STATUSES):
                 lines.append(f"  {st}: {n}")
             lines.append(f"Database version: {con.execute('PRAGMA user_version').fetchone()[0]}")
             lines.append("Last runs:")
             for r in con.execute("SELECT started, ended, mode, status, stats FROM runs ORDER BY id DESC LIMIT 10"):
+                mode = r["mode"] if r["mode"] in _RUN_MODES else "other"
+                status = (r["status"] or "") if (r["status"] or "") in _RUN_STATUSES else "other"
                 try:
                     st = json.loads(r["stats"] or "{}")
                 except ValueError:
@@ -378,13 +402,15 @@ def _summary(s: dict, con, d: Deidentifier, deidentified: bool) -> str:
                 nums = ", ".join(f"{k} {v}" for k, v in st.items() if isinstance(v, (int, float))
                                  and not isinstance(v, bool))
                 took = f"{((r['ended'] or r['started']) - r['started']) / 60:.0f} min" if r["started"] else "?"
-                started = datetime.datetime.fromtimestamp(r["started"]).strftime("%Y-%m-%d %H:%M") \
-                    if r["started"] else "?"
-                lines.append(show(f"  {started}  {r['mode']}  {r['status'] or ''}  {took}  {nums}"))
+                started = datetime.datetime.fromtimestamp(r["started"]).strftime(
+                    "%Y-%m-%d" if deidentified else "%Y-%m-%d %H:%M") if r["started"] else "?"
+                lines.append(show(f"  {started}  {mode}  {status}  {took}  {nums}"))
             lines.append("Drives:")
             for r in con.execute("SELECT disk, model, status FROM drive_health WHERE id IN "
                                  "(SELECT MAX(id) FROM drive_health GROUP BY disk)"):
-                lines.append(show(f"  {r['disk']}: {r['model'] or '?'}: {r['status'] or '?'}"))
+                status = r["status"] if r["status"] in _DRIVE_STATUSES else "other"
+                model = "" if deidentified else f"{r['model'] or '?'}: "
+                lines.append(show(f"  {r['disk']}: {model}{status}"))
         except sqlite3.Error as e:
             lines.append(f"Database: couldn't be read ({e})")
     return "\n".join(lines) + "\n"
@@ -397,7 +423,7 @@ README = """FrameMedic logs, exported {when} from FrameMedic {version}.
 Inside:
   summary.txt     version, Windows, tools, counts and the last runs
   settings.json   your settings{settings_note}
-  logs/           FrameMedic's activity logs (the last 30 days) and its deletion log
+  logs/           FrameMedic's activity logs (the last 30 days){deletions}
 
 API keys and tokens were removed from everything. Nothing was sent anywhere: share this file only if you
 want to, for example by attaching it to a GitHub issue.
@@ -439,7 +465,8 @@ def export(folder: str | None = None, deidentified: bool = True) -> str:
         log_dir = paths.log_dir()
         for n in sorted(os.listdir(log_dir)) if os.path.isdir(log_dir) else []:
             p = os.path.join(log_dir, n)
-            if (n.startswith("framemedic.log") or n.startswith("deletions.log")) and os.path.isfile(p):
+            if (n.startswith("framemedic.log") or (n.startswith("deletions.log") and not deidentified)) \
+                    and os.path.isfile(p):
                 with open(p, encoding="utf-8", errors="replace") as f:
                     logs.append((n, clean(f.read())))
         settings_text = (json.dumps(d.value(s), indent=1) if deidentified
@@ -450,7 +477,8 @@ def export(folder: str | None = None, deidentified: bool = True) -> str:
             con.close()
     readme = README.format(when=f"{datetime.datetime.now():%Y-%m-%d %H:%M}", version=__version__,
                            kind=KIND_TEXT[deidentified],
-                           settings_note=" (de-identified)" if deidentified else "")
+                           settings_note=" (de-identified)" if deidentified else "",
+                           deletions="" if deidentified else " and its deletion log")
     base = free_path(folder, deidentified)
     stem, ext = os.path.splitext(base)
     n = 1

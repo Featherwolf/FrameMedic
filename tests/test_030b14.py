@@ -150,5 +150,99 @@ class TestOneStepOrNothing(_Home):
         self.assertIn('if a.cmd == "update":', csrc[csrc.index("def main("):])
 
 
+class TestAServersAnswerNeverReachesAMessage(_Home):
+    def test_http_errors_carry_only_the_status(self):
+        import io
+        import urllib.error
+        body = io.BytesIO(b'{"message": "WWW-Authenticate: Negotiate YIIGhgYJKoZIhvcSAQICAQBuggZ1MIIGcaADAgEFoQ"}')
+        err = urllib.error.HTTPError("http://h/api", 401, "Unauthorized", {}, body)
+        with mock.patch.object(clients._opener, "open", side_effect=err):
+            with self.assertRaises(clients.ApiError) as cm:
+                clients.http_json("GET", "http://h/api/v3/series", {"X-Api-Key": "k" * 32})
+        self.assertEqual(str(cm.exception), "GET /api/v3/series -> HTTP 401 Unauthorized")
+
+    def test_other_authorization_schemes(self):
+        out = clients.scrub_credentials("proxy said Authorization: Negotiate YIIGhgYJKoZIhvcSAQICAQBuggZ1 then ok")
+        self.assertNotIn("YIIGhgYJKoZIhvcSAQICAQBuggZ1", out)
+
+    def test_release_titles_are_never_kept(self):
+        arr = clients.Arr("sonarr", "http://h:8989", "k" * 32)
+        with mock.patch.object(arr, "call"):
+            msg = arr.mark_failed({"id": 7, "sourceTitle": "Show.S01E01.kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"})
+        self.assertNotIn("Show", msg)
+        self.assertNotIn("kkkk", msg)
+
+    def test_the_summary_shows_only_known_values(self):
+        con = store.connect()
+        _KEEP.append(con)
+        con.execute("INSERT INTO files(pkey, path, verdict) VALUES('a', 'a.mkv', 'Bearer eyJhbGciOiJIUzI1NiJ9xyz')")
+        con.execute("INSERT INTO files(pkey, path, verdict) VALUES('b', 'b.mkv', 'ok')")
+        con.commit()
+        con.close()
+        out = tempfile.mkdtemp(prefix="fm-b14-x-")
+        for deid in (True, False):
+            p = diagnostics.export(out, deidentified=deid)
+            with zipfile.ZipFile(p) as z:
+                summary = z.read("summary.txt").decode("utf-8")
+            self.assertNotIn("eyJhbGciOiJIUzI1NiJ9", summary)
+            self.assertIn("other: 1", summary)
+
+
+class TestToolPathsAreFullPaths(_Home):
+    def test_a_relative_location_is_never_used(self):
+        here = tempfile.mkdtemp(prefix="fm-b14-t-")
+        os.makedirs(os.path.join(here, "bin"))
+        with open(os.path.join(here, "bin", "ffmpeg.exe" if os.name == "nt" else "ffmpeg"), "wb") as f:
+            f.write(b"x")
+        old = os.getcwd()
+        os.chdir(here)
+        try:
+            self.assertEqual(proc.resolve_configured("ffmpeg", r".\bin"), "")
+            rep = proc.tool_report({"ffmpeg": r".\bin"}, check_versions=False)
+            self.assertIn("isn't a full path", rep["ffmpeg"]["custom_problem"])
+        finally:
+            os.chdir(old)
+
+    def test_the_command_line_saves_a_full_path(self):
+        from framemedic import cli
+        here = tempfile.mkdtemp(prefix="fm-b14-t2-")
+        os.makedirs(os.path.join(here, "bin"))
+        with open(os.path.join(here, "bin", "ffmpeg.exe" if os.name == "nt" else "ffmpeg"), "wb") as f:
+            f.write(b"x")
+        old = os.getcwd()
+        os.chdir(here)
+        try:
+            with mock.patch("builtins.print"), mock.patch.object(proc, "tool_report", return_value={}):
+                try:
+                    cli.cmd_tools(mock.Mock(set=[r"ffmpeg=.\bin"], clear=[]))
+                except SystemExit:
+                    pass
+        finally:
+            os.chdir(old)
+        saved = settings.load()["tools"]["ffmpeg"]
+        self.assertTrue(os.path.isabs(saved), saved)
+
+
+class TestTheSharedKindKeepsLess(_Home):
+    def test_no_deletion_log_ports_or_exact_times_and_more_names(self):
+        from framemedic import paths
+        os.makedirs(paths.log_dir(), exist_ok=True)
+        with open(os.path.join(paths.log_dir(), "deletions.log"), "w", encoding="utf-8") as f:
+            f.write("DELETED x\n")
+        out = tempfile.mkdtemp(prefix="fm-b14-e-")
+        p = diagnostics.export(out)
+        with zipfile.ZipFile(p) as z:
+            self.assertNotIn("logs/deletions.log", z.namelist())
+        p = diagnostics.export(out, deidentified=False)
+        with zipfile.ZipFile(p) as z:
+            self.assertIn("logs/deletions.log", z.namelist())
+        d = diagnostics.Deidentifier(names=["4K"])
+        line = d.line('see //nas/Media/x.mkv and "\\\\nas2" at http://h:8989; '
+                      r"E:\Dl\Show.mkv.Secret Name.mkv: bad; library 4K is offline")
+        for leak in ("nas/", "nas2", ":8989", "Secret Name", " 4K "):
+            self.assertNotIn(leak, line)
+        self.assertIn(": bad", line)
+
+
 if __name__ == "__main__":
     unittest.main()

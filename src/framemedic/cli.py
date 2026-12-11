@@ -217,6 +217,7 @@ def cmd_tools(a):
         name, _, path = item.partition("=")
         if name not in proc.TOOLS or not path:
             sys.exit(f"use --set NAME=PATH with NAME one of {', '.join(proc.TOOLS)}")
+        path = os.path.abspath(os.path.expandvars(os.path.expanduser(path.strip().strip('"'))))   # saved in full
         if not proc.resolve_configured(name, path):
             sys.exit(f"{name}.exe isn't at {path} (or in its folder / 'bin' folder)")
         s["tools"][name] = path
