@@ -25,6 +25,8 @@ jobs:
 
       - name: Build and test the app
         shell: pwsh
+        env:
+          FRAMEMEDIC_TEST_VAULT: "1"      # a throwaway runner: the Credential Manager test can run here
         run: ./build.ps1
 
       - name: Upload unsigned app
@@ -118,6 +120,7 @@ jobs:
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:TAG @files --clobber
+            if ($env:TAG -match '-') { gh release edit $env:TAG --prerelease } else { gh release edit $env:TAG --prerelease=false }
           } else {
             $pre = @(); if ($env:TAG -match '-') { $pre = @('--prerelease') }
             gh release create $env:TAG @files @pre --title "FrameMedic $($env:TAG.TrimStart('v'))" --notes-file release-notes.md

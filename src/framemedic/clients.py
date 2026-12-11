@@ -54,7 +54,8 @@ def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 
     except ApiError:
         raise
     except urllib.error.HTTPError as e:
-        detail = _redact(e.read()[:300].decode("utf-8", "replace"), headers)
+        # redact the whole answer first, then shorten it (a key cut in half couldn't be found)
+        detail = _redact(e.read(65536).decode("utf-8", "replace"), headers)[:300]
         raise ApiError(f"{where} -> HTTP {e.code}: {detail}", e.code) from None
     except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
         reason = _redact(str(getattr(e, "reason", e)), headers)
@@ -127,17 +128,27 @@ class Arr:
             self._queue = {x[field] for x in recs if x.get(field)}
         return self._queue
 
+    def file_record(self, file_id: int) -> dict | None:
+        """The episode/movie file record by id, or None if it no longer exists (raises ApiError otherwise)."""
+        try:
+            return self.call("GET", f"/{'episodefile' if self.kind == 'sonarr' else 'moviefile'}/{int(file_id)}")
+        except ApiError as e:
+            if e.status == 404:
+                return None
+            raise
+
     def match(self, path: str) -> dict | None:
         """The Sonarr episode file / Radarr movie file at local `path`, or None."""
         k = key_of(path)
         if self.kind == "sonarr":
-            best = None
-            for s in self.series():
-                sp = key_of(self.to_local(s["path"])) + os.sep
-                if k.startswith(sp) and (best is None or len(sp) > len(key_of(self.to_local(best["path"])))):
-                    best = s
-            if not best:
+            matches = [s for s in self.series() if k.startswith(key_of(self.to_local(s["path"])) + os.sep)]
+            if not matches:
                 return None
+            deepest = max(len(key_of(self.to_local(s["path"]))) for s in matches)
+            best_all = [s for s in matches if len(key_of(self.to_local(s["path"]))) == deepest]
+            if len(best_all) > 1:             # two series in the same folder: can't tell which
+                return {"ambiguous": True, "label": best_all[0]["title"]}
+            best = best_all[0]
             sid = best["id"]
             if sid not in self._epfiles:
                 self._epfiles[sid] = self.call("GET", "/episodefile", seriesId=sid)

@@ -178,7 +178,14 @@ class UpdateDialog(QDialog):
             self.text.setText("A scan is running. Stop it first (its progress is saved), then install.")
             return
         if self.chosen and not updater.is_newer(self.info["version"]):
-            # going back: don't offer the version being left straight back as an update
+            # going back: older versions don't know scan-only connections, plain folders or the newer rules
+            # for deleting quarantined files, so they start in Report only (they respect it), and the
+            # version being left isn't offered straight back as an update
+            from .. import settings as settings_mod
+            s = settings_mod.load()
+            if s["mode"] != "report":
+                s["mode"] = "report"
+                settings_mod.save(s)
             updater.skip_version(__version__)
         if self.kind == "setup":
             try:

@@ -168,20 +168,77 @@ def library_roots(s: dict) -> dict[str, str]:
     return roots
 
 
+def _real(p: str) -> str:
+    """A folder's real location (links, junctions and mapped paths resolved), for comparing folders."""
+    try:
+        p = os.path.realpath(p)
+    except OSError:
+        pass
+    return os.path.normcase(os.path.normpath(os.path.abspath(p)))
+
+
+def _inside(a: str, b: str) -> bool:
+    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+
+def all_roots(s: dict) -> list[tuple[str, str]]:
+    """(folder, connection id or "") for every enabled library folder, duplicates included."""
+    out = []
+    for c in s["connections"]:
+        if c.get("enabled", True):
+            for lib in c.get("libraries", []):
+                if lib.get("enabled", True) and (lib.get("local") or lib.get("path")):
+                    out.append((os.path.normpath(lib.get("local") or lib["path"]), c["id"]))
+    for f in s.get("folders", []):
+        if f.get("enabled", True) and f.get("path"):
+            out.append((os.path.normpath(f["path"]), ""))
+    return out
+
+
+def owner_of(s: dict, path: str) -> str:
+    """The connection that may act on a file, decided from today's folders. If any library folder the file
+    is in isn't connected (scan only, or a plain folder), "": it's never sent to Sonarr/Radarr."""
+    by_id = {c["id"]: c for c in s["connections"]}
+    k = os.path.normcase(os.path.normpath(path))
+    hits = [(r, cid) for r, cid in all_roots(s) if _inside(k, os.path.normcase(r))]
+    if not hits or any(not cid or not connected(by_id.get(cid)) for _r, cid in hits):
+        return ""
+    deepest = max(len(r) for r, _ in hits)
+    owners = {cid for r, cid in hits if len(r) == deepest}
+    return owners.pop() if len(owners) == 1 else ""
+
+
+def folder_overlap(s: dict, path: str, skip_conn: str | None = None) -> str | None:
+    """Why `path` can't be added as a library folder (it overlaps one already scanned, or holds the
+    quarantine folder), or None. skip_conn: the connection being edited."""
+    p = _real(path)
+    for r, cid in all_roots(s):
+        if skip_conn is not None and cid == skip_conn:
+            continue
+        o = _real(r)
+        if _inside(p, o) or _inside(o, p):
+            return f"It overlaps {r}, which is already scanned. Each folder can belong to only one library."
+    rc = s["replace"]
+    if rc.get("quarantine_location") == "folder" and rc.get("quarantine_folder"):
+        if _inside(_real(rc["quarantine_folder"]), p):
+            return "It contains the quarantine folder; Sonarr/Radarr would see quarantined files there."
+    return None
+
+
 def quarantine_folder_problem(s: dict, folder: str) -> str | None:
     """Why a folder can't be the quarantine folder, or None. Not a drive's top level, not inside a library
-    folder (Sonarr/Radarr would see the files) and not containing one."""
+    folder (Sonarr/Radarr would see the files) and not containing one. Links and junctions are resolved."""
     if not folder:
         return "Choose a folder."
-    f = os.path.normcase(os.path.normpath(os.path.abspath(folder)))
+    f = _real(folder)
     drive, rest = os.path.splitdrive(f)
     if not rest.strip("\\/"):
         return "Choose a folder, not the top of a drive."
-    for r in library_roots(s):
-        lib = os.path.normcase(os.path.normpath(os.path.abspath(r)))
-        if f == lib or f.startswith(lib + os.sep):
+    for r, _cid in all_roots(s):
+        lib = _real(r)
+        if _inside(f, lib):
             return f"It's inside the library folder {r}; Sonarr/Radarr would see the quarantined files there."
-        if lib.startswith(f + os.sep):
+        if _inside(lib, f):
             return f"It contains the library folder {r}."
     return None
 

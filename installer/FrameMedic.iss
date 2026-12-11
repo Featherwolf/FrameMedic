@@ -153,5 +153,8 @@ begin
       Params := Params + ' --all';
     { Removes the nightly scheduled task (and, with --all, the data folder and saved keys). }
     Exec(ExpandConstant('{app}\FrameMedic.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if RemoveData and (ResultCode <> 0) and not UninstallSilent then
+      MsgBox('Some of FrameMedic''s files couldn''t be removed (they may be in use). Delete the FrameMedic ' +
+        'folder in %LOCALAPPDATA% by hand if you want them gone.', mbInformation, MB_OK);
   end;
 end;

@@ -47,10 +47,13 @@ def notes_since(last_seen: str | None, current: str = __version__, text: str | N
     install). A beta shows the notes of the version it leads up to."""
     secs = sections(text)
     cur = _core(current)
+    this = [s for s in secs if _core(s[0]) == cur][:1]
     if not last_seen:
-        return [s for s in secs if _core(s[0]) == cur][:1]
+        return this
     seen = _core(last_seen)
-    return [s for s in secs if seen < _core(s[0]) <= cur]
+    since = [s for s in secs if seen < _core(s[0]) <= cur]
+    # from one beta to the next, or from a beta to its final release: this version's notes
+    return since or (this if last_seen != current else [])
 
 
 def as_markdown(secs: list[tuple[str, str]]) -> str:

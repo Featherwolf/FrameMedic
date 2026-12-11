@@ -60,8 +60,12 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
   it, and Sonarr/Radarr only delete a record whose file is already safe in quarantine. Restore it with
   one click. A quarantined original is deleted only after its replacement arrived, passed a check made
   after it arrived, and the quarantine period (14 days by default) has passed since then; never while
-  the safety brake is on. Every permanent deletion is written to a **deletion log** (Replacements >
-  Deletion log) with what was deleted, when and why.
+  the safety brake is on, and only while the replacement is still there and good. Every permanent
+  deletion is written to a **deletion log** (Replacements > Deletion log) with what was deleted, when
+  and why.
+- **Folders you didn't connect stay yours.** A file in a folder that isn't connected to Sonarr/Radarr
+  (or inside one) is never sent to them, and moves to a quarantine folder on another drive never
+  overwrite anything or remove an original that changed.
 - **Limits and brakes.**
   - A cap on replacements per night.
   - Nothing that's already downloading is touched.
@@ -173,7 +177,7 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
 | Result | When |
 |---|---|
 | **Corrupt** | ffprobe can't make sense of a file it can read; no video stream; no or too-short duration; zero-filled data; a sample decodes nothing (even after retrying with the decoder primed); the data stops well before its stated length; or the decode errors across all samples reach the corrupt threshold (default 20) |
-| **Suspect** | errors reach the suspect threshold (default 5); a sample decodes too few frames compared with the file's own norm; a decode timed out; no audio track; Plex couldn't analyse it; shorter than Sonarr/Radarr's runtime suggests (reported only); black or frozen picture, or silent audio, in most samples; or its checksum changed although the file wasn't modified |
+| **Suspect** | errors reach the suspect threshold (default 5); a sample decodes too few frames compared with the file's own norm; a decode timed out; no audio track; Plex couldn't analyse it; shorter than Sonarr/Radarr's runtime suggests (reported only); the audio stops well before the picture; black or frozen picture, or silent audio, in most samples; or its checksum changed although the file wasn't modified |
 | **OK** | none of the above |
 
 Every threshold can be changed in Settings. The deep check samples about a minute of each file;
@@ -253,8 +257,9 @@ Settings, results and the scheduled task are kept. After an update, *What's new*
 since the version you had.
 
 **Going back.** About > **Install another version** lists every published version with its notes and
-installs the one you pick the same verified way. Your settings and results are kept, and the version
-you left isn't offered again as an update (a newer one is).
+installs the one you pick the same verified way. Your settings and results are kept. Going back
+switches FrameMedic to Report only first (older versions don't know the newer safety rules), and the
+version you left isn't offered again as an update (a newer one is).
 
 **Beta versions.** New versions are first published as betas (pre-releases) for testing. They're
 offered only if you tick **Include beta versions** in Settings > Updates.

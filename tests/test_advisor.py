@@ -43,7 +43,10 @@ class TestFindings(_HomeCase):
         self.assertEqual(found[0]["level"], "problem")
 
     def test_key_saved_and_corrupt_waiting(self):
-        credstore.set_connection_key("c1", "k")
+        # a saved key, without touching the real Windows Credential Manager
+        from unittest import mock
+        patcher = mock.patch.object(credstore, "connection_key", lambda cid: "k" if cid == "c1" else "")
+        patcher.start()
         try:
             s = settings.load()
             ctx = engine.Context(s)
@@ -54,7 +57,7 @@ class TestFindings(_HomeCase):
             self.assertIn("tip", self.levels(found, "3 corrupt file(s) are waiting"))
             self.assertIn("problem", self.levels(found, "reports it's failing"))
         finally:
-            credstore.delete_secret("conn:c1")
+            patcher.stop()
 
 
 class TestTiming(_HomeCase):

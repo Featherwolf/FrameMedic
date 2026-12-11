@@ -96,37 +96,48 @@ def junk_kind(name: str, cfg: dict) -> str | None:
     return None
 
 
-def walk_roots(cfg: dict, junk: list | None = None):
-    """Yield (root, path, size, mtime) for every video file; append junk files to `junk`."""
+def walk_roots(cfg: dict, junk: list | None = None, failed: list | None = None):
+    """Yield (root, path, size, mtime) for every video file; append junk files to `junk` and folders that
+    couldn't be read to `failed`. A folder that is itself another library folder is left to that one,
+    so every file belongs to the innermost library folder it's in."""
     exts = {e.lower() for e in cfg["checks"]["extensions"]}
     skips = [s.lower() for s in cfg["checks"]["skip_name_contains"]]
     # never scan quarantine (a library folder can be a whole drive, or contain the chosen folder)
     qname = cfg["replace"]["quarantine_dirname"].lower()
     qdirs = {os.path.normcase(os.path.normpath(q)) for q in quarantine_dirs(cfg)}
-    for root in cfg["general"]["roots"]:
+    roots = list(cfg["general"]["roots"])
+    other_roots = {os.path.normcase(os.path.normpath(r)) for r in roots}
+    for root in roots:
         stack = [root]
         while stack:
             d = stack.pop()
             try:
                 with os.scandir(d) as it:
-                    for e in it:
-                        try:
-                            if e.is_dir(follow_symlinks=False):
-                                if e.name.lower() != qname and os.path.normcase(e.path) not in qdirs:
-                                    stack.append(e.path)
-                            elif os.path.splitext(e.name)[1].lower() in exts and \
-                                    not any(s in e.name.lower() for s in skips):
-                                st = e.stat()
-                                yield root, e.path, st.st_size, st.st_mtime
-                            elif junk is not None:
-                                kind = junk_kind(e.name, cfg)
-                                if kind:
-                                    st = e.stat()
-                                    junk.append((root, e.path, kind, st.st_size, st.st_mtime))
-                        except OSError:
-                            continue
+                    entries = list(it)
             except OSError as ex:
                 log.warning("cannot read folder %s: %s", d, ex)
+                if failed is not None:
+                    failed.append(d)
+                continue
+            if d != root and any(e.name == QUARANTINE_MARK for e in entries):
+                continue                      # a quarantine folder (also one used before)
+            for e in entries:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        n = os.path.normcase(os.path.normpath(e.path))
+                        if e.name.lower() != qname and n not in qdirs and n not in other_roots:
+                            stack.append(e.path)
+                    elif os.path.splitext(e.name)[1].lower() in exts and \
+                            not any(s in e.name.lower() for s in skips):
+                        st = e.stat()
+                        yield root, e.path, st.st_size, st.st_mtime
+                    elif junk is not None:
+                        kind = junk_kind(e.name, cfg)
+                        if kind:
+                            st = e.stat()
+                            junk.append((root, e.path, kind, st.st_size, st.st_mtime))
+                except OSError:
+                    continue
 
 
 def sync_inventory(con, ctx: Context) -> dict:
@@ -150,13 +161,14 @@ def sync_inventory(con, ctx: Context) -> dict:
         cfg = {**cfg, "general": {**cfg["general"],
                                   "roots": {r: c for r, c in cfg["general"]["roots"].items() if r not in offline}}}
     ctx.progress("inventory", 0, 0, "Listing library files")
-    known = {r["pkey"]: (r["size"], r["mtime"]) for r in con.execute("SELECT pkey,size,mtime FROM files")}
+    known = {r["pkey"]: (r["size"], r["mtime"], r["root"]) for r in con.execute("SELECT pkey,size,mtime,root FROM files")}
     off_keys = {r[0] for r in con.execute(
         f"SELECT pkey FROM files WHERE root IN ({','.join('?' * len(offline))})", offline)} if offline else set()
     seen, new, changed = set(), 0, 0
     ts = now()
     junk: list = []
-    for root, path, size, mtime in walk_roots(cfg, junk):
+    failed: list = []
+    for root, path, size, mtime in walk_roots(cfg, junk, failed):
         k = key_of(path)
         seen.add(k)
         old = known.get(k)
@@ -172,9 +184,13 @@ def sync_inventory(con, ctx: Context) -> dict:
                            hash_detail=NULL, meta_status=NULL, meta_detail=NULL WHERE pkey=?""",
                         (path, root, size, mtime, ts, k))
             changed += 1
+        elif old[2] != root:                  # library folders changed: the file belongs to another one now
+            con.execute("UPDATE files SET root=? WHERE pkey=?", (root, k))
         if len(seen) % 2000 == 0:
             ctx.progress("inventory", len(seen), 0, f"Listing library files ({len(seen):,})")
-    gone = [k for k in known if k not in seen and k not in off_keys]
+    # files in folders that couldn't be read this time aren't gone
+    unread = tuple(key_of(d).rstrip("\\/") + os.sep for d in failed)
+    gone = [k for k in known if k not in seen and k not in off_keys and not (unread and k.startswith(unread))]
     if known and len(gone) > max(500, 0.2 * len(known)):
         log.warning("%d known files are missing (%.0f%%) - not forgetting them this run", len(gone),
                     100 * len(gone) / len(known))
@@ -187,7 +203,7 @@ def sync_inventory(con, ctx: Context) -> dict:
                     [(key_of(p), p, r, kind, sz, mt, first.get(key_of(p), ts)) for r, p, kind, sz, mt in junk])
     con.commit()
     stats = {"files": len(seen), "new": new, "changed": changed, "gone": len(gone), "junk": len(junk),
-             "walk_seconds": round(now() - t0), "offline": offline}
+             "walk_seconds": round(now() - t0), "offline": offline, "unreadable_folders": len(failed)}
     log.info("inventory: %(files)d files, %(new)d new, %(changed)d changed, %(gone)d gone (%(walk_seconds)ds)", stats)
     return stats
 
@@ -520,7 +536,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                                           "AND hash_at < ?" + s_where + " ORDER BY hash_at", (verify_cut, *s_params))]
 
     phases = [
-        ("probe", lambda: q("SELECT pkey FROM files WHERE probe_status IS NULL AND (queued='rechecking' OR "
+        ("probe", lambda: q("SELECT pkey FROM files WHERE (probe_status IS NULL OR (probe_status='error' AND "
+                            f"probe_at < {now() - 6 * 3600})) AND (queued='rechecking' OR "
                             "(mtime<? AND (mtime>=? OR plex_flag IS NOT NULL)))", (agecut, newcut)), True),
         ("deep", lambda: deep_queue(True), True),
         ("hash", lambda: hash_queue(True), True),
@@ -691,26 +708,94 @@ def quarantine_dirs(cfg) -> list[str]:
     return out
 
 
+QUARANTINE_MARK = ".framemedic-quarantine"
+
+
+class SourceNotRemoved(OSError):
+    """The copy reached quarantine but the original is still in the library. identical: the original is
+    unchanged (so the quarantine copy is just a duplicate)."""
+
+    def __init__(self, msg: str, identical: bool):
+        super().__init__(msg)
+        self.identical = identical
+
+
+def mark_quarantine_dir(cfg, qpath: str) -> None:
+    """Create the folders a quarantined file goes in, marking the quarantine folder and its dated folder as
+    FrameMedic's: scans skip marked folders, and tidying up only touches marked ones."""
+    norm = os.path.normcase(os.path.abspath(qpath))
+    for qd in quarantine_dirs(cfg):
+        base = os.path.normcase(os.path.abspath(qd))
+        if not norm.startswith(base + os.sep):
+            continue
+        parts = os.path.relpath(qpath, qd).split(os.sep)
+        top = os.path.join(*parts[:2]) if parts[0] == "junk" and len(parts) > 2 else parts[0]
+        for d in (qd, os.path.join(qd, top)):
+            os.makedirs(d, exist_ok=True)
+            m = os.path.join(d, QUARANTINE_MARK)
+            if not os.path.exists(m):
+                with open(m, "w", encoding="utf-8") as fh:
+                    fh.write("FrameMedic quarantine. Restore files from FrameMedic's Replacements page.\n")
+        break
+    os.makedirs(os.path.dirname(qpath), exist_ok=True)
+
+
 def safe_move(src: str, dst: str) -> None:
-    """Move a file. On the same drive it's a rename; across drives the copy is written under a temporary
-    name, its size checked, renamed into place, and only then is the source removed."""
+    """Move a file, never overwriting anything. On the same drive it's a rename. Across drives the copy is
+    written under a temporary name and its size checked, then published (failing if something appeared
+    at the destination meanwhile), and the original is removed only if it's unchanged.
+    Raises SourceNotRemoved if the copy was published but the original is still there."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if os.path.exists(dst):
-        raise OSError(f"already exists: {dst}")
+        raise FileExistsError(f"already exists: {dst}")
     try:
-        os.rename(src, dst)
+        os.rename(src, dst)                   # Windows never overwrites with rename
         return
     except OSError as e:
         if getattr(e, "winerror", None) != 17 and e.errno != 18:      # ERROR_NOT_SAME_DEVICE / EXDEV
             raise
     import shutil
+    before = os.stat(src)
     tmp = dst + ".partial"
-    shutil.copy2(src, tmp)
-    if os.path.getsize(tmp) != os.path.getsize(src):
-        os.remove(tmp)
-        raise OSError(f"copy to {dst} came out the wrong size")
-    os.replace(tmp, dst)
-    os.remove(src)
+    try:
+        shutil.copy2(src, tmp)
+        if os.path.getsize(tmp) != before.st_size:
+            raise OSError(f"the copy to {dst} came out the wrong size")
+        os.rename(tmp, dst)                   # fails if something appeared at dst during the copy
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        after = os.stat(src)
+    except FileNotFoundError:
+        return                                # the original went away meanwhile: the copy is all there is
+    if after.st_size != before.st_size or abs(after.st_mtime - before.st_mtime) > 1:
+        raise SourceNotRemoved(f"{src} changed while it was being copied; both copies were kept", False)
+    try:
+        os.remove(src)
+    except OSError as e:
+        raise SourceNotRemoved(f"copied to quarantine, but {src} couldn't be removed ({e.strerror})", True) from None
+
+
+def _move_incomplete(con, aid: int, qpath: str, e: SourceNotRemoved) -> dict:
+    """The copy reached quarantine but the original is still in the library."""
+    if e.identical:
+        try:
+            os.remove(qpath)                  # just a duplicate of the file still in the library
+        except OSError:
+            pass
+        else:
+            con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?",
+                        (f"couldn't move it ({e}); nothing was changed", now(), aid))
+            con.commit()
+            return {"outcome": "error", "note": f"couldn't move it; nothing was changed ({e})"}
+    con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
+                (f"{e}. The copy in quarantine is listed here; nothing was deleted.", now(), aid))
+    con.commit()
+    return {"outcome": "error", "note": str(e)}
 
 
 def log_deletion(path: str, why: str) -> None:
@@ -728,10 +813,29 @@ def _put_back(con, a, note_ok: str) -> str:
     """Move a quarantined original back where it was. If something already exists at the original path
     (a new copy arrived), keep the original in quarantine, visible and restorable."""
     q, orig = a["quarantine_path"], a["path"]
+    if q and os.path.exists(q + ".partial") and os.path.exists(orig):
+        try:
+            os.remove(q + ".partial")         # a copy cut off part-way; the original is still in place
+        except OSError:
+            pass
     if not q or not os.path.exists(q):
         con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?",
                     (note_ok, now(), a["id"]))
         return "rolled_back"
+    if os.path.exists(orig) and (a["stage"] or "") in ("start", "quarantining"):
+        try:
+            sq, so = os.stat(q), os.stat(orig)
+            dup = sq.st_size == so.st_size and abs(sq.st_mtime - so.st_mtime) <= 1
+        except OSError:
+            dup = False
+        if dup:                               # the move was cut off after copying: ours is the duplicate
+            try:
+                os.remove(q)
+                con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?",
+                            (note_ok + "; nothing was moved", now(), a["id"]))
+                return "rolled_back"
+            except OSError:
+                pass
     if os.path.exists(orig):
         con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
                     (note_ok + "; a file already exists at the original path, so the original copy stays in "
@@ -744,12 +848,21 @@ def _put_back(con, a, note_ok: str) -> str:
 
 
 def _record_still_there(arr, a) -> bool | None:
-    """After an uncertain delete: does Sonarr/Radarr still list the original file? None = can't tell."""
+    """After an uncertain delete: does Sonarr/Radarr still have the original file's record (by its id)?
+    None = can't tell."""
     try:
+        if a["file_id"] and hasattr(arr, "file_record"):
+            return arr.file_record(a["file_id"]) is not None
         p = arr.current_file(a["parent_id"], json.loads(a["item_ids"] or "[]"))
-    except (ApiError, ValueError):
+        return bool(p) and key_of(p) == key_of(a["path"])
+    except Exception:          # noqa: BLE001 - any failure here means "can't tell", never "deleted"
         return None
-    return bool(p) and key_of(p) == key_of(a["path"])
+
+
+def _definite_refusal(e: ApiError) -> bool:
+    """The server answered and certainly didn't act (a 4xx other than timeout/rate limit/not found).
+    A 5xx, a 404 or no answer at all may hide a delete that went through."""
+    return e.status is not None and 400 <= e.status < 500 and e.status not in (404, 408, 429)
 
 
 def recover_interrupted_replacements(con, ctx: Context) -> int:
@@ -760,6 +873,16 @@ def recover_interrupted_replacements(con, ctx: Context) -> int:
     for a in con.execute("SELECT * FROM actions WHERE status='in_progress'").fetchall():
         n += 1
         stage = a["stage"] or "start"
+        if (a["item_key"] or "").startswith("hold:"):
+            q = a["quarantine_path"]
+            if q and os.path.exists(q) and not os.path.exists(a["path"]):
+                con.execute("UPDATE actions SET status='held', stage='held', note=?, updated=? WHERE id=?",
+                            ("held in quarantine: no Sonarr/Radarr to replace it (finished after an interruption)",
+                             now(), a["id"]))
+                con.execute("DELETE FROM files WHERE pkey=?", (a["pkey"],))
+            else:
+                _put_back(con, a, "interrupted while moving it to quarantine")
+            continue
         arr = ctx.arrs.get(a["service"])
         if stage == "deleting":
             still = _record_still_there(arr, a) if arr else None
@@ -844,12 +967,20 @@ def follow_up_actions(con, ctx: Context) -> dict:
         if a["status"] == "verified":
             ok = a["verified_at"] is not None and a["verified_at"] < cutoff
             good = a
-        else:   # a bad replacement: delete the old original only once a later replacement was verified
-            good = con.execute("SELECT * FROM actions WHERE item_key=? AND status IN ('verified','purged') "
+        else:   # a bad replacement: delete the old original only once a LATER replacement was verified
+            good = con.execute("SELECT * FROM actions WHERE item_key=? AND id>? AND status IN ('verified','purged') "
                                "AND verified_at IS NOT NULL ORDER BY verified_at LIMIT 1",
-                               (a["item_key"],)).fetchone()
+                               (a["item_key"], a["id"])).fetchone()
             ok = good is not None and good["verified_at"] < cutoff
         if not ok:
+            continue
+        fine, why = _replacement_still_fine(con, good)
+        if not fine:                          # it must still be there, unchanged and good, right now
+            if why == "gone" and a["status"] == "verified":
+                con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? "
+                            "WHERE id=?", ("; the replacement has gone from the library, so the original stays "
+                                           "in quarantine", now(), a["id"]))
+            log.info("action %d: not deleting the original yet: the replacement is %s", a["id"], why)
             continue
         q = a["quarantine_path"]
         try:
@@ -868,23 +999,78 @@ def follow_up_actions(con, ctx: Context) -> dict:
     return out
 
 
+def _replacement_still_fine(con, a) -> tuple[bool, str]:
+    """Is the replacement still in the library, unchanged since it was checked, and still good?"""
+    p = a["new_path"]
+    if not p or not os.path.exists(p):
+        return False, "gone"
+    f = con.execute("SELECT verdict, size, mtime FROM files WHERE pkey=?", (key_of(p),)).fetchone()
+    try:
+        st = os.stat(p)
+    except OSError:
+        return False, "unreadable"
+    if not f or f["verdict"] != "ok":
+        return False, "not confirmed good any more"
+    if st.st_size != f["size"] or abs(st.st_mtime - (f["mtime"] or 0)) > 1:
+        return False, "changed since its check"
+    return True, ""
+
+
+def _is_link(p: str) -> bool:
+    try:
+        return os.path.islink(p) or (hasattr(os.path, "isjunction") and os.path.isjunction(p))
+    except OSError:
+        return True
+
+
+def _prune_tree(top: str) -> None:
+    """Remove empty folders under (and including) top, bottom-up, never following links or junctions.
+    The quarantine marker doesn't count as content."""
+    try:
+        entries = list(os.scandir(top))
+    except OSError:
+        return
+    for e in entries:
+        if e.is_dir(follow_symlinks=False) and not _is_link(e.path):
+            _prune_tree(e.path)
+    try:
+        left = os.listdir(top)
+    except OSError:
+        return
+    if left == [QUARANTINE_MARK]:
+        try:
+            os.remove(os.path.join(top, QUARANTINE_MARK))
+            left = []
+        except OSError:
+            pass
+    if not left:
+        try:
+            os.rmdir(top)
+        except OSError:
+            pass
+
+
 def prune_quarantine_dirs(cfg):
-    """Remove empty folders left in quarantine (never files), and only inside the dated folders FrameMedic
-    creates there: a chosen quarantine folder may hold other things."""
+    """Remove empty folders left in quarantine (never files). Only the dated folders FrameMedic created:
+    in a FrameMedic-quarantine folder, every dated folder; in a folder you chose, only marked ones."""
     import re
+    rc = cfg["replace"]
     for qd in quarantine_dirs(cfg):
-        if not os.path.isdir(qd):
+        if not os.path.isdir(qd) or _is_link(qd):
             continue
+        ours = os.path.basename(os.path.normpath(qd)).lower() == rc["quarantine_dirname"].lower()
+        tops = []
         for name in os.listdir(qd):
-            top = os.path.join(qd, name)
-            if not (re.fullmatch(r"\d{4}-\d\d-\d\d", name) or name == "junk") or not os.path.isdir(top):
+            p = os.path.join(qd, name)
+            if re.fullmatch(r"\d{4}-\d\d-\d\d", name):
+                tops.append(p)
+            elif name == "junk" and os.path.isdir(p) and not _is_link(p):
+                tops += [os.path.join(p, n) for n in os.listdir(p) if re.fullmatch(r"\d{4}-\d\d-\d\d", n)]
+        for top in tops:
+            if not os.path.isdir(top) or _is_link(top):
                 continue
-            for d, _subdirs, _files in os.walk(top, topdown=False):
-                if not os.listdir(d):
-                    try:
-                        os.rmdir(d)
-                    except OSError:
-                        pass
+            if ours or os.path.exists(os.path.join(top, QUARANTINE_MARK)):
+                _prune_tree(top)
 
 
 def brake_message() -> str:
@@ -955,17 +1141,18 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             continue
         reason = f["probe_detail"] if f["probe_status"] == "corrupt" else (
             f["deep_detail"] if f["deep_status"] == "corrupt" else (f["hash_detail"] or "marked by you"))
-        conn_id = cfg["general"]["roots"].get(f["root"], "")
+        # who owns it is decided from today's folders: if any folder it's in isn't connected, it isn't
+        conn_id = settings_mod.owner_of(s, f["path"])
         conn = by_id.get(conn_id)
         o = {"path": f["path"], "reason": reason, "service": ctx.conn_name(conn_id) if conn else "folder"}
         if not _unchanged(f, o, outcomes):
             continue
         if not settings_mod.connected(conn):
             if act and rc.get("without_arr") == "quarantine":
-                if not _still_same_and_broken(con, ctx, f, o, outcomes):
+                if not _still_same_and_broken(con, ctx, f, o, outcomes) or not _still_wanted(con, f, o, outcomes):
                     continue
                 done += 1
-                outcomes.append({**o, **hold_one(con, ctx, f, reason, stamp)})
+                outcomes.append({**o, **hold_one(con, ctx, f, reason, stamp), "attempted": True})
             else:
                 outcomes.append({**o, "outcome": "reported",
                                  "note": "not replaced: no Sonarr/Radarr connection for this folder (report only)"})
@@ -980,6 +1167,11 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         except ApiError as e:
             outcomes.append({**o, "outcome": "error", "note": str(e)})
             continue
+        if m and not m.get("ambiguous") and not m.get("size"):
+            o.update(outcome="needs_attention", note=f"{arr.name}'s record has no file size to compare; not "
+                                                     "touching it")
+            outcomes.append(o)
+            continue
         if m and m.get("ambiguous"):
             o.update(outcome="needs_attention", note=f"more than one {arr.name} record matches this file "
                                                      "(check the folder mappings); not touching it")
@@ -991,7 +1183,7 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             if act:
                 _record(con, f, None, conn_id, reason, None, "needs_attention", 0, o["note"])
             continue
-        if m.get("size") and f["size"] and int(m["size"]) != int(f["size"]):
+        if int(m["size"]) != int(f["size"] or 0):
             o.update(outcome="needs_attention",
                      note=f"{arr.name}'s record says {m['size']:,} bytes but the file has {f['size']:,}; "
                           "not touching it until they agree")
@@ -1021,12 +1213,23 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                              "note": f"would quarantine, delete {arr.name} file #{m['file_id']} and search"
                                      + (" (and blocklist the bad release: 2nd time)" if strikes else "")})
             continue
-        if not _still_same_and_broken(con, ctx, f, o, outcomes):
+        if not _still_same_and_broken(con, ctx, f, o, outcomes) or not _still_wanted(con, f, o, outcomes):
             continue
         done += 1                       # the attempt counts against the limit whatever happens next
         res = replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp)
-        outcomes.append({**o, **res})
+        outcomes.append({**o, **res, "attempted": True})
     return outcomes
+
+
+def _still_wanted(con, f, o, outcomes) -> bool:
+    """Read the file's row again right before acting: you may have queued a re-check, marked it fine,
+    or it may have been re-checked while the fresh check ran."""
+    r = con.execute("SELECT queued, user_override, verdict FROM files WHERE pkey=?", (f["pkey"],)).fetchone()
+    if not r or r["queued"] or r["user_override"] == "ignore" or r["verdict"] != "corrupt":
+        outcomes.append({**o, "outcome": "skipped", "note": "it was queued, marked or re-checked meanwhile; "
+                                                            "nothing was done"})
+        return False
+    return True
 
 
 def _unchanged(f, o, outcomes) -> bool:
@@ -1067,12 +1270,40 @@ def _still_same_and_broken(con, ctx, f, o, outcomes) -> bool:
     return False
 
 
+def _arr_changed(arr, m, f) -> str:
+    """Ask Sonarr/Radarr again just before deleting. Returns why not to go ahead, or ""."""
+    try:
+        if hasattr(arr, "file_record"):
+            rec = arr.file_record(m["file_id"])
+            if rec is None:
+                return f"{arr.name} no longer has that file record"
+            p = arr.to_local(rec.get("path") or "") if hasattr(arr, "to_local") else rec.get("path") or ""
+            if key_of(p) != key_of(f["path"]) or int(rec.get("size") or 0) != int(f["size"] or 0):
+                return f"{arr.name}'s record changed (another file or size)"
+        if hasattr(arr, "queued_ids"):
+            if hasattr(arr, "_queue"):
+                arr._queue = None                 # fetch the queue again, not the copy from earlier
+            if any(i in arr.queued_ids() for i in m["item_ids"]):
+                return "something for it started downloading meanwhile"
+    except ApiError as e:
+        return f"couldn't confirm with {arr.name} ({e})"
+    return ""
+
+
 def hold_one(con, ctx, f, reason, stamp) -> dict:
     """No Sonarr/Radarr to replace it: move the file into quarantine and leave it there (never deleted)."""
     qpath = quarantine_path_for(ctx.cfg, f["path"], stamp)
+    # recorded before the move, so an interruption can always be finished or undone
+    aid = _record(con, f, None, "", reason, qpath, "in_progress", 1, "", f"hold:{f['pkey']}", stage="quarantining")
     try:
+        mark_quarantine_dir(ctx.cfg, qpath)
         safe_move(f["path"], qpath)
+    except SourceNotRemoved as e:
+        return _move_incomplete(con, aid, qpath, e)
     except OSError as e:
+        con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?",
+                    (f"could not move it to quarantine: {e}", now(), aid))
+        con.commit()
         return {"outcome": "error", "note": f"could not move it to quarantine: {e}"}
     try:
         with open(qpath + ".json", "w", encoding="utf-8") as fh:
@@ -1081,7 +1312,7 @@ def hold_one(con, ctx, f, reason, stamp) -> dict:
     except OSError:
         pass
     note = "held in quarantine: no Sonarr/Radarr to replace it. Restore it, or replace it yourself"
-    _record(con, f, None, "", reason, qpath, "held", 1, note)
+    con.execute("UPDATE actions SET status='held', stage='held', note=?, updated=? WHERE id=?", (note, now(), aid))
     con.execute("DELETE FROM files WHERE pkey=?", (f["pkey"],))
     con.commit()
     log.warning("HELD in quarantine %s -> %s (%s)", f["path"], qpath, reason)
@@ -1107,8 +1338,11 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp) 
     note = []
     try:
         set_stage("quarantining")
+        mark_quarantine_dir(ctx.cfg, qpath)
         safe_move(f["path"], qpath)
         set_stage("quarantined")
+    except SourceNotRemoved as e:
+        return _move_incomplete(con, aid, qpath, e)
     except OSError as e:
         return roll_back(f"could not quarantine: {e}")
     if os.path.exists(f["path"]) or not os.path.exists(qpath):
@@ -1121,12 +1355,20 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp) 
             note.append(arr.blocklist_release_of(f["path"], m["parent_id"], m["item_ids"]))
         except ApiError as e:
             note.append(f"blocklisting failed: {e}")
+    # right before the delete: the record must still be this file, and nothing may have started downloading
+    changed = _arr_changed(arr, m, f)
+    if changed:
+        a = con.execute("SELECT * FROM actions WHERE id=?", (aid,)).fetchone()
+        r = _put_back(con, a, f"{changed}; nothing was deleted")
+        con.commit()
+        return {"outcome": "skipped", "note": f"{changed}; nothing was deleted"
+                + ("" if r == "rolled_back" else " (the original stays in quarantine)")}
     set_stage("deleting")
     try:
         arr.delete_file(m["file_id"])
     except ApiError as e:
         a = con.execute("SELECT * FROM actions WHERE id=?", (aid,)).fetchone()
-        if e.status is not None:        # the server answered: it definitely refused
+        if _definite_refusal(e):        # the server answered and certainly didn't delete
             r = _put_back(con, a, f"{arr.name} refused the delete ({e})")
             con.commit()
             return {"outcome": "error", "note": f"{arr.name} refused the delete ({e})"
@@ -1208,7 +1450,12 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
             dest, n = f"{base}.restored{ext}", 2
             while os.path.exists(dest):
                 dest, n = f"{base}.restored-{n}{ext}", n + 1
-        safe_move(q, dest)
+        try:
+            safe_move(q, dest)
+        except SourceNotRemoved as e:
+            if not e.identical:
+                raise ValueError(str(e)) from None
+            log.warning("restored %s, but couldn't remove its copy in quarantine", dest)
         if os.path.exists(q + ".json"):
             os.remove(q + ".json")
         con.execute("UPDATE actions SET status='restored', updated=?, note=COALESCE(note,'')||'; restored by user' "
@@ -1383,7 +1630,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                 log.warning("runtime check skipped: %s", e)
             if mode == "replace":
                 apply_brake(ctx, len(stats["new_corrupt"]))
-            used = sum(1 for o in outcomes if o.get("outcome") == "replaced")
+            used = sum(1 for o in outcomes if o.get("attempted"))
             if not budget.expired():
                 try:
                     ctx.progress("replace", 0, 0, "Planning replacements")
@@ -1422,10 +1669,16 @@ def quarantine_junk(cfg, path: str) -> str:
     """Move a junk file into the quarantine folder (same drive), with a note of where it came from."""
     stamp = dt.date.today().isoformat()
     q = quarantine_path_for(cfg, path, os.path.join("junk", stamp))
-    os.makedirs(os.path.dirname(q), exist_ok=True)
-    if os.path.exists(q):
-        raise OSError(f"already in quarantine: {q}")
-    os.rename(path, q)
+    mark_quarantine_dir(cfg, q)
+    try:
+        safe_move(path, q)
+    except SourceNotRemoved as e:
+        if e.identical:
+            try:
+                os.remove(q)
+            except OSError:
+                pass
+        raise OSError(str(e)) from None
     with open(q + ".json", "w", encoding="utf-8") as fh:
         json.dump({"original_path": path, "moved": dt.datetime.now().isoformat(timespec="seconds"),
                    "reason": "junk or leftover file in a library folder"}, fh, indent=2)

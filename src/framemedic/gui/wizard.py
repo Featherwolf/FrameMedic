@@ -128,9 +128,12 @@ class LibrariesPage(_Page):
             return
         p = os.path.normpath(p)
         s = settings_mod.load()
-        if os.path.normcase(p) not in {os.path.normcase(r) for r in settings_mod.library_roots(s)}:
-            s.setdefault("folders", []).append({"path": p, "enabled": True})
-            settings_mod.save(s)
+        why = settings_mod.folder_overlap(s, p)
+        if why:
+            error(self, "Folder", why)
+            return
+        s.setdefault("folders", []).append({"path": p, "enabled": True})
+        settings_mod.save(s)
         self.refresh()
 
 
@@ -177,24 +180,36 @@ class ModePage(_Page):
         self.lay.addLayout(_indented(self.replace_note))
         self.lay.addStretch(1)
 
+    def _hold(self) -> bool:
+        w = self.wizard()
+        return bool(w and w.hasVisitedPage(P_NOARR) and w.page(P_NOARR).hold.isChecked())
+
     def initializePage(self):
         s = settings_mod.load()
         linked = [c for c in s["connections"] if settings_mod.connected(c) and credstore.connection_key(c["id"])]
-        self.replace.setEnabled(bool(linked))
+        hold = self._hold()
+        self.replace.setEnabled(bool(linked) or hold)
+        notes = []
         if linked:
-            self.replace_note.setText(
-                "A broken file is checked again first. If the damage is confirmed, it's moved to quarantine and "
-                "Sonarr/Radarr download a new copy. The old copy is deleted only after the new one has passed its "
-                f"own check and the quarantine period ({s['replace']['quarantine_days']} days) is over.")
-        else:
-            self.replace_note.setText("Needs a Sonarr or Radarr connection with its API key.")
-        (self.replace if s["mode"] == "replace" and linked else self.report).setChecked(True)
+            notes.append("A broken file is checked again first. If the damage is confirmed, it's moved to quarantine "
+                         "and Sonarr/Radarr download a new copy. The old copy is deleted only after the new one has "
+                         f"passed its own check and the quarantine period ({s['replace']['quarantine_days']} days) "
+                         "is over.")
+        if hold:
+            notes.append("Broken files in folders without Sonarr or Radarr are moved to quarantine and kept there; "
+                         "they're never deleted.")
+        if not notes:
+            notes.append("Needs a Sonarr or Radarr connection with its API key, or holding broken files in "
+                         "quarantine (previous page).")
+        self.replace_note.setText(" ".join(notes))
+        (self.replace if s["mode"] == "replace" and self.replace.isEnabled() else self.report).setChecked(True)
 
     def validatePage(self) -> bool:
         if self.replace.isChecked() and settings_mod.load()["mode"] != "replace":
             return confirm(self, "Turn on auto-replace",
-                           "Broken files will be moved to quarantine and Sonarr/Radarr asked to download new copies, "
-                           "up to 5 per run. Turn on auto-replace?", "Turn on")
+                           "From now on, broken files whose damage is confirmed are moved to quarantine (and, where "
+                           "Sonarr/Radarr are connected, new copies downloaded), up to 5 per run. Turn it on?",
+                           "Turn on")
         return True
 
 
@@ -287,7 +302,7 @@ class SchedulePage(_Page):
 
     def initializePage(self):
         sch = settings_mod.load()["schedule"]
-        self.on.setChecked(bool(sch.get("enabled")) or not settings_mod.load()["ui"].get("setup_done"))
+        self.on.setChecked(bool(sch.get("enabled")))          # automatic runs are your choice, never preset
         self.start.setTime(QTime.fromString(sch.get("start_at") or "01:00", "HH:mm"))
         self.end_on.setChecked(bool(sch.get("end_at")) or not sch.get("enabled"))
         self.end.setTime(QTime.fromString(sch.get("end_at") or "07:00", "HH:mm"))
