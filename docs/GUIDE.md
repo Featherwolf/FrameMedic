@@ -112,6 +112,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 
   FrameMedic finds them on PATH or in common install folders. If yours live somewhere else, set the
   program or its folder in **Settings > App > Tools** (or `FrameMedic.exe tools --set ...`), as a full path
+  (the program itself, `ffmpeg.exe` and so on: a `.cmd` or `.bat` wrapper isn't used)
   (a relative one, such as `.\bin`, is never used). Each tool is test-run and its version shown. The dashboard shows a clear error, with links and a *Set location*
   button, while either is missing.
 - To replace files: Sonarr v3/v4 and/or Radarr v3+ (API v3). Without them, FrameMedic scans plain
