@@ -232,10 +232,31 @@ class TestBadServerReplies(unittest.TestCase):
                      {"Path": f"/tv/S/{n}.mkv", "MediaSources": [{"Path": f"/tv/S/{n}.mkv"}]}]
             return {"Items": items, "TotalRecordCount": 10 ** 9 + n * 1000}   # a count that keeps growing
         with mock.patch.object(c, "get", side_effect=fake_get), mock.patch.object(c, "MAX_PAGES", 5):
-            out = c.media_problems([r"D:\TV"], min_age_hours=0)
+            with self.assertRaises(clients.ApiError):       # never-ending: "couldn't read it all", flags kept
+                c.media_problems([r"D:\TV"], min_age_hours=0)
         self.assertEqual(len(calls), 5)                                          # bounded
+        page = {"Items": [{"Path": "/tv/S/a.mkv", "DateCreated": 12345}, "not an item"], "TotalRecordCount": 2}
+        with mock.patch.object(c, "get", side_effect=lambda path, **k: fake_get(path) if path == "/Users" else page):
+            out = c.media_problems([r"D:\TV"], min_age_hours=0)
         self.assertTrue(any("a.mkv" in k for k in out))
         self.assertTrue(all("shows no" in v for v in out.values()))
+        self.assertFalse(c.last_complete)
+
+    def test_an_unreadable_or_endless_reply_is_not_a_complete_answer(self):
+        c = clients.MediaBrowser("jellyfin", "http://127.0.0.1:1", "k", [("/tv", r"D:\TV")])
+        users = [{"Id": "abc", "Policy": {"IsAdministrator": True}}]
+        with mock.patch.object(c, "get", side_effect=lambda path, **k: users if path == "/Users" else ["x"]):
+            with self.assertRaises(clients.ApiError):
+                c.media_problems([r"D:\TV"])
+        page = {"Items": [{"Path": "/tv/S/a.mkv"}], "TotalRecordCount": 10 ** 6}
+        with mock.patch.object(c, "get", side_effect=lambda path, **k: users if path == "/Users" else page), \
+                mock.patch.object(c, "MAX_PAGES", 3):
+            with self.assertRaises(clients.ApiError):
+                c.media_problems([r"D:\TV"])
+        bad = {"Items": ["not an item", {"Path": "/tv/S/b.mkv", "DateCreated": "x"}], "TotalRecordCount": 2}
+        with mock.patch.object(c, "get", side_effect=lambda path, **k: users if path == "/Users" else bad):
+            c.media_problems([r"D:\TV"], min_age_hours=0)
+        self.assertFalse(c.last_complete)
 
     def test_stop_ends_the_read(self):
         c = clients.MediaBrowser("jellyfin", "http://127.0.0.1:1", "k")

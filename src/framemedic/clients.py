@@ -371,8 +371,8 @@ class Plex:
     def identity(self, timeout: float = 120) -> dict:
         return self.get("/identity", timeout=timeout)
 
-    def transcoding(self) -> int:
-        mc = self.get("/status/sessions")
+    def transcoding(self, timeout: float = 20) -> int:
+        mc = self.get("/status/sessions", timeout=timeout)
         return sum(1 for m in mc.get("Metadata", []) if m.get("TranscodeSession"))
 
     def media_problems(self, roots: list[str]) -> dict[str, str]:
@@ -526,14 +526,15 @@ class MediaBrowser:
         cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=min_age_hours)
         out: dict[str, str] = {}
         start, size, total = 0, 500, None
+        self.last_complete = True
         for _ in range(self.MAX_PAGES):
             if stop and stop():
                 raise ApiError(f"stopped before {self.name}'s whole library was read")
             page = self.get(path, Recursive="true", IncludeItemTypes="Movie,Episode",
                             Fields="Path,MediaSources,DateCreated", StartIndex=start, Limit=size, **extra)
-            page = page if isinstance(page, dict) else {}
-            items = page.get("Items")
-            items = items if isinstance(items, list) else []
+            if not isinstance(page, dict) or not isinstance(page.get("Items"), list):
+                raise ApiError(f"{self.name} sent a library page FrameMedic couldn't read")
+            items = page["Items"]
             if total is None:                     # the first answer's count: a growing count can't loop forever
                 try:
                     total = max(0, int(page.get("TotalRecordCount") or 0))
@@ -543,17 +544,20 @@ class MediaBrowser:
                 try:
                     k, why = self._problem(it, cutoff, rootkeys)
                 except (AttributeError, TypeError, ValueError):
-                    continue                      # a malformed item: skip it, keep the rest
+                    self.last_complete = False    # a malformed item: skip it; earlier flags are kept
+                    continue
                 if k:
                     out[k] = why
             start += len(items)
             if not items or start >= total:
-                break
-        return out
+                return out
+        raise ApiError(f"{self.name}'s library didn't end after {self.MAX_PAGES} pages")
 
     def _problem(self, it, cutoff, rootkeys) -> tuple[str | None, str]:
         """(local path key, problem) for one item the server couldn't read, or (None, "")."""
-        if not isinstance(it, dict) or it.get("LocationType") == "Virtual" or it.get("IsPlaceHolder"):
+        if not isinstance(it, dict):
+            raise TypeError("not an item")
+        if it.get("LocationType") == "Virtual" or it.get("IsPlaceHolder"):
             return None, ""
         when = parse_server_time(it.get("DateCreated"))
         if when is not None and when > cutoff:
