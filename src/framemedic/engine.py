@@ -1236,24 +1236,10 @@ def prune_quarantine_dirs(cfg):
 
 def brake_message() -> str:
     p = paths.brake_file()
-    _recover_brake_leftovers(p)
     if not os.path.exists(p):
         return ""
     with open(p, encoding="utf-8") as fh:
         return fh.read().strip()
-
-
-def _recover_brake_leftovers(p: str) -> None:
-    """0.2.0-beta.8 moved a brake aside while releasing it; if that was interrupted, the brake is put back."""
-    import glob
-    for left in sorted(glob.glob(glob.escape(p) + ".releasing-*"), key=os.path.getmtime, reverse=True):
-        try:
-            if not os.path.exists(p):
-                os.replace(left, p)           # the newest leftover becomes the brake again
-            else:
-                os.remove(left)               # a brake is on already
-        except OSError:
-            pass
 
 
 class BrakeLock:
@@ -1340,6 +1326,12 @@ def release_brake(reviewed: str | None = None) -> bool:
                 _write_accepted(acc)
             except OSError:
                 return False                      # couldn't save your acceptance: the brake stays on
+        try:
+            with open(p, encoding="utf-8") as fh:
+                if fh.read() != text:             # changed after all: a newer brake stays on
+                    return False
+        except OSError:
+            return False
         os.remove(p)
         return True
     finally:
@@ -1908,7 +1900,7 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
         a = con.execute("SELECT * FROM actions WHERE id=?", (action_id,)).fetchone()     # as it is now
         if a["status"] == "purged":
             raise ValueError(f"#{action_id} was deleted meanwhile.")
-        if a["imported"]:
+        if a["imported"] or a["stage"] == "imported":
             raise ValueError(f"#{action_id} was imported from another database, so FrameMedic can't be sure the "
                              f"file at {a['quarantine_path']} is that item. Move it back by hand if you want it.")
         q, orig = a["quarantine_path"], a["path"]

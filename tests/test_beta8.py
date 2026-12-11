@@ -182,12 +182,6 @@ class TestBrakeNeverDropped(unittest.TestCase):
             engine.set_brake("a brake\n")
             self.assertIn("a brake", engine.brake_text())
 
-    def test_a_brake_left_aside_by_beta8_is_on_again(self):
-        home = tempfile.mkdtemp(prefix="fm-brk5-")
-        with mock.patch.dict(os.environ, {"FRAMEMEDIC_HOME": home}):
-            with open(paths.brake_file() + ".releasing-1234", "w", encoding="utf-8") as fh:
-                fh.write("left aside\n")
-            self.assertIn("left aside", engine.brake_message())
 
 
 class TestUninstallLockFiles(unittest.TestCase):
