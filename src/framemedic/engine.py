@@ -1429,6 +1429,56 @@ def quarantine_list(con) -> list[dict]:
     return out
 
 
+QUARANTINE_OPEN = ('purged', 'restored', 'rolled_back', 'in_progress')
+
+
+def request_deletion(con, ctx: Context, ids: list[int]) -> dict:
+    """You marked quarantined files "Ready to delete". They're deleted right away, or, if a run is going,
+    as soon as it lets go (every run starts and ends by deleting what you marked). You decided, so this
+    happens in any mode, also with the safety brake on."""
+    marks = [int(i) for i in ids]
+    if not marks:
+        return {"deleted": 0, "waiting": 0, "failed": []}
+    con.execute(f"UPDATE actions SET delete_requested=? WHERE id IN ({','.join('?' * len(marks))}) "
+                f"AND quarantine_path IS NOT NULL AND status NOT IN {QUARANTINE_OPEN}", (now(), *marks))
+    con.commit()
+    try:
+        lock = RunLock(wait=2)
+        lock.__enter__()
+    except SetupError:
+        n = con.execute("SELECT COUNT(*) FROM actions WHERE delete_requested IS NOT NULL "
+                        f"AND status NOT IN {QUARANTINE_OPEN}").fetchone()[0]
+        return {"deleted": 0, "waiting": n, "failed": []}
+    try:
+        return delete_requested(con, ctx)
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def delete_requested(con, ctx: Context) -> dict:
+    """Delete the quarantined files you marked "Ready to delete". Call with the run lock held."""
+    out = {"deleted": 0, "waiting": 0, "failed": []}
+    for a in con.execute("SELECT * FROM actions WHERE delete_requested IS NOT NULL AND quarantine_path IS NOT NULL "
+                         f"AND status NOT IN {QUARANTINE_OPEN}").fetchall():
+        q = a["quarantine_path"]
+        try:
+            if os.path.exists(q):
+                os.remove(q)
+                log_deletion(q, f"you marked it Ready to delete; it was quarantined from {a['path']}")
+            if os.path.exists(q + ".json"):
+                os.remove(q + ".json")
+            con.execute("UPDATE actions SET status='purged', note=COALESCE(note,'')||?, updated=? WHERE id=?",
+                        ("; deleted by you from quarantine", now(), a["id"]))
+            out["deleted"] += 1
+        except OSError as e:
+            out["failed"].append(f"#{a['id']}: {e.strerror or e}")
+            log.warning("couldn't delete %s: %s", q, e)
+    con.commit()
+    if out["deleted"]:
+        prune_quarantine_dirs(ctx.cfg)
+    return out
+
+
 def restore_action(con, ctx: Context, action_id: int) -> str:
     """Move a quarantined file back and ask Sonarr/Radarr to rescan. Returns a message. Never while a run
     is going (it could be deleting that same file)."""
@@ -1458,8 +1508,8 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
             log.warning("restored %s, but couldn't remove its copy in quarantine", dest)
         if os.path.exists(q + ".json"):
             os.remove(q + ".json")
-        con.execute("UPDATE actions SET status='restored', updated=?, note=COALESCE(note,'')||'; restored by user' "
-                    "WHERE id=?", (now(), a["id"]))
+        con.execute("UPDATE actions SET status='restored', delete_requested=NULL, updated=?, "
+                    "note=COALESCE(note,'')||'; restored by user' WHERE id=?", (now(), a["id"]))
         con.commit()
         log.info("RESTORED %s -> %s", q, dest)
     finally:
@@ -1581,6 +1631,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             budget = Budget(ctx, minutes, respect_hours)
             if mode == "replace":
                 recover_interrupted_replacements(con, ctx)
+            stats["deleted_by_you"] = delete_requested(con, ctx)["deleted"]      # what you marked, any mode
             if ctx.cfg["smart"].get("enabled"):
                 ctx.progress("drives", 0, 0, "Checking drive health")
                 try:
@@ -1638,6 +1689,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                 except ApiError as e:
                     outcomes.append({"outcome": "braked", "note": f"Sonarr/Radarr error: {e}"})
             stats["outcomes"] = outcomes
+            stats["deleted_by_you"] = stats.get("deleted_by_you", 0) + delete_requested(con, ctx)["deleted"]
             stats["minutes"] = round((now() - rec.t0) / 60, 1)
             stats.update(remaining_work(con))
             if budget.reason == "hours" or (budget.reason == "time" and minutes):

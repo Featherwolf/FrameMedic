@@ -4,8 +4,8 @@ import os
 import subprocess
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLabel, QPushButton,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLabel,
+                               QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import engine
 from ..util import fmt_ts, human_size
@@ -25,6 +25,12 @@ FILTERS = [("Open (in progress + attention)", ("pending", "in_progress", "replac
            ("Completed", ("verified", "purged", "resolved")),
            ("Undone or replaced again", ("restored", "rolled_back", "superseded")),
            ("Everything", None)]
+
+
+Q_COLS = ["", "#", "Item", "Replacement", "Quarantined", "Size", "Moved to"]
+REPLACEMENT_STATE = {"pending": "not downloaded yet", "replaced": "downloaded, waiting for its check",
+                     "verified": "checked OK", "superseded": "was bad too", "needs_attention": "needs attention",
+                     "held": "none (held)", "failed": "failed"}
 
 
 class ReplacementsPage(QWidget):
@@ -71,23 +77,39 @@ class ReplacementsPage(QWidget):
         self.qinfo = QLabel("")
         self.qinfo.setObjectName("muted")
         c.add(self.qinfo)
-        self.q = QTableWidget(0, 5)
-        self.q.setHorizontalHeaderLabels(["#", "Item", "Quarantined", "Size", "Moved to"])
-        self._table(self.q, "quarantine")
+        self.q = QTableWidget(0, len(Q_COLS))
+        self.q.setHorizontalHeaderLabels(Q_COLS)
+        from .tables import setup_table
+        setup_table(self.q, "quarantine_v2", defaults={0: 36, 1: 50, 2: 260, 3: 210, 4: 130, 5: 80})
+        self.q.itemChanged.connect(self._q_ticked)
         c.add(self.q, 1)
         row = QHBoxLayout()
-        b = QPushButton("Restore selected")
-        b.clicked.connect(self.restore)
+        row.setSpacing(6)
+        self.q_all = QCheckBox("Select all")
+        self.q_all.setToolTip("Tick every quarantined file")
+        self.q_all.clicked.connect(self._q_select_all)
+        row.addWidget(self.q_all)
+        self.q_count = QLabel("")
+        self.q_count.setObjectName("muted")
+        self.q_count.setMinimumWidth(80)
+        row.addWidget(self.q_count)
+        self.restore_btn = QPushButton("Restore")
+        self.restore_btn.setToolTip("Put the ticked files back where they were")
+        self.restore_btn.clicked.connect(self.restore)
+        self.delete_btn = QPushButton("Ready to delete")
+        self.delete_btn.setToolTip("Permanently delete the ticked files now, instead of waiting for the quarantine "
+                                   "period")
+        self.delete_btn.clicked.connect(self.ready_to_delete)
         o = QPushButton("Open quarantine folder")
         o.clicked.connect(self.open_q)
         dl = QPushButton("Deletion log")
         dl.setToolTip("Every file FrameMedic has permanently deleted, when, and why")
         dl.clicked.connect(self.open_deletions)
-        row.addWidget(b)
-        row.addWidget(o)
-        row.addWidget(dl)
+        for w in (self.restore_btn, self.delete_btn, o, dl):
+            row.addWidget(w)
         row.addStretch(1)
         c.lay.addLayout(row)
+        self.ticked: set[int] = set()
         lay.addWidget(c, 2)
 
     @staticmethod
@@ -126,12 +148,11 @@ class ReplacementsPage(QWidget):
 
     def reload(self):
         import datetime as dt
-        keep_acts, keep_q = self._selected_ids(self.acts), self._selected_ids(self.q)
+        keep_acts = self._selected_ids(self.acts)
         try:
             self._reload()
         finally:
             self._reselect(self.acts, keep_acts)
-            self._reselect(self.q, keep_q)
             self.updated.setText(f"Updated {dt.datetime.now():%H:%M:%S}")
 
     def _reload(self):
@@ -155,24 +176,89 @@ class ReplacementsPage(QWidget):
                 it.setToolTip(v if j != 1 else (a["path"] or ""))
                 self.acts.setItem(i, j, it)
         q = engine.quarantine_list(con)
+        self.q_rows = {x["id"]: x for x in q}
+        self.ticked &= set(self.q_rows)              # ticks survive a refresh; gone rows drop out
+        self.q.blockSignals(True)
         self.q.setRowCount(0)
         self.q._column_widths.fit_soon()
         for x in q:
             i = self.q.rowCount()
             self.q.insertRow(i)
-            for j, v in enumerate([str(x["id"]), x["label"] or os.path.basename(x["path"]), fmt_ts(x["created"]),
-                                   human_size(x["size"]), x["quarantine_path"]]):
+            tick = QTableWidgetItem()
+            tick.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            tick.setCheckState(Qt.Checked if x["id"] in self.ticked else Qt.Unchecked)
+            tick.setData(Qt.UserRole, x["id"])
+            self.q.setItem(i, 0, tick)
+            state = "deleting soon" if x.get("delete_requested") else REPLACEMENT_STATE.get(x["status"], x["status"])
+            for j, v in enumerate([str(x["id"]), x["label"] or os.path.basename(x["path"]), state, fmt_ts(x["created"]),
+                                   human_size(x["size"]), x["quarantine_path"]], start=1):
                 it = QTableWidgetItem(v)
                 it.setToolTip(v)
                 self.q.setItem(i, j, it)
-        self.qinfo.setText(f"{len(q)} files, {human_size(sum(x['size'] for x in q))}. "
-                           "Restoring puts a file back where it was and asks Sonarr/Radarr to rescan it.")
+        self.q.blockSignals(False)
+        self._q_update()
+        self.qinfo.setText(f"{len(q)} files, {human_size(sum(x['size'] for x in q))}. Restore puts a file back where "
+                           "it was; Ready to delete removes it for good now instead of after the quarantine period.")
+
+    # ---- ticking quarantined files
+    def _q_ticked(self, item):
+        if item.column() != 0:
+            return
+        i = item.data(Qt.UserRole)
+        (self.ticked.add if item.checkState() == Qt.Checked else self.ticked.discard)(i)
+        self._q_update()
+
+    def _q_select_all(self, on: bool):
+        self.ticked = set(self.q_rows) if on else set()
+        self.q.blockSignals(True)
+        for r in range(self.q.rowCount()):
+            self.q.item(r, 0).setCheckState(Qt.Checked if on else Qt.Unchecked)
+        self.q.blockSignals(False)
+        self._q_update()
+
+    def _q_update(self):
+        n = len(self.ticked)
+        rows = getattr(self, "q_rows", {})
+        self.q_count.setText(f"{n} ticked" if n else "")
+        self.q_all.setChecked(bool(rows) and n == len(rows))
+        self.restore_btn.setEnabled(n > 0)
+        self.delete_btn.setEnabled(n > 0)
+
+    def _q_ids(self) -> list[int]:
+        return sorted(self.ticked)
+
+    def ready_to_delete(self):
+        ids = self._q_ids()
+        if not ids:
+            return
+        rows = [self.q_rows[i] for i in ids if i in self.q_rows]
+        size = sum(x["size"] for x in rows)
+        unsafe = [x for x in rows if x["status"] not in ("verified", "superseded")]
+        text = (f"Permanently delete {len(rows)} quarantined file(s) ({human_size(size)})? This can't be undone. "
+                "Each deletion is written to the deletion log.")
+        if unsafe:
+            names = ", ".join((x["label"] or os.path.basename(x["path"])) for x in unsafe[:5])
+            more = f" and {len(unsafe) - 5} more" if len(unsafe) > 5 else ""
+            text += (f"\n\n{len(unsafe)} of them have no replacement that has passed its check yet ({names}{more}). "
+                     "If none arrives, the quarantined copy is the only one you have.")
+        if not confirm(self, "Ready to delete", text, "Delete"):
+            return
+        res = engine.request_deletion(self.get_con(), self.get_ctx(), ids)
+        self.ticked -= set(ids)
+        msg = f"Deleted {res['deleted']} file(s)."
+        if res["waiting"]:
+            msg = (f"A run is going, so {res['waiting']} file(s) will be deleted as soon as it finishes (or at the "
+                   "start of the next run).")
+        if res["failed"]:
+            msg += "\n\nCouldn't delete: " + "; ".join(res["failed"][:5])
+        info(self, "Ready to delete", msg)
+        self.reload()
+        self.changed.emit()
 
     def restore(self):
-        rows = {i.row() for i in self.q.selectionModel().selectedRows()}
-        if not rows:
+        ids = self._q_ids()
+        if not ids:
             return
-        ids = [int(self.q.item(r, 0).text()) for r in rows]
         if not confirm(self, "Restore from quarantine",
                        f"Move {len(ids)} quarantined file(s) back to their original folder? If a replacement already "
                        "arrived, the restored copy is saved next to it with '.restored' in its name."):
@@ -185,6 +271,7 @@ class ReplacementsPage(QWidget):
             except Exception as e:
                 msgs.append(f"#{i}: {e}")
         info(self, "Restore", "\n\n".join(msgs))
+        self.ticked -= set(ids)
         self.reload()
         self.changed.emit()
 
