@@ -50,8 +50,8 @@ deletion logged.
 <tr>
 <td width="33%" valign="top">
 <h4>🧭 Likely problems first</h4>
-New downloads, files Plex couldn't read, short runtimes and folders with known damage are checked
-before everything else.
+New downloads first, then the warning signs in the order you choose: files Plex couldn't read,
+short runtimes, folders with known damage and more.
 </td>
 <td width="33%" valign="top">
 <h4>🪟 A real Windows app</h4>

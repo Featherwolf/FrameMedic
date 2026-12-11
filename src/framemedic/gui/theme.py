@@ -167,6 +167,11 @@ QPushButton#link {{ background: transparent; border: none; color: {t['accent']};
 QPushButton#link:hover {{ text-decoration: underline; }}
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QTimeEdit, QPlainTextEdit {{
   padding: 4px 6px; border: 1px solid {t['field_border']}; border-radius: 6px; background: {t['field']}; }}
+QListWidget#deepOrder {{ border: 1px solid {t['field_border']}; border-radius: 6px; background: {t['field']};
+  padding: 3px; outline: 0; }}
+QListWidget#deepOrder::item {{ padding: 5px 8px; border-radius: 4px; }}
+QListWidget#deepOrder::item:hover {{ background: {t['hover']}; }}
+QListWidget#deepOrder::item:selected {{ background: {t['nav_sel']}; color: {t['ink']}; }}
 QComboBox QAbstractItemView {{ background: {t['surface']}; color: {t['ink']}; border: 1px solid {t['field_border']};
   selection-background-color: {t['nav_sel']}; selection-color: {t['ink']}; outline: 0; padding: 2px; }}
 QMenu {{ background: {t['surface']}; color: {t['ink']}; border: 1px solid {t['field_border']}; padding: 4px; }}

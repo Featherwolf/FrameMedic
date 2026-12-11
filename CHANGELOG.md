@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- **Choose what gets deep-checked first.** Settings > Checks > Deep-check order lists the warning signs
+  the quick checks find (your media server couldn't read a file, the quick check found something odd,
+  shorter than its runtime, and so on). Drag them into the order you want; the top one goes first.
+- **A tidier sidebar.** Connections and drives show as coloured bubbles (green fine, yellow needs a look,
+  red a problem, grey not checked yet), bigger and easier to read. Point at one for details, or press the
+  arrow to see the full list. FrameMedic remembers which lists you opened.
+
 ## 0.2.1
 
 Fixes for good files being judged corrupt or suspect, found by testing every video, audio and HDR

@@ -412,17 +412,40 @@ def mark_interrupted_runs(con) -> int:
 
 
 SEASON_DIR = re.compile(r"^(season|series|specials|s\d{1,2}\b|staffel|saison|temporada)", re.I)
-RISK_WEIGHTS = {"requested": 1000, "plex": 100, "probe_suspect": 60, "runtime": 50, "corrupt_neighbour": 40,
-                "low_bitrate": 35, "probe_warnings": 30, "corrupt_in_show": 20}
-RISK_TEXT = {"requested": "you asked for it to be checked again", "plex": "Plex couldn't analyse it", "probe_suspect": "the quick check found something odd",
+# the warning signs, in their default order (Settings > Checks > Deep-check order lets you change it)
+RISK_DEFAULT_ORDER = ["plex", "probe_suspect", "runtime", "corrupt_neighbour", "low_bitrate", "probe_warnings",
+                      "corrupt_in_show"]
+# signs strong enough to count as "files with warning signs" on the dashboard
+RISK_STRONG = {"plex", "probe_suspect", "runtime", "corrupt_neighbour", "low_bitrate", "probe_warnings"}
+RISK_TEXT = {"requested": "you asked for it to be checked again", "plex": "your media server couldn't read it",
+             "probe_suspect": "the quick check found something odd",
              "runtime": "shorter than its expected runtime", "corrupt_neighbour": "another file in its folder is corrupt",
              "low_bitrate": "much lower bitrate than the rest of its folder",
              "probe_warnings": "ffprobe printed warnings", "corrupt_in_show": "the same show has corrupt files"}
 
 
-def risk_scores(con, pkeys: list[str] | None = None) -> dict[str, tuple[int, list[str]]]:
-    """{pkey: (score, reasons)} from what the quick checks already know. Higher = more likely broken,
-    so it is deep-checked sooner. Files with no warning signs score 0."""
+def deep_order(order) -> list[str]:
+    """A usable order of the warning signs: the one given (unknown entries dropped), then any sign it
+    leaves out, in the default order."""
+    order = [k for k in (order if isinstance(order, list) else []) if k in RISK_DEFAULT_ORDER]
+    order = list(dict.fromkeys(order))
+    return order + [k for k in RISK_DEFAULT_ORDER if k not in order]
+
+
+def risk_weights(order=None) -> dict[str, int]:
+    """Weights that make the order strict: a file with a higher sign comes before any file without it,
+    however many lower signs that one has. "You asked for it" is always first."""
+    order = deep_order(order)
+    n = len(order)
+    w = {k: 2 ** (n - i) for i, k in enumerate(order)}
+    w["requested"] = 2 ** (n + 2)
+    return w
+
+
+def risk_scores(con, pkeys: list[str] | None = None, order=None) -> dict[str, tuple[int, list[str]]]:
+    """{pkey: (score, reasons)} from what the quick checks already know. Higher = deep-checked sooner, by
+    the order of the warning signs (`order`, most important first). Files with no warning signs score 0."""
+    weights = risk_weights(order)
     rows = con.execute("SELECT pkey, path, size, duration, verdict, probe_status, info, plex_flag, meta_status, "
                        "queued "
                        "FROM files").fetchall()
@@ -472,13 +495,13 @@ def risk_scores(con, pkeys: list[str] | None = None) -> dict[str, tuple[int, lis
                 reasons.append("probe_warnings")
         except ValueError:
             pass
-        out[k] = (sum(RISK_WEIGHTS[x] for x in reasons), reasons)
+        out[k] = (sum(weights[x] for x in reasons), reasons)
     return out
 
 
-def risk_order(con, pkeys: list[str], mtimes: dict[str, float] | None = None) -> list[str]:
-    """Most likely broken first; ties (including everything without warning signs) newest first."""
-    scores = risk_scores(con, pkeys)
+def risk_order(con, pkeys: list[str], mtimes: dict[str, float] | None = None, order=None) -> list[str]:
+    """By the order of the warning signs; ties (including everything without warning signs) newest first."""
+    scores = risk_scores(con, pkeys, order)
     if mtimes is None:
         mtimes = {r[0]: r[1] or 0 for r in con.execute("SELECT pkey, mtime FROM files")}
     return sorted(pkeys, key=lambda k: (-scores.get(k, (0, []))[0], -mtimes.get(k, 0)))
@@ -521,7 +544,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
             params.append(newcut)
         keys = [r[0] for r in con.execute(sql + s_where + " ORDER BY (plex_flag IS NULL), mtime DESC",
                                           (*params, *s_params))]
-        return risk_order(con, keys)
+        return risk_order(con, keys, order=c.get("deep_order"))
 
     fp = cfg.get("fingerprint", {})
     fp_on = fp.get("enabled", True)
