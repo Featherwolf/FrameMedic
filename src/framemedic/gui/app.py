@@ -990,11 +990,8 @@ class MainWindow(QMainWindow):
                 updater.run_setup(path, silent=True, restart_app=True, new_version=info.get("version"))
                 self.quit_app(force=True)
                 return
-            exe = updater.current_exe()
-            updater.apply(path, exe, expected_sha=updater.started_sha(), new_version=info.get("version"))
-            lock.__exit__(None, None, None)
-            lock = None
-            self.restart_into(exe)
+            # a portable copy is never installed automatically (auto_install_decision only offers it)
+            engine.log.info("automatic update to %s: a portable copy is updated by hand", info["version"])
         except Exception as e:
             updater.record_auto_failure(info["version"], str(e))
             engine.log.warning("automatic update to %s failed: %s", info["version"], e)
@@ -1165,8 +1162,6 @@ def _database_ready() -> bool:
 
 
 def main() -> int:
-    from .. import updater as _updater
-    _updater.started_sha()                       # first thing: the exe this copy is (what an update must replace)
     if os.name == "nt":
         try:
             import ctypes

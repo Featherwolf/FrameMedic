@@ -157,15 +157,6 @@ class TestUpdates(_Home):
                 updater.parse_release({**base, "tag_name": bad})
         self.assertEqual(updater.parse_release({**base, "tag_name": "v0.3.0-beta.16"})["version"], "0.3.0-beta.16")
 
-    def test_save_to_downloads_only_for_a_checked_copy_and_explorer_by_full_path(self):
-        from framemedic.gui import dialog_update, shell
-        src = open(dialog_update.__file__, encoding="utf-8").read()
-        self.assertIn("isinstance(e, updater.PublishError)", src)
-        self.assertIn("updater.held(self.new_exe", src[src.index("def save_to_downloads"):])
-        if os.name == "nt":
-            self.assertTrue(os.path.isabs(shell._explorer()))
-
-
 class TestWhatIsWrittenOut(_Home):
     def test_a_malformed_answer_is_never_quoted(self):
         import http.client

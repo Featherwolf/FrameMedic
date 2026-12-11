@@ -329,7 +329,6 @@ def cmd_uninstall_cleanup(a):
 
 def cmd_update(a):
     from . import updater
-    started = updater.started_sha()              # the exe this copy is, before anything else can change it
     info = updater.latest()
     if updater.is_newer(__version__, info["version"]):
         # going back needs the window (About > Install another version), which first makes it safe
@@ -350,10 +349,11 @@ def cmd_update(a):
                           allow_same=bool(a.force))
         print(f"started the {info['version']} installer (it closes FrameMedic, updates it and finishes on its own)")
         return
+    # a portable copy never replaces itself: the checked download is saved to Downloads for you to swap in
     path = updater.download(info, lambda d, t: None)
-    with engine.RunLock():                       # no scan starts while the exe is swapped
-        updater.apply(path, exe, expected_sha=started, new_version=info.get("version"), allow_same=bool(a.force))
-    print(f"installed {info['version']}; it starts with the next run")
+    dest = updater.save_verified_copy(path, info["version"], "app")
+    print(f"saved FrameMedic {info['version']} to {dest}; close FrameMedic and use it in place of "
+          f"{os.path.basename(exe)}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -412,9 +412,6 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str]) -> int:
     attach_console()
     a = build_parser().parse_args(argv)
-    if a.cmd == "update":
-        from . import updater
-        updater.started_sha()                    # first thing: the exe this copy is (what an update must replace)
     engine.setup_logging(console=a.cmd in ("run",))
     try:                                   # finish key clean-ups; drop saved folders that share a key
         credstore.start_up(settings_mod)

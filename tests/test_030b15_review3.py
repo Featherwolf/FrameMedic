@@ -49,28 +49,6 @@ class TestPartB(_Home):
             src = open(os.path.join(ROOT, "src", "framemedic", "gui", f), encoding="utf-8").read()
             self.assertNotIn("setOpenExternalLinks(True)", src)
 
-    def test_the_swap_is_only_of_the_file_that_was_checked(self):
-        folder = tempfile.mkdtemp(prefix="fm-b15r3-p-")
-        cur, new, newer = (os.path.join(folder, n) for n in ("FrameMedic.exe", "download.exe", "newer.exe"))
-        for p, data in ((cur, b"old version"), (new, b"new version"), (newer, b"a newer version")):
-            with open(p, "wb") as f:
-                f.write(data)
-        real = updater._hardlink
-
-        def meanwhile(a, b):
-            ok = real(a, b)
-            os.replace(newer, cur)                                 # someone puts a newer copy at the path
-            return ok
-        ver = mock.patch.object(updater, "_installed_version",
-                                side_effect=lambda p: updater.__version__ if p == cur else "99.9.9")
-        with mock.patch.object(updater, "ensure_verified"), ver, mock.patch.object(updater, "_hardlink", meanwhile), \
-                mock.patch.object(updater, "_exe_kind", return_value="app"):
-            with self.assertRaises(updater.UpdateError):
-                updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
-        with open(cur, "rb") as f:
-            self.assertEqual(f.read(), b"a newer version")       # left as it is
-        self.assertTrue(os.path.exists(new))                       # the download is kept
-
     def test_each_drive_probe_keeps_what_it_found(self):
         calls = []
 
@@ -99,7 +77,7 @@ class TestPartB(_Home):
 
     def test_force_reinstalls_the_same_version_and_the_manual_swap_holds_the_scan_lock(self):
         cli_src = open(os.path.join(ROOT, "src", "framemedic", "cli.py"), encoding="utf-8").read()
-        self.assertEqual(cli_src.count("allow_same=bool(a.force)"), 2)
+        self.assertEqual(cli_src.count("allow_same=bool(a.force)"), 1)   # (portable copies save to Downloads)
         dlg = open(os.path.join(ROOT, "src", "framemedic", "gui", "dialog_update.py"), encoding="utf-8").read()
         self.assertIn("lock = engine.RunLock()", dlg)
 

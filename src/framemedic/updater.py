@@ -1,16 +1,15 @@
 """In-app updates from the project's GitHub releases.
 
-Flow: check the latest release -> download FrameMedic.exe and its .sha256 -> verify the checksum ->
-rename the running exe to FrameMedic.old.exe (Windows allows renaming a running program, not
-overwriting it) -> move the new exe into place -> restart. The old copy is deleted on the next start.
-Only https://github.com/<repo>/releases/download/... URLs are accepted."""
+Flow: check the latest release -> download the installer (an installed copy) or the portable exe, and its
+.sha256 -> verify the checksum, kind, signer and version -> an installed copy runs the installer, which updates
+it in place; a portable copy saves the new exe to Downloads for you to swap in (it never replaces itself).
+Only https://github.com/<repo>/releases/download/<tag>/<that file's own name> addresses are accepted."""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import threading
@@ -34,10 +33,6 @@ INSTALLED_EXE = "FrameMedic.exe"                      # the name the installer g
 
 class UpdateError(RuntimeError):
     pass
-
-
-class PublishError(UpdateError):
-    """The new version was checked and is fine, but couldn't be put in place here (Save to Downloads can help)."""
 
 
 def parse_version(v: str) -> tuple:
@@ -316,6 +311,42 @@ def held(path: str, kind: str) -> _Held:
     return _Held(path, kind)
 
 
+def save_verified_copy(path: str, version: str, kind: str = "app", folder: str | None = None) -> str:
+    """Save a checked download to folder (your Downloads folder unless given) as FrameMedic-<version>.exe (or
+    "... (2).exe": never over a file that's there). It's held while it's checked (its digest, kind and signer)
+    and copied through that hold, so the copy is exactly the checked file. Returns the copy's path."""
+    folder = folder or os.path.join(os.path.expanduser("~"), "Downloads")
+    os.makedirs(folder, exist_ok=True)
+    with held(path, kind) as f:
+        v = _installed_version(path)
+        if os.name == "nt" and v != version:
+            raise UpdateError(f"the download is {v or 'an unknown version'}, not {version}")
+        stem = f"FrameMedic-{version}" if kind == "app" else f"FrameMedic-Setup-{version}"
+        for n in range(1, 1000):
+            dest = os.path.join(folder, f"{stem}.exe" if n == 1 else f"{stem} ({n}).exe")
+            try:
+                out = open(dest, "xb")
+            except FileExistsError:
+                continue
+            try:
+                with out:
+                    if f is not None:
+                        for b in f.chunks():
+                            out.write(b)
+                    else:
+                        with open(path, "rb") as src:
+                            for b in iter(lambda: src.read(1 << 20), b""):
+                                out.write(b)
+            except BaseException:
+                try:
+                    os.remove(dest)               # only the file it just created
+                except OSError:
+                    pass
+                raise
+            return dest
+    raise UpdateError("no free file name in that folder")
+
+
 def ensure_verified(path: str) -> None:
     """Right before running or installing a download: still the exact file that was verified, and (once
     releases are code-signed) signed by the same publisher as this copy of FrameMedic."""
@@ -408,22 +439,6 @@ def current_exe() -> str | None:
     return sys.executable if getattr(sys, "frozen", False) else None
 
 
-def folder_writable(folder: str) -> bool:
-    """Whether this user can create files in folder. The probe is a new file (exclusive create, a name
-    nothing else has), so no existing file is ever opened, changed or removed."""
-    import tempfile
-    try:
-        fd, probe = tempfile.mkstemp(prefix=".fm-write-test-", dir=folder)
-    except OSError:
-        return False
-    os.close(fd)
-    try:
-        os.remove(probe)
-    except OSError:
-        pass
-    return True
-
-
 def _sha256_of(path: str) -> str:
     import hashlib
     h = hashlib.sha256()
@@ -431,42 +446,6 @@ def _sha256_of(path: str) -> str:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
     return h.hexdigest()
-
-
-def apply(new_exe: str, current: str, expected_sha: str | None = None, new_version: str | None = None,
-          allow_older: bool = False, allow_same: bool = False) -> str:
-    """Swap the exe for the new one, in one step. Returns the path the old copy is kept at.
-
-    expected_sha (required): the exe this copy started as (started_sha(), taken at start-up). If the file there
-    is no longer that one, another update got there first and nothing is changed. new_version: the version being
-    installed; an older one only with allow_older (you chose to go back). One update at a time for this exe, for
-    every copy of FrameMedic and every Windows session."""
-    if not expected_sha:
-        raise UpdateError("couldn't confirm which version is installed, so nothing was changed")
-    if new_version and not allow_older and not is_newer(new_version) \
-            and not (allow_same and parse_version(new_version) == parse_version(__version__)):
-        raise UpdateError(f"{new_version} isn't newer than this version ({__version__}); nothing was changed")
-    ensure_verified(new_exe)
-    if _exe_kind(new_exe) != "app":
-        raise UpdateError("the download isn't the FrameMedic app; nothing was changed")
-    with _UpdateLock(current):
-        # the build on disk now, from its own version information: it must be the version that's running (so
-        # nothing else updated it meanwhile), and the new one must be newer than it unless you chose to go back
-        installed = _installed_version(current)
-        if installed != __version__:
-            raise UpdateError(f"the installed FrameMedic is {installed or 'an unknown version'}, not {__version__} "
-                              "that is running; nothing was changed")
-        # and the download's own version information: the release it was offered as, and (unless going back was
-        # chosen) newer than the installed one
-        candidate = _installed_version(new_exe)
-        if not candidate or (new_version and candidate != new_version):
-            raise UpdateError(f"the download is {candidate or 'an unknown version'}, not {new_version or 'a known one'}; "
-                              "nothing was changed")
-        older = parse_version(candidate) < parse_version(installed)
-        same = parse_version(candidate) == parse_version(installed)
-        if not allow_older and (older or (same and not allow_same)):
-            raise UpdateError(f"{candidate} isn't newer than the installed {installed}; nothing was changed")
-        return _apply(new_exe, current, expected_sha)
 
 
 def _installed_version(exe: str) -> str:
@@ -516,96 +495,6 @@ def _version_text(exe: str, field: str) -> str:
         return ""
 
 
-_STARTED_SHA: dict[str, str] = {}
-
-
-def started_sha() -> str:
-    """The SHA-256 of this copy's exe as it was when first asked. Called first thing at start-up (window, tray
-    and command line), so it's the version that's running; "" if it couldn't be read (then nothing installs)."""
-    exe = current_exe()
-    if not exe:
-        return ""
-    if exe not in _STARTED_SHA:
-        try:
-            _STARTED_SHA[exe] = _sha256_of(exe)
-        except OSError:
-            _STARTED_SHA[exe] = ""
-    return _STARTED_SHA[exe]
-
-
-def _kernel32():
-    import ctypes
-    import ctypes.wintypes as W
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateFileW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, ctypes.c_void_p, W.DWORD, W.DWORD, W.HANDLE]
-    k32.CreateFileW.restype = W.HANDLE
-    k32.CloseHandle.argtypes = [W.HANDLE]
-    k32.CloseHandle.restype = W.BOOL
-    k32.SetFileInformationByHandle.argtypes = [W.HANDLE, ctypes.c_int, ctypes.c_void_p, W.DWORD]
-    k32.SetFileInformationByHandle.restype = W.BOOL
-    k32.CreateMutexW.argtypes = [ctypes.c_void_p, W.BOOL, W.LPCWSTR]
-    k32.CreateMutexW.restype = W.HANDLE
-    k32.WaitForSingleObject.argtypes = [W.HANDLE, W.DWORD]
-    k32.WaitForSingleObject.restype = W.DWORD
-    k32.ReleaseMutex.argtypes = [W.HANDLE]
-    k32.ReleaseMutex.restype = W.BOOL
-    k32.GetFileInformationByHandle.argtypes = [W.HANDLE, ctypes.c_void_p]
-    k32.GetFileInformationByHandle.restype = W.BOOL
-    return k32, W
-
-
-def _target_key(target: str) -> str:
-    """The same for every way of writing the exe's location (another spelling, a junction): the folder's volume
-    and file ID, and the exe's name."""
-    import ctypes
-    name = os.path.basename(target).lower()
-    try:
-        k32, W = _kernel32()
-        h = k32.CreateFileW(os.path.dirname(os.path.abspath(target)), 0x80, 0x7, None, 3, 0x02000000, None)
-        if h and h != W.HANDLE(-1).value:
-            class _Info(ctypes.Structure):
-                _fields_ = [("attr", W.DWORD), ("c", W.FILETIME), ("a", W.FILETIME), ("w", W.FILETIME),
-                            ("vol", W.DWORD), ("sizeh", W.DWORD), ("sizel", W.DWORD), ("links", W.DWORD),
-                            ("idh", W.DWORD), ("idl", W.DWORD)]
-            info = _Info()
-            ok = k32.GetFileInformationByHandle(h, ctypes.byref(info))
-            k32.CloseHandle(h)
-            if ok:
-                return f"{info.vol:08x}-{info.idh:08x}{info.idl:08x}-{name}"
-    except (OSError, AttributeError):
-        pass
-    return os.path.normcase(os.path.realpath(target))
-
-
-class _UpdateLock:
-    """Held through a whole portable swap, for that exe: a named Windows mutex from its location, visible to every
-    Windows session (Global, falling back to this session's Local), so every copy of FrameMedic updating the
-    same exe waits its turn. Raises if another update holds it."""
-    def __init__(self, target: str):
-        self.target = target
-        self.h = None
-
-    def __enter__(self):
-        try:
-            k32, W = _kernel32()
-        except (OSError, AttributeError):
-            return self                          # not Windows
-        base = "FrameMedic-update-" + hashlib.sha1(_target_key(self.target).encode("utf-8")).hexdigest()
-        h = k32.CreateMutexW(None, False, "Global\\" + base)   # every Windows session; no fallback to one session
-        if not h:
-            raise UpdateError("couldn't make sure no other update is running; nothing was changed")
-        r = k32.WaitForSingleObject(h, 0)
-        if r not in (0, 0x80):                   # WAIT_OBJECT_0, or WAIT_ABANDONED (a crashed update)
-            k32.CloseHandle(h)
-            raise UpdateError("another update is in progress; nothing was changed")
-        self.h, self.k32 = h, k32
-        return self
-
-    def __exit__(self, *a):
-        if self.h:
-            self.k32.ReleaseMutex(self.h)
-            self.k32.CloseHandle(self.h)
-            self.h = None
 
 
 def _identity(path: str):
@@ -615,125 +504,6 @@ def _identity(path: str):
     except OSError:
         return None
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
-
-
-def _hardlink(existing: str, new_name: str) -> bool:
-    """A second name for a file (it may be running). False where the drive can't (FAT, some network drives)."""
-    try:
-        os.link(existing, new_name)              # fails rather than replace a file at new_name
-        return True
-    except (OSError, NotImplementedError, AttributeError):
-        return False
-
-
-def _atomic_replace(src: str, dest: str, expect_sha: str | None = None) -> None:
-    """Rename src onto dest in one step, even while dest is a running exe (Windows 10 1709 and later, NTFS):
-    dest always names either the old or the new file, never nothing. With expect_sha, src is held (nobody can
-    change, replace or rename it), its bytes checked through that hold, and that same held file renamed.
-    Raises OSError where not supported or the bytes don't match."""
-    if expect_sha:
-        from . import winfile
-        with winfile.Handle(src, winfile.GENERIC_READ | winfile.DELETE, winfile.SHARE_READ) as f:
-            if f.sha256() != expect_sha:
-                raise OSError(0, "the new version changed after it was checked")
-            f.rename(dest, replace=True)
-        return
-    import ctypes
-    k32, W = _kernel32()
-    h = k32.CreateFileW(src, 0x00010000 | 0x80000000, 0x7, None, 3, 0, None)   # DELETE|GENERIC_READ, OPEN_EXISTING
-    if not h or h == W.HANDLE(-1).value:
-        raise OSError(ctypes.get_last_error(), "couldn't open the new version to put it in place")
-    name = os.path.abspath(dest)
-    units = len(name.encode("utf-16-le")) // 2   # UTF-16 code units (a character outside the BMP takes two)
-
-    class _RenameInfo(ctypes.Structure):
-        _fields_ = [("Flags", W.DWORD), ("RootDirectory", W.HANDLE), ("FileNameLength", W.DWORD),
-                    ("FileName", ctypes.c_wchar * (units + 1))]
-    info = _RenameInfo(0x1 | 0x2, None, units * 2, name)   # REPLACE_IF_EXISTS | POSIX_SEMANTICS; length in bytes
-    try:
-        if not k32.SetFileInformationByHandle(h, 22, ctypes.byref(info), ctypes.sizeof(info)):   # FileRenameInfoEx
-            raise OSError(ctypes.get_last_error(), "Windows couldn't replace the exe in one step")
-    finally:
-        k32.CloseHandle(h)
-
-
-def _apply(new_exe: str, current: str, expected_sha: str) -> str:
-    folder = os.path.dirname(current)
-    base = os.path.join(folder, os.path.splitext(os.path.basename(current))[0])
-    old = base + ".old.exe"
-    n = 0
-    while os.path.exists(old):                   # never overwrite or delete a file that's already there
-        n += 1
-        old = f"{base}.old-{int(time.time())}-{n}.exe"
-    new_sha = _verified.get(new_exe) or ""         # the published digest the download was checked against
-    if not new_sha:
-        raise UpdateError("the download wasn't checked; nothing was changed")
-    if _sha256_of(current) != expected_sha:      # another update got there first: nothing to do, download kept
-        raise UpdateError("FrameMedic was changed by another update; nothing was changed")
-    ident = _identity(current)                   # the very file that was checked: volume, file ID, size, time
-    # 1. the complete new version is put beside the exe first (a rename, or across drives a copy into a new
-    #    file) and checked; until then the exe you start is untouched, whatever happens
-    staged = f"{base}.update-{os.getpid()}-{int(time.time())}.exe"
-    _place_new(new_exe, staged, keep_src=True)
-    staged_ident = _identity(staged)             # the staged copy this made: only it is ever removed
-
-    def give_back():
-        """The checked copy goes back where the download was (kept for another try); a copy across drives (the
-        download is still there) is removed."""
-        if os.path.exists(new_exe):
-            _remove_own(staged, staged_ident)
-            return
-        try:
-            os.rename(staged, new_exe)
-        except OSError:
-            pass                                 # kept where it is rather than lose the verified copy
-    if _sha256_of(staged) != new_sha:            # (checked again through a hold right before it's put in place)
-        give_back()
-        raise OSError("the copied update didn't match the verified download")
-    try:
-        # 2. still the exe this copy started as, now that the copy is ready
-        if _sha256_of(current) != expected_sha:
-            raise UpdateError("FrameMedic was changed by another update; nothing was changed")
-        # 3. the backup is recorded before anything moves (no record, no swap), so the next start can remove it
-        #    once the new version is in place, and only if it's still this backup
-        _update_state(lambda st: st.__setitem__("backups", [b for b in (st.get("backups") or [])
-                                                            if isinstance(b, dict)]
-                                                + [{"path": old, "for": current, "sha": new_sha,
-                                                    "old_sha": expected_sha}]), strict=True)
-    except BaseException:
-        give_back()
-        raise
-    # 4. the old exe gets a second name (the backup), then the new one replaces it in one step, so the exe you
-    #    start is always a complete one, even if this is interrupted. Where the drive or Windows can't do that
-    #    (FAT32, some network drives, Windows before 10 1709), nothing is changed: use Save to Downloads.
-    linked = _hardlink(current, old)
-    if not linked or _identity(old) != ident:
-        # the second name isn't certainly the checked exe (it changed, or someone put a file there): left alone
-        give_back()
-        raise PublishError("this folder can't be updated in place (its drive can't keep a second name for the exe); "
-                           "nothing was changed. Use Save to Downloads and replace the exe by hand")
-    try:                                         # which file the backup is: only that file is ever removed later
-        _update_state(lambda st: [b.__setitem__("ident", list(ident)) for b in (st.get("backups") or [])
-                                  if isinstance(b, dict) and b.get("path") == old], strict=True)
-    except Exception:                            # noqa: BLE001 - no record of it: it's simply never removed
-        pass
-    if _identity(current) != ident:              # something took its place since it was checked: nothing changes
-        _remove_own(old, ident)
-        give_back()
-        raise UpdateError("FrameMedic's exe was changed during the update; nothing was changed")
-    try:
-        _atomic_replace(staged, current, expect_sha=new_sha)   # the verified bytes, held through the rename
-    except OSError as e:
-        _remove_own(old, ident)                  # only the second name this made; the exe itself is unchanged
-        give_back()
-        raise PublishError(f"Windows couldn't replace the exe in one step ({e}); nothing was changed. Use Save to "
-                           "Downloads and replace the exe by hand") from None
-    if os.path.exists(new_exe):                  # copied across drives: the download is no longer needed
-        try:
-            os.remove(new_exe)
-        except OSError:
-            pass
-    return old
 
 
 def _remove_own(path: str, ident) -> None:
@@ -747,36 +517,6 @@ def _remove_own(path: str, ident) -> None:
             os.remove(path)
         except OSError:
             pass
-
-
-def _place_new(src: str, dest: str, keep_src: bool = False) -> None:
-    """Put the downloaded exe at dest without ever replacing a file that's there: a rename on the same drive,
-    otherwise a copy into a new file (exclusive create) and then the download is removed."""
-    try:
-        os.rename(src, dest)                     # same drive: fails rather than replace a file at dest
-        return
-    except FileExistsError:
-        raise
-    except OSError:
-        pass                                     # another drive: copy into a new file instead
-    created = False
-    try:
-        with open(src, "rb") as fi, open(dest, "xb") as fo:
-            created = True
-            shutil.copyfileobj(fi, fo, 1 << 20)
-    except BaseException:
-        if created:                              # only the partial file this made
-            try:
-                os.remove(dest)
-            except OSError:
-                pass
-        raise
-    try:
-        shutil.copystat(src, dest)
-    except OSError:
-        pass
-    if not keep_src:
-        os.remove(src)
 
 
 def relaunch(exe: str) -> None:
@@ -985,9 +725,7 @@ def needs_admin(mode: str) -> bool:
     exe = current_exe()
     if not exe:
         return False
-    if mode == "setup" and installed_for_all_users():
-        return True
-    return not folder_writable(os.path.dirname(exe))
+    return mode == "setup" and installed_for_all_users()   # a portable copy is updated by hand: never needs it
 
 
 AUTO_FAILURE_WAIT_HOURS = 24
@@ -1049,6 +787,8 @@ def auto_install_decision(s: dict, info: dict | None, *, scan_running: bool, mod
         return "notify", "an automatic install of this version failed recently"
     if not mode:
         return "none", "running from source"
+    if mode != "setup":
+        return "notify", "a portable copy is updated by hand (the update is saved to Downloads)"
     if mode == "setup" and not info.get("setup_url"):
         return "notify", "this release has no installer"
     if admin:

@@ -145,58 +145,6 @@ class TestOnePortableUpdateAtATime(_Home):
                 f.write(data)
         return folder, cur, new
 
-    def test_no_record_no_swap(self):
-        folder, cur, new = self._files()
-        real = updater._update_state
-
-        def no_save(change, strict=False):
-            if strict:
-                raise OSError("disk full")
-            return real(change, strict)
-        with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater, "_update_state", no_save):
-            with self.assertRaises(OSError):
-                updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
-        with open(cur, "rb") as f:
-            self.assertEqual(f.read(), b"old version")
-        self.assertEqual(sorted(os.listdir(folder)), ["FrameMedic-Portable.exe", "download.exe"])   # download kept
-
-    def test_another_update_that_finished_first_is_never_moved_aside(self):
-        folder, cur, new = self._files()
-        real_place = updater._place_new
-
-        def meanwhile(src, dest, **k):
-            real_place(src, dest)
-            with open(cur, "wb") as f:                          # another update put its own exe in place
-                f.write(b"the other update")
-        with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater, "_place_new", meanwhile):
-            with self.assertRaises(updater.UpdateError):
-                updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
-        with open(cur, "rb") as f:
-            self.assertEqual(f.read(), b"the other update")
-        self.assertEqual(sorted(os.listdir(folder)), ["FrameMedic-Portable.exe", "download.exe"])
-
-    def test_only_one_update_at_a_time(self):
-        folder, cur, new = self._files()
-        held, release = __import__("threading").Event(), __import__("threading").Event()
-
-        def other_update():
-            with updater._UpdateLock(cur):
-                held.set()
-                release.wait(5)
-        t = __import__("threading").Thread(target=other_update)
-        t.start()
-        held.wait(5)
-        try:
-            with mock.patch.object(updater, "ensure_verified"):
-                with self.assertRaises(updater.UpdateError):
-                    updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
-        finally:
-            release.set()
-            t.join()
-        with open(cur, "rb") as f:
-            self.assertEqual(f.read(), b"old version")
-
-
 class TestTheCommandLineNeverGoesBack(_Home):
     def test_an_older_release_is_refused(self):
         from framemedic import cli
@@ -204,29 +152,26 @@ class TestTheCommandLineNeverGoesBack(_Home):
         a = mock.Mock(install=True, force=True)
         with mock.patch.object(updater, "latest", return_value=older), \
                 mock.patch.object(updater, "current_exe", return_value=r"C:\Apps\FrameMedic-Portable.exe"), \
-                mock.patch.object(updater, "apply") as apply, mock.patch.object(updater, "run_setup") as setup, \
-                mock.patch.object(updater, "download") as download:
+                mock.patch.object(updater, "save_verified_copy") as save, \
+                mock.patch.object(updater, "run_setup") as setup, mock.patch.object(updater, "download") as download:
             with self.assertRaises(SystemExit):
                 cli.cmd_update(a)
-        apply.assert_not_called()
+        save.assert_not_called()
         setup.assert_not_called()
         download.assert_not_called()
 
-    def test_a_portable_update_holds_the_scan_lock(self):
+    def test_a_portable_update_is_saved_to_downloads(self):
         from framemedic import cli
         newer = {"version": "99.0.0", "page": "https://example.invalid", "exe_url": "x", "setup_url": ""}
         a = mock.Mock(install=True, force=False)
-        held = {}
-
-        def apply(path, exe, **k):
-            held["lock"] = engine.run_active()
         with mock.patch.object(updater, "latest", return_value=newer), \
                 mock.patch.object(updater, "current_exe", return_value=r"C:\Apps\FrameMedic-Portable.exe"), \
                 mock.patch.object(updater, "install_dir", return_value=None), \
                 mock.patch.object(updater, "download", return_value="new.exe"), \
-                mock.patch.object(updater, "apply", apply), mock.patch("builtins.print"):
+                mock.patch.object(updater, "save_verified_copy", return_value="saved.exe") as save, \
+                mock.patch("builtins.print"):
             cli.cmd_update(a)
-        self.assertTrue(held.get("lock"))
+        save.assert_called_once_with("new.exe", "99.0.0", "app")
 
 
 _FAKE_EXE_VERSION = None

@@ -511,48 +511,7 @@ class TestPortableName(unittest.TestCase):
             updater.parse_release(self._rel(["FrameMedic-Setup.exe"]))
 
 
-class TestPortableBackups(_Home):
-    def test_an_existing_file_is_never_deleted_and_only_our_backups_are_tidied(self):
-        from framemedic import updater
-        folder = tempfile.mkdtemp(prefix="fm-portable-")
-        cur = os.path.join(folder, "FrameMedic-Portable.exe")
-        keep = os.path.join(folder, "FrameMedic-Portable.old.exe")       # a copy you kept
-        new = os.path.join(folder, "download.exe")
-        for p, data in ((cur, b"old version"), (keep, b"yours"), (new, b"new version")):
-            with open(p, "wb") as f:
-                f.write(data)
-        with mock.patch.object(updater, "ensure_verified"):
-            backup = updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
-        self.assertNotEqual(backup, keep)
-        with open(keep, "rb") as f:
-            self.assertEqual(f.read(), b"yours")
-        with open(cur, "rb") as f:
-            self.assertEqual(f.read(), b"new version")
-        with mock.patch.object(updater, "current_exe", return_value=cur):
-            updater.cleanup_after_update()
-        self.assertFalse(os.path.exists(backup))                          # ours: tidied
-        self.assertTrue(os.path.exists(keep))                             # yours: left alone
-
-
 class TestPortableUpdateSafety(_Home):
-    def test_where_the_one_step_swap_isnt_possible_nothing_changes(self):
-        from framemedic import updater
-        folder = tempfile.mkdtemp(prefix="fm-swap-")
-        cur = os.path.join(folder, "FrameMedic-Portable.exe")
-        new = os.path.join(folder, "download.exe")
-        for p_, data in ((cur, b"old version"), (new, b"new version")):
-            with open(p_, "wb") as f:
-                f.write(data)
-        for no in ("_hardlink", "_atomic_replace"):
-            with mock.patch.object(updater, "ensure_verified"), \
-                    mock.patch.object(updater, "_hardlink", return_value=False) if no == "_hardlink" else \
-                    mock.patch.object(updater, "_atomic_replace", side_effect=OSError(1, "not supported")):
-                with self.assertRaises(updater.UpdateError):
-                    updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
-            with open(cur, "rb") as f:
-                self.assertEqual(f.read(), b"old version")                     # the exe is as it was
-            self.assertEqual(sorted(os.listdir(folder)), ["FrameMedic-Portable.exe", "download.exe"])   # download kept
-
     def test_a_file_named_like_an_old_backup_is_never_swept(self):
         from framemedic import updater
         folder = tempfile.mkdtemp(prefix="fm-sweep-")

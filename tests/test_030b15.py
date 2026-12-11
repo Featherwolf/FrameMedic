@@ -134,32 +134,9 @@ class TestTheInstalledBuildDecides(_Home):
                 f.write(data)
         return cur, new
 
-    def test_an_unreadable_or_different_installed_version_refuses(self):
-        cur, new = self._files()
-        self.assertEqual(updater._installed_version(cur), "")          # not a Windows program
-        with mock.patch.object(updater, "ensure_verified"):
-            with self.assertRaises(updater.UpdateError):
-                updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
-            with mock.patch.object(updater, "_installed_version", return_value="99.0.0"):
-                with self.assertRaises(updater.UpdateError):           # another update installed 99.0.0 meanwhile
-                    updater.apply(new, cur, expected_sha=updater._sha256_of(cur), new_version="98.0.0")
-        with open(cur, "rb") as f:
-            self.assertEqual(f.read(), b"old version")
-
     @unittest.skipUnless(os.name == "nt", "Windows")
     def test_reads_a_real_programs_version(self):
         self.assertTrue(updater._installed_version(sys.executable))
-
-    @unittest.skipUnless(os.name == "nt", "Windows")
-    def test_no_shared_lock_no_update(self):
-        cur, new = self._files()
-        k32, W = updater._kernel32()
-        fake = mock.Mock(wraps=k32)
-        fake.CreateMutexW = mock.Mock(return_value=None)
-        with mock.patch.object(updater, "_kernel32", return_value=(fake, W)):
-            with self.assertRaises(updater.UpdateError):
-                with updater._UpdateLock(cur):
-                    pass
 
     def test_the_manual_updater_shows_the_updaters_errors(self):
         from framemedic.gui import dialog_update
@@ -250,21 +227,6 @@ class TestRoundFifteen(_Home):
                 t._purge(con)
             self.assertTrue(os.path.exists(q))
 
-    def test_the_downloads_own_version(self):
-        folder = tempfile.mkdtemp(prefix="fm-b15d-")
-        cur, new = os.path.join(folder, "FrameMedic.exe"), os.path.join(folder, "download.exe")
-        for p, data in ((cur, b"old"), (new, b"new")):
-            with open(p, "wb") as f:
-                f.write(data)
-        for candidate, offered in (("98.0.0", "99.0.0"), ("0.0.1", None), ("", "99.0.0")):
-            ver = mock.patch.object(updater, "_installed_version",
-                                    side_effect=lambda p, c=candidate: c if p == new else updater.__version__)
-            with mock.patch.object(updater, "ensure_verified"), ver:
-                with self.assertRaises(updater.UpdateError):
-                    updater.apply(new, cur, expected_sha=updater._sha256_of(cur), new_version=offered)
-        with open(cur, "rb") as f:
-            self.assertEqual(f.read(), b"old")
-
     def test_sonarr_radarr_values(self):
         arr = clients.Arr("radarr", "http://h:7878", "1234567890" * 3 + "12")
         with self.assertRaises(clients.ApiError):
@@ -290,22 +252,6 @@ class TestRoundFifteen(_Home):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         wf = open(os.path.join(root, ".github", "workflows", "release.yml"), encoding="utf-8").read()
         self.assertIn("doesn't match the code's version", wf)
-
-    def test_a_download_across_drives_stays_until_the_swap_succeeds(self):
-        folder = tempfile.mkdtemp(prefix="fm-b15x-")
-        src, dest = os.path.join(tempfile.mkdtemp(prefix="fm-b15y-"), "dl.exe"), os.path.join(folder, "s.exe")
-        with open(src, "wb") as f:
-            f.write(b"new")
-        real = os.rename
-
-        def other_drive(a, b):
-            if a == src:
-                raise OSError(18, "not the same device")
-            return real(a, b)
-        with mock.patch.object(updater.os, "rename", side_effect=other_drive):
-            updater._place_new(src, dest, keep_src=True)
-        self.assertTrue(os.path.exists(src) and os.path.exists(dest))
-
 
 if __name__ == "__main__":
     unittest.main()
