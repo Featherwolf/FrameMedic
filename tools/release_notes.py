@@ -24,7 +24,8 @@ def section(version: str) -> str:
         body = (f"**Beta of {core}, for testing.** It isn't offered as an update unless *Include beta versions* "
                 "is on in Settings > Updates.\n\n" + body)
     return (f"{body}\n\n**Install:** download `FrameMedic-Setup.exe` below (per-user install, no admin needed). "
-            "Prefer a portable app? Download `FrameMedic.exe` instead. FrameMedic updates itself from About > "
+            "Prefer a portable app? Download `FrameMedic-Portable.exe` instead (`FrameMedic.exe` is the same file, "
+            "kept so older versions can update). FrameMedic updates itself from About > "
             "Check for updates. Requires FFmpeg and smartmontools; see the README. Verify downloads with the "
             "`.sha256` files.\n")
 

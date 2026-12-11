@@ -319,13 +319,14 @@ def apply(new_exe: str, current: str) -> str:
     """Swap the running exe for the new one. Returns the path of the renamed old copy."""
     ensure_verified(new_exe)
     folder = os.path.dirname(current)
-    old = os.path.join(folder, os.path.splitext(os.path.basename(current))[0] + ".old.exe")
-    if os.path.exists(old):
-        try:
-            os.remove(old)
-        except OSError:
-            old = old[:-8] + f".old-{int(time.time())}.exe"
+    base = os.path.join(folder, os.path.splitext(os.path.basename(current))[0])
+    old = base + ".old.exe"
+    n = 0
+    while os.path.exists(old):                   # never overwrite or delete a file that's already there
+        n += 1
+        old = f"{base}.old-{int(time.time())}-{n}.exe"
     os.replace(current, old)                     # allowed while running
+    _save_state(backups=[b for b in (load_state().get("backups") or []) if isinstance(b, str)] + [old])
     try:
         shutil.move(new_exe, current)            # copy across drives if needed
     except OSError:
@@ -347,12 +348,23 @@ def cleanup_after_update() -> None:
     exe = current_exe()
     if exe:
         folder = os.path.dirname(exe)
-        for name in os.listdir(folder):
+        for name in os.listdir(folder):          # what versions before 0.3.0 left (they used this one name)
             if re.match(r"FrameMedic\.old(-\d+)?\.exe$", name, re.I):
                 try:
                     os.remove(os.path.join(folder, name))
                 except OSError:
                     pass
+    left = []
+    for b in load_state().get("backups") or []:  # only the copies this updater set aside itself
+        if not isinstance(b, str):
+            continue
+        if b == exe or not os.path.exists(b):
+            continue
+        try:
+            os.remove(b)
+        except OSError:
+            left.append(b)
+    _save_state(backups=left)
     d = os.path.join(paths.home(), "updates")
     own = re.compile(r"FrameMedic(-Setup)?-[\w.\-]+\.exe(\.part)?", re.I)
 
