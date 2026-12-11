@@ -89,12 +89,14 @@
   replacement is still the item's file. A file held in quarantine after an interruption can be restored.
 - **An unreadable record from Sonarr/Radarr** skips that item instead of stopping the run.
 - **Ready to delete** holds the replacement and checks it once more at the moment of deleting; Sonarr/Radarr
-  must name exactly the episode or movie asked for before anything changes there; a rollback moves back
-  only the exact file FrameMedic moved; and *Move to quarantine* for junk moves only the file as it was listed.
+  must name exactly the episode or movie asked for before anything changes there (and checks once more
+  after blocklisting, right before the delete); a rollback moves back only the exact file FrameMedic moved;
+  a move to another drive holds the file from the start, so exactly that file is copied and removed; and
+  *Move to quarantine* for junk moves only the file as it was listed.
 - **Tools are programs.** ffmpeg, ffprobe and smartctl must be the `.exe` itself: a `.cmd` or `.bat` wrapper
   is no longer used (a file name with `&` in it could have been read as a command).
-- **The installer's own files** are named `FrameMedic-LICENSE.txt` and `FrameMedic-THIRD_PARTY_NOTICES.md`,
-  so it never replaces another program's `LICENSE` in a folder you chose.
+- **The installer puts only FrameMedic.exe in the folder you choose** (its licence and third-party notices are
+  inside it, under About), so it never replaces a file of yours there.
 - **Connection checks never show or keep your server's address** in their messages (it can hold a sign-in
   value); folder and release names a server sends are checked against every key you've saved.
 - **A failing drive is never hidden:** when Windows and smartctl disagree about a disk, the worse report
