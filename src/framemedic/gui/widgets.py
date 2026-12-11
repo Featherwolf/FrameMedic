@@ -323,14 +323,17 @@ def confirm(parent, title: str, text: str, ok: str = "Continue") -> bool:
     return box.clickedButton() is b_ok
 
 
-def choose(parent, title: str, text: str, options: list[str]) -> int | None:
-    """Ask with several answers; returns the index of the one picked, or None for Cancel / closing the box."""
+def choose(parent, title: str, text: str, options: list[str], plain: bool = False) -> int | None:
+    """Ask with several answers; returns the index of the one picked, or None for Cancel / closing the box.
+    plain: show the text exactly as text (for anything that came from outside FrameMedic)."""
     box = QMessageBox(parent)
-    box.setIcon(QMessageBox.Warning)
+    box.setIcon(QMessageBox.Information if plain else QMessageBox.Warning)
     box.setWindowTitle(title)
+    if plain:
+        box.setTextFormat(Qt.PlainText)
     box.setText(text)
     buttons = [box.addButton(o, QMessageBox.AcceptRole) for o in options]
-    cancel = box.addButton("Cancel", QMessageBox.RejectRole)
+    cancel = box.addButton("Close" if plain and not options else "Cancel", QMessageBox.RejectRole)
     box.setDefaultButton(cancel)
     box.setEscapeButton(cancel)
     box.exec()

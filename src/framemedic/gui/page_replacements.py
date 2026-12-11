@@ -312,18 +312,15 @@ class ReplacementsPage(QWidget):
 
     def _show_release(self, r):
         if isinstance(r, str):
-            info(self, "Report broken download", r)
+            choose(self, "Report broken download", r, [], plain=True)
             return
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices, QGuiApplication
-        text = f"Release: {r['title'] or '(no name recorded)'}\nFrom: {r['indexer'] or '(not recorded)'}\n\n"
-        text += (r["url"] if r["url"] else "The indexer didn't give a page for this release. Search for the release "
+        text = f"Release: {r['title'] or '(no usable name recorded)'}\nFrom: {r['indexer'] or '(not recorded)'}\n\n"
+        text += (r["url"] if r["url"] else "There's no release page FrameMedic can safely open. Search for the release "
                  "name on the indexer or tracker to report it.")
         options = (["Open release page"] if r["url"] else []) + (["Copy release name"] if r["title"] else [])
-        if not options:
-            info(self, "Report broken download", text)
-            return
-        pick = choose(self, "Report broken download", text, options)
+        pick = choose(self, "Report broken download", text, options, plain=True)
         if pick is not None and options[pick] == "Open release page":
             QDesktopServices.openUrl(QUrl(r["url"]))
         elif pick is not None:

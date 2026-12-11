@@ -1,0 +1,286 @@
+"""0.3.0-beta.2: the review's findings. Keys are only ever sent to the address they were saved for and never
+leak through a server's reply; the release link and name are safe to open and copy; malformed or endless
+Jellyfin/Emby replies can't stall a run; new files really go first."""
+import http.server
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from framemedic import clients, credstore, engine, health, settings, store  # noqa: E402
+
+KEY = "Zx9Kq2Lm8Np4Rt6Vw1Yb3Cd5"
+
+
+class _Home(unittest.TestCase):
+    def setUp(self):
+        self._old = os.environ.get("FRAMEMEDIC_HOME")
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-030b2-")
+        credstore._memory.clear()
+
+    def tearDown(self):
+        credstore._memory.clear()
+        if self._old is None:
+            os.environ.pop("FRAMEMEDIC_HOME", None)
+        else:
+            os.environ["FRAMEMEDIC_HOME"] = self._old
+
+
+class TestKeysStayWithTheirAddress(_Home):
+    def test_saved_key_is_only_for_its_address(self):
+        credstore.set_media_key("jellyfin", KEY, "http://192.0.2.10:8096/")
+        self.assertEqual(credstore.media_key_for("jellyfin", "http://192.0.2.10:8096"), (KEY, "ok"))
+        self.assertEqual(credstore.media_key_for("jellyfin", "HTTP://192.0.2.10:8096/web"), (KEY, "ok"))
+        for other in ("http://evil.example:8096", "https://192.0.2.10:8096", "http://192.0.2.10:8097", "", "nonsense"):
+            self.assertEqual(credstore.media_key_for("jellyfin", other), ("", "moved"), other)
+        self.assertEqual(credstore.media_key_for("emby", "http://192.0.2.10:8096"), ("", "missing"))
+
+    def test_keys_saved_before_030_are_tied_to_the_address_in_settings(self):
+        s = settings.load()
+        s["plex"]["url"] = "http://192.0.2.20:32400"
+        settings.save(s)
+        credstore.set_secret("plex", KEY)              # saved by an older version: no address recorded
+        self.assertEqual(credstore.plex_token_for("http://evil.example:32400"), ("", "moved"))
+        self.assertEqual(credstore.plex_token_for("http://192.0.2.20:32400"), (KEY, "ok"))
+
+    def test_deleting_a_key_forgets_its_address(self):
+        credstore.set_connection_key("c1", KEY, "http://192.0.2.30:8989")
+        credstore.delete_secret("conn:c1")
+        self.assertNotIn("conn:c1", credstore._origins())
+
+    def test_a_run_never_sends_a_key_to_a_changed_address(self):
+        s = settings.load()
+        conn = settings.new_connection("sonarr", url="http://192.0.2.40:8989")
+        s["connections"].append(conn)
+        s["jellyfin"].update(enabled=True, url="http://192.0.2.41:8096")
+        settings.save(s)
+        credstore.set_connection_key(conn["id"], KEY, conn["url"])
+        credstore.set_media_key("jellyfin", KEY, s["jellyfin"]["url"])
+        ctx = engine.Context(settings.load())
+        self.assertIn(conn["id"], ctx.arrs)
+        self.assertEqual([k for k, _ in ctx.media_servers], ["jellyfin"])
+        s = settings.load()
+        s["connections"][0]["url"] = "http://evil.example:8989"
+        s["jellyfin"]["url"] = "http://evil.example:8096"
+        settings.save(s)
+        ctx = engine.Context(settings.load())
+        self.assertEqual(ctx.arrs, {})
+        self.assertEqual(ctx.media_servers, [])
+        r = health.check_media_server("jellyfin", s["jellyfin"])
+        self.assertFalse(r["ok"])
+        self.assertIn("address changed", r["problem"])
+
+    def test_separate_data_folders_never_share_keys(self):
+        a = credstore._target("plex")
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-030b2-other-")
+        self.assertNotEqual(a, credstore._target("plex"))
+        os.environ.pop("FRAMEMEDIC_HOME")
+        self.assertEqual(credstore._target("plex"), "FrameMedic:plex")
+
+
+class _Redirect(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(302)
+        self.send_header("Location", f"http://{KEY.lower()}.example/System/Info")
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+class TestRepliesNeverLeakTheKey(unittest.TestCase):
+    def test_redirect_error_names_no_address(self):
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _Redirect)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            c = clients.MediaBrowser("emby", f"http://127.0.0.1:{srv.server_port}", KEY)
+            with self.assertRaises(clients.ApiError) as cm:
+                c.identity(timeout=10)
+        finally:
+            srv.shutdown()
+        self.assertNotIn(KEY.lower(), str(cm.exception).lower())
+        self.assertIn("redirected", str(cm.exception))
+
+    def test_identity_fields_are_validated(self):
+        c = clients.MediaBrowser("jellyfin", "http://127.0.0.1:1", KEY)
+        with mock.patch.object(c, "get", return_value={"Version": KEY, "ServerName": f"srv {KEY.lower()}"}):
+            self.assertEqual(c.identity(), {"version": "", "name": ""})
+        with mock.patch.object(c, "get", return_value={"Version": "10.11.0", "ServerName": "Den"}):
+            self.assertEqual(c.identity(), {"version": "10.11.0", "name": "Den"})
+        with mock.patch.object(c, "get", return_value=["not", "a", "dict"]):
+            self.assertEqual(c.identity(), {"version": "", "name": ""})
+
+    def test_errors_are_scrubbed(self):
+        c = clients.MediaBrowser("jellyfin", "http://127.0.0.1:1", KEY)
+        with mock.patch.object(clients, "http_json", side_effect=clients.ApiError(f"boom {KEY.upper()} boom")):
+            with self.assertRaises(clients.ApiError) as cm:
+                c.get("/x")
+        self.assertNotIn(KEY.lower(), str(cm.exception).lower())
+        with mock.patch.object(clients, "http_json", side_effect=ValueError(f"bad json near {KEY}")):
+            with self.assertRaises(clients.ApiError) as cm:
+                c.get("/x")
+        self.assertNotIn(KEY, str(cm.exception))
+
+
+class TestReleaseLinkAndName(unittest.TestCase):
+    def test_refused(self):
+        pk = "0123456789abcdef0123456789abcdef"
+        for url in (f"https://tracker.example/{pk}/12345",
+                    f"https://tracker.example/rss/download/{pk}/1",
+                    f"https://tracker.example/download.php/123/{pk}/file.torrent",
+                    "https://jackett.example/dl/idx/?path=Q2lwaGVy&file=x",
+                    "http://172.16.0.5:9696/1/details?id=3", "http://localhost/details/1", "http://prowlarr/details/1",
+                    "http://10.0.0.2/details/1", "https://x.example/details/a?apikey=1",
+                    "https://x.example/details/a?id=1&passkey=2", f"https://x.example/details/{'a' * 60}",
+                    "https://u:p@x.example/details/1", "https://x.example/getnzb/abc"):
+            self.assertIsNone(clients.release_page_url(url), url)
+
+    def test_allowed(self):
+        for url in ("https://indexer.example/details/0123456789abcdef0123456789abcdef",
+                    "https://tracker.example/torrents.php?id=42", "https://tracker.example/details.php?id=7",
+                    "https://nzb.example/geekseek.php?guid=0123456789abcdef0123456789abcdef"):
+            self.assertEqual(clients.release_page_url(url), url)
+
+    def test_release_name(self):
+        self.assertEqual(clients.release_title("Show.S01E01.1080p.WEB.h264-GRP"), "Show.S01E01.1080p.WEB.h264-GRP")
+        for bad in ("https://x.example/dl?apikey=1", "name?r=abc", "a\nb", "x" * 400, None, "", "www.site.example"):
+            self.assertEqual(clients.release_title(bad), "", bad)
+
+    def test_a_download_link_in_the_page_field_is_never_offered(self):
+        arr = clients.Arr("radarr", "http://127.0.0.1:1", "k", [("/movies", r"D:\Movies")], "Radarr", "c1")
+        hist = [{"eventType": "grabbed", "downloadId": "D", "sourceTitle": "https://jackett.example/dl/x?jackett_apikey=1",
+                 "data": {"indexer": "Idx", "nzbInfoUrl": "https://prowlarr.example/1/download?apikey=Z&link=y"}},
+                {"eventType": "downloadFolderImported", "downloadId": "D",
+                 "data": {"importedPath": "/movies/Film (2020)/Film.mkv"}}]
+        with mock.patch.object(arr, "call", return_value=hist):
+            r = arr.release_of(r"D:\Movies\Film (2020)\Film.mkv", 5, [5])
+        self.assertEqual((r["title"], r["url"]), ("", None))
+
+
+class TestBadServerReplies(unittest.TestCase):
+    def test_times(self):
+        for bad in (12345, None, "", "garbage", "0001-01-01T00:00:00+01:00", "9" * 60):
+            self.assertIsNone(clients.parse_server_time(bad), bad)
+
+    def test_malformed_items_are_skipped_and_paging_ends(self):
+        c = clients.MediaBrowser("jellyfin", "http://127.0.0.1:1", "k", [("/tv", r"D:\TV")])
+        calls = []
+
+        def fake_get(path, timeout=120, **p):
+            if path == "/Users":
+                return [{"Id": "abc123", "Policy": {"IsAdministrator": True}}]
+            calls.append(p.get("StartIndex"))
+            n = len(calls)
+            items = [{"Path": "/tv/S/a.mkv", "DateCreated": 12345},              # numeric time: just unknown
+                     "not an item", {"MediaSources": "nope", "Path": 7},
+                     {"Path": f"/tv/S/{n}.mkv", "MediaSources": [{"Path": f"/tv/S/{n}.mkv"}]}]
+            return {"Items": items, "TotalRecordCount": 10 ** 9 + n * 1000}   # a count that keeps growing
+        with mock.patch.object(c, "get", side_effect=fake_get), mock.patch.object(c, "MAX_PAGES", 5):
+            out = c.media_problems([r"D:\TV"], min_age_hours=0)
+        self.assertEqual(len(calls), 5)                                          # bounded
+        self.assertTrue(any("a.mkv" in k for k in out))
+        self.assertTrue(all("shows no" in v for v in out.values()))
+
+    def test_stop_ends_the_read(self):
+        c = clients.MediaBrowser("jellyfin", "http://127.0.0.1:1", "k")
+        with mock.patch.object(c, "get", return_value=[]):
+            with self.assertRaises(clients.ApiError):
+                c.media_problems([r"D:\TV"], stop=lambda: True)
+
+    def test_odd_emby_user_id_is_refused(self):
+        c = clients.MediaBrowser("emby", "http://127.0.0.1:1", "k")
+        with mock.patch.object(c, "get", return_value=[{"Id": "../System/Configuration?x=", "Policy": {}}]):
+            with self.assertRaises(clients.ApiError):
+                c.media_problems([r"D:\TV"])
+
+
+class TestNewFilesFirst(_Home):
+    def test_asked_then_new_then_old_flagged(self):
+        con = store.connect()
+        now = time.time()
+        rows = [("old-flagged", now - 90 * 86400, None), ("new-plain", now - 3600, None),
+                ("asked", now - 200 * 86400, "rechecking"), ("old-plain", now - 100 * 86400, None)]
+        for k, mt, q in rows:
+            con.execute("INSERT INTO files(pkey, path, mtime, queued) VALUES(?,?,?,?)", (k, k, mt, q))
+        con.commit()
+        ordered = ["old-flagged", "new-plain", "asked", "old-plain"]       # as the warning signs ranked them
+        got = engine.asked_then_new_first(con, ordered, now - 7 * 86400)
+        self.assertEqual(got, ["asked", "new-plain", "old-flagged", "old-plain"])
+        con.close()
+
+
+try:
+    from PySide6.QtWidgets import QApplication
+except ImportError:
+    QApplication = None
+_KEEP = []
+
+
+@unittest.skipIf(QApplication is None, "PySide6 not installed")
+class TestConnectionsPage(_Home):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_card_keeps_unsaved_edits_and_never_sends_a_saved_key_elsewhere(self):
+        from framemedic.gui import page_connections as pc
+        s = settings.load()
+        s["jellyfin"].update(enabled=True, url="http://192.0.2.50:8096")
+        settings.save(s)
+        credstore.set_media_key("jellyfin", KEY, "http://192.0.2.50:8096")
+        card = pc.MediaServerCard("jellyfin")
+        _KEEP.append(card)
+        card.reload(settings.load())
+        card.url.setText("http://evil.example:8096")
+        card._edited()
+        card.reload(settings.load())                                     # a health refresh
+        self.assertEqual(card.url.text(), "http://evil.example:8096")    # the edit survives
+        with mock.patch.object(pc, "MediaBrowser") as mb, mock.patch.object(pc, "run_job") as rj:
+            card.test()
+            card.read_folders()
+        mb.assert_not_called()
+        rj.assert_not_called()
+        self.assertIn("address changed", card.status.text())
+
+    def test_read_folders_never_probes_server_paths(self):
+        from framemedic.gui import page_connections as pc
+        s = settings.load()
+        s["folders"] = [{"path": r"D:\Media\TV", "enabled": True}]
+        s["jellyfin"].update(enabled=True, url="http://192.0.2.51:8096")
+        settings.save(s)
+        credstore.set_media_key("jellyfin", KEY, "http://192.0.2.51:8096")
+        card = pc.MediaServerCard("jellyfin")
+        _KEEP.append(card)
+        card.reload(settings.load())
+        fake = mock.Mock()
+        fake.library_folders.return_value = [r"D:\Media\TV", "/data/tv", r"\\offline-nas\share\movies"]
+
+        def sync_job(owner, fn, *a, on_done=None, **k):
+            on_done(fn())
+        server = set(fake.library_folders.return_value)
+
+        def trap(real):
+            def probe(p):
+                if p in server:
+                    raise AssertionError(f"probed a server path: {p}")
+                return real(p)
+            return probe
+        with mock.patch.object(pc, "MediaBrowser", return_value=fake), mock.patch.object(pc, "run_job", sync_job), \
+                mock.patch("os.path.isdir", side_effect=trap(os.path.isdir)), \
+                mock.patch("os.path.exists", side_effect=trap(os.path.exists)):
+            card.read_folders()
+        self.assertEqual([p["server"] for p in card.pairs()], [r"D:\Media\TV", "/data/tv", r"\\offline-nas\share\movies"])
+        self.assertEqual(card.pairs()[0]["local"], "")                  # already a library here
+        self.assertEqual(card.pairs()[1]["local"], os.path.normpath(r"D:\Media\TV"))   # same folder name
+
+
+if __name__ == "__main__":
+    unittest.main()

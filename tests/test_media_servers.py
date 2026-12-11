@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
 os.environ.setdefault("FRAMEMEDIC_HOME", tempfile.mkdtemp(prefix="fm-test-"))
 
 from framemedic import clients, engine, health, settings, store  # noqa: E402
@@ -133,7 +134,7 @@ class TestEngineAndHealth(unittest.TestCase):
             def __init__(self, name, found=None, fail=False):
                 self.name, self.found, self.fail = name, found or {}, fail
 
-            def media_problems(self, roots):
+            def media_problems(self, roots, stop=None):
                 if self.fail:
                     raise clients.ApiError("down")
                 return self.found
@@ -155,12 +156,12 @@ class TestEngineAndHealth(unittest.TestCase):
         con.close()
 
     def test_health_check(self):
-        with mock.patch.object(health.credstore, "media_key", return_value="k"), \
+        with mock.patch.object(health.credstore, "media_key_for", return_value=("k", "ok")), \
                 mock.patch.object(clients, "http_json", FakeServer()):
             r = health.check_media_server("jellyfin", {"url": "http://j"})
         self.assertTrue(r["ok"])
         self.assertEqual(r["version"], "10.10.3")
-        with mock.patch.object(health.credstore, "media_key", return_value=""):
+        with mock.patch.object(health.credstore, "media_key_for", return_value=("", "missing")):
             r = health.check_media_server("emby", {"url": "http://e"})
         self.assertFalse(r["ok"])
         self.assertIn("API key", r["problem"])

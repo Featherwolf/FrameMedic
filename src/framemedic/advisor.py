@@ -94,9 +94,14 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
         add("problem", "No library folders yet, so there's nothing to scan. Add Sonarr, Radarr or a folder.",
             "connections")
     for c in ([] if demo else conns):
-        if settings_mod.connected(c) and not credstore.connection_key(c["id"]):
-            add("problem", f"{c['name']} has no API key saved; FrameMedic can't match or replace its files.",
-                "connections")
+        if settings_mod.connected(c):
+            _, key_state = credstore.connection_key_for(c["id"], c.get("url", ""))
+            if key_state == "missing":
+                add("problem", f"{c['name']} has no API key saved; FrameMedic can't match or replace its files.",
+                    "connections")
+            elif key_state == "moved":
+                add("problem", f"{c['name']}'s address changed since its API key was saved, so FrameMedic won't "
+                    "send the key there. Edit the connection and enter the key again.", "connections")
         libs = [lib for lib in c.get("libraries", []) if lib.get("enabled", True)]
         if not libs:
             add("warning", f"{c['name']} has no library folders selected for scanning.", "connections")

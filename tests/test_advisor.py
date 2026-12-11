@@ -5,6 +5,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
 
 from framemedic import advisor, checks, credstore, engine, reports, settings, store  # noqa: E402
 
@@ -45,7 +46,8 @@ class TestFindings(_HomeCase):
     def test_key_saved_and_corrupt_waiting(self):
         # a saved key, without touching the real Windows Credential Manager
         from unittest import mock
-        patcher = mock.patch.object(credstore, "connection_key", lambda cid: "k" if cid == "c1" else "")
+        patcher = mock.patch.object(credstore, "connection_key_for",
+                                    lambda cid, url: ("k", "ok") if cid == "c1" else ("", "missing"))
         patcher.start()
         try:
             s = settings.load()

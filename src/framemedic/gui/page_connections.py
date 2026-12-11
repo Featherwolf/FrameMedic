@@ -9,6 +9,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDial
 
 from .. import credstore, settings as settings_mod
 from ..clients import ApiError, Arr, MediaBrowser, Plex, read_kometa_section
+from ..util import key_of
+
+MOVED_UI = ("The address changed, so enter the API key again: FrameMedic only ever sends a key to the address it "
+            "was saved for.")
 from .tables import setup_table
 from .widgets import Card, FormCard, alert_row, banner, confirm, error, info, page_header, page_scroll
 from .worker import run_job
@@ -136,12 +140,21 @@ class ConnectionDialog(QDialog):
         return out
 
     def _key(self):
-        return self.key.text().strip() or (credstore.connection_key(self.conn["id"]) if self.conn.get("id") else "")
+        """The key typed here, or the saved one if it was saved for this same address."""
+        typed = self.key.text().strip()
+        if typed or not self.conn.get("id"):
+            return typed
+        return credstore.connection_key_for(self.conn["id"], self.url.text().strip())[0]
+
+    def _moved(self) -> bool:
+        """A key is saved, but for another address (and none is typed)."""
+        return bool(not self.key.text().strip() and self.conn.get("id") and credstore.connection_key(self.conn["id"])
+                    and credstore.connection_key_for(self.conn["id"], self.url.text().strip())[1] == "moved")
 
     def test(self):
         url, key = self.url.text().strip(), self._key()
         if not url or not key:
-            self.status.setText("Enter the URL and API key first.")
+            self.status.setText(MOVED_UI if url and self._moved() else "Enter the URL and API key first.")
             return
         self.test_btn.setEnabled(False)
         self.status.setText("Connecting...")
@@ -182,11 +195,14 @@ class ConnectionDialog(QDialog):
         if self.connected.isChecked() and not self.url.text().strip():
             error(self, "Connection", "Enter the URL, or switch off 'Connect to' to only scan its folders.")
             return
+        if self.connected.isChecked() and self._moved():
+            error(self, "Connection", MOVED_UI)
+            return
         self.conn.update(name=self.name.text().strip() or self.conn["kind"].capitalize(),
                          url=self.url.text().strip(), enabled=self.enabled.isChecked(),
                          connected=self.connected.isChecked(), libraries=self._collect_libs())
         if self.key.text().strip():
-            credstore.set_connection_key(self.conn["id"], self.key.text().strip())
+            credstore.set_connection_key(self.conn["id"], self.key.text().strip(), self.url.text().strip())
         s_now = settings_mod.load()
         for lib in self.conn["libraries"]:
             target = lib["local"] or lib["path"]
@@ -252,9 +268,21 @@ class MediaServerCard(FormCard):
             row.addWidget(w)
         row.addWidget(self.status, 1)
         self.add("", row, expand=True)
+        # unsaved edits survive the page's refreshes (connection checks reload it every few minutes)
+        self._dirty, self._filling = False, False
+        self.url.textEdited.connect(self._edited)
+        self.key.textEdited.connect(self._edited)
+        self.on.clicked.connect(self._edited)
+        self.paths.itemChanged.connect(lambda *_: None if self._filling else self._edited())
+
+    def _edited(self, *_):
+        self._dirty = True
 
     # ---- show
-    def reload(self, s: dict):
+    def reload(self, s: dict, force: bool = False):
+        if self._dirty and not force:
+            return
+        self._dirty = False
         conf = s.get(self.kind, {})
         self.on.setChecked(bool(conf.get("enabled")))
         self.url.setText(conf.get("url", ""))
@@ -277,14 +305,18 @@ class MediaServerCard(FormCard):
             self.status.setStyleSheet("")
 
     def _fill(self, pairs: list[tuple[str, str]]):
-        self.paths.setRowCount(0)
-        for server, local in pairs:
-            i = self.paths.rowCount()
-            self.paths.insertRow(i)
-            a = QTableWidgetItem(server)
-            a.setFlags(a.flags() & ~Qt.ItemIsEditable)
-            self.paths.setItem(i, 0, a)
-            self.paths.setItem(i, 1, QTableWidgetItem(local))
+        self._filling = True
+        try:
+            self.paths.setRowCount(0)
+            for server, local in pairs:
+                i = self.paths.rowCount()
+                self.paths.insertRow(i)
+                a = QTableWidgetItem(server)
+                a.setFlags(a.flags() & ~Qt.ItemIsEditable)
+                self.paths.setItem(i, 0, a)
+                self.paths.setItem(i, 1, QTableWidgetItem(local))
+        finally:
+            self._filling = False
         self.paths_cw.fit_soon()
 
     def pairs(self) -> list[dict]:
@@ -297,26 +329,38 @@ class MediaServerCard(FormCard):
         return out
 
     # ---- actions
-    def _client(self) -> MediaBrowser:
-        return MediaBrowser(self.kind, self.url.text().strip(),
-                            self.key.text().strip() or credstore.media_key(self.kind))
+    def _client(self) -> MediaBrowser | None:
+        """A client with the key typed here, or the saved key if it was saved for this same address."""
+        url = self.url.text().strip()
+        key = self.key.text().strip() or credstore.media_key_for(self.kind, url)[0]
+        if not key:
+            self.status.setText(MOVED_UI if credstore.media_key(self.kind) else f"Enter the {self.name} API key first.")
+            return None
+        return MediaBrowser(self.kind, url, key)
 
     def save(self):
+        url = self.url.text().strip() or "http://127.0.0.1:8096"
+        if self.on.isChecked() and not self.key.text().strip() and credstore.media_key(self.kind) and \
+                credstore.media_key_for(self.kind, url)[1] == "moved":
+            error(self, self.name, MOVED_UI)
+            return
         s = settings_mod.load()
         conf = s[self.kind]
         conf["enabled"] = self.on.isChecked()
-        conf["url"] = self.url.text().strip() or "http://127.0.0.1:8096"
+        conf["url"] = url
         conf["paths"] = self.pairs()
         settings_mod.save(s)
         if self.key.text().strip():
-            credstore.set_media_key(self.kind, self.key.text().strip())
-        self.reload(settings_mod.load())
+            credstore.set_media_key(self.kind, self.key.text().strip(), url)
+        self.reload(settings_mod.load(), force=True)
         self.status.setText("Saved.")
         self.saved.emit()
 
     def test(self):
-        self.status.setText("Connecting...")
         c = self._client()
+        if c is None:
+            return
+        self.status.setText("Connecting...")
         run_job(self, c.identity, key=f"{self.kind}-test", busy=self.test_btn,
                 on_done=lambda r: self.status.setText(f"Connected: {self.name} {r.get('version', '')}"),
                 on_fail=lambda e: self.status.setText(f"Couldn't connect: {e}"))
@@ -324,24 +368,35 @@ class MediaServerCard(FormCard):
     def read_folders(self):
         """Fill the list from the server's libraries, keeping what's set and suggesting the rest: the same
         path when this PC has it, or a library folder here with the same name."""
-        self.status.setText("Reading folders...")
         c = self._client()
+        if c is None:
+            return
+        self.status.setText("Reading folders...")
         have = {p["server"]: p["local"] for p in self.pairs()}
         roots = list(settings_mod.library_roots(settings_mod.load()))
 
-        def suggest(server: str) -> str:
-            if have.get(server):
-                return have[server]
-            if os.path.isdir(server) and not server.startswith("/"):
-                return ""                                   # the same path works here: nothing to map
-            leaf = server.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
-            match = [r for r in roots if os.path.basename(os.path.normpath(r)).lower() == leaf]
-            return match[0] if len(match) == 1 else ""
+        def work():
+            """The server's folders with a suggestion for each, worked out here, off the window's thread. The
+            server's paths are only compared with your library folders, never looked up on disk."""
+            rootkeys = [key_of(r) for r in roots]
 
-        def done(folders):
-            self._fill([(f, suggest(f)) for f in folders])
-            self.status.setText(f"{len(folders)} folder(s) found. Check the folders on this PC, then save.")
-        run_job(self, c.library_folders, key=f"{self.kind}-folders", busy=self.read_btn, on_done=done,
+            def suggest(server: str) -> str:
+                if have.get(server):
+                    return have[server]
+                if not server.startswith("/"):
+                    k = key_of(server)
+                    if any(k == r or k.startswith(r + os.sep) for r in rootkeys):
+                        return ""                           # the same path is a library here: nothing to map
+                leaf = server.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+                match = [r for r in roots if os.path.basename(os.path.normpath(r)).lower() == leaf]
+                return match[0] if len(match) == 1 else ""
+            return [(f, suggest(f)) for f in c.library_folders()]
+
+        def done(pairs):
+            self._fill(pairs)
+            self._dirty = True                              # not saved yet
+            self.status.setText(f"{len(pairs)} folder(s) found. Check the folders on this PC, then save.")
+        run_job(self, work, key=f"{self.kind}-folders", busy=self.read_btn, on_done=done,
                 on_fail=lambda e: self.status.setText(f"Couldn't read the folders: {e}"))
 
 
@@ -356,7 +411,8 @@ class ConnectionsPage(QWidget):
         lay.setSpacing(12)
         lay.addWidget(page_header(
             "Connections",
-            "The Sonarr, Radarr and folders to scan. Keys stay in Windows Credential Manager."))
+            "Sonarr, Radarr, folders to scan, and optional media servers. Keys stay in Windows Credential "
+            "Manager."))
         self.alerts = QVBoxLayout()
         self.alerts.setSpacing(6)
         lay.addLayout(self.alerts)
@@ -418,6 +474,13 @@ class ConnectionsPage(QWidget):
         self.plex_on = QCheckBox()
         self.plex_url = QLineEdit()
         self.plex_tok = QLineEdit()
+        self._plex_dirty = False
+
+        def plex_edited(*_):
+            self._plex_dirty = True
+        self.plex_on.clicked.connect(plex_edited)
+        self.plex_url.textEdited.connect(plex_edited)
+        self.plex_tok.textEdited.connect(plex_edited)
         self.plex_tok.setEchoMode(QLineEdit.Password)
         g.add_check("Use Plex", self.plex_on)
         g.add("URL", self.plex_url, expand=True)
@@ -475,7 +538,7 @@ class ConnectionsPage(QWidget):
                 status, tip, color = "! can't connect", f"{h['problem']}. {h['advice']}", theme.current["status"]["corrupt"]
             vals = [status, conn["name"] + ("" if conn.get("enabled", True) else " (off)"), conn["kind"].capitalize(),
                     conn["url"] if linked else "-", ", ".join(libs) or "none selected",
-                    ("saved" if demo or credstore.connection_key(conn["id"]) else "missing") if linked else "not used"]
+                    self._key_text(conn, demo) if linked else "not used"]
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 it.setData(Qt.UserRole, conn["id"])
@@ -489,11 +552,12 @@ class ConnectionsPage(QWidget):
                 self.t.setItem(i, j, it)
         self._show_alerts(s)
         self._show_folders(s)
-        self.plex_on.setChecked(s["plex"].get("enabled", False))
-        self.plex_url.setText(s["plex"].get("url", ""))
-        tok = credstore.plex_token()
-        self.plex_tok.setText("")
-        self.plex_tok.setPlaceholderText(f"saved ({credstore.mask(tok)})" if tok else "Plex token")
+        if not self._plex_dirty:                 # unsaved Plex edits survive the page's refreshes
+            self.plex_on.setChecked(s["plex"].get("enabled", False))
+            self.plex_url.setText(s["plex"].get("url", ""))
+            tok = credstore.plex_token()
+            self.plex_tok.setText("")
+            self.plex_tok.setPlaceholderText(f"saved ({credstore.mask(tok)})" if tok else "Plex token")
         for card in self.media_cards.values():
             card.reload(s)
             card.show_health(self.health.get(card.kind), bool(s.get(card.kind, {}).get("enabled")))
@@ -644,20 +708,37 @@ class ConnectionsPage(QWidget):
         self.reload()
         self.changed.emit()
 
+    @staticmethod
+    def _key_text(conn: dict, demo: bool) -> str:
+        if demo:
+            return "saved"
+        state = credstore.connection_key_for(conn["id"], conn.get("url", ""))[1]
+        return {"ok": "saved", "moved": "address changed: enter it again"}.get(state, "missing")
+
     def save_plex(self):
+        url = self.plex_url.text().strip() or "http://127.0.0.1:32400"
+        if self.plex_on.isChecked() and not self.plex_tok.text().strip() and credstore.plex_token() and \
+                credstore.plex_token_for(url)[1] == "moved":
+            error(self, "Plex", MOVED_UI.replace("API key", "Plex token").replace("a key", "a token"))
+            return
         s = settings_mod.load()
         s["plex"]["enabled"] = self.plex_on.isChecked()
-        s["plex"]["url"] = self.plex_url.text().strip() or "http://127.0.0.1:32400"
+        s["plex"]["url"] = url
         settings_mod.save(s)
         if self.plex_tok.text().strip():
-            credstore.set_plex_token(self.plex_tok.text().strip())
+            credstore.set_plex_token(self.plex_tok.text().strip(), url)
+        self._plex_dirty = False
         self.reload()
         self.plex_status.setText("Saved.")
         self.changed.emit()
 
     def test_plex(self):
-        tok = self.plex_tok.text().strip() or credstore.plex_token()
         url = self.plex_url.text().strip()
+        tok = self.plex_tok.text().strip() or credstore.plex_token_for(url)[0]
+        if not tok:
+            self.plex_status.setText(MOVED_UI.replace("API key", "Plex token").replace("a key", "a token")
+                                     if credstore.plex_token() else "Enter the Plex token first.")
+            return
         self.plex_status.setText("Connecting...")
         run_job(self, lambda: Plex(url, tok).identity(), key="plex-test", busy=self.plex_test_btn,
                 on_done=lambda r: self.plex_status.setText(f"Connected: Plex {r.get('version', '')}"),
@@ -676,7 +757,7 @@ def import_kometa_file(path: str) -> list[str]:
             if any(c["kind"] == kind and c["url"].rstrip("/") == sec["url"].rstrip("/") for c in s["connections"]):
                 continue
             conn = settings_mod.new_connection(kind, url=sec["url"])
-            credstore.set_connection_key(conn["id"], sec["token"])
+            credstore.set_connection_key(conn["id"], sec["token"], sec["url"])
             try:
                 conn["libraries"] = [{"path": r["path"], "local": "", "enabled": True}
                                      for r in Arr(kind, sec["url"], sec["token"]).root_folders()]
@@ -686,7 +767,9 @@ def import_kometa_file(path: str) -> list[str]:
             added.append(kind.capitalize())
     pl = read_kometa_section(text, "plex")
     if pl.get("token") and not credstore.plex_token():
-        credstore.set_plex_token(pl["token"])
+        if pl.get("url"):
+            s["plex"]["url"] = pl["url"]
+        credstore.set_plex_token(pl["token"], s["plex"]["url"])
         s["plex"]["enabled"] = True
         added.append("Plex token")
     settings_mod.save(s)

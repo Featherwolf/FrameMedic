@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
 os.environ.setdefault("FRAMEMEDIC_HOME", tempfile.mkdtemp(prefix="fm-health-"))
 
 from framemedic import health  # noqa: E402
@@ -33,8 +34,9 @@ class TestHealth(unittest.TestCase):
         os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-health-")
         FakeArr.result, FakeArr.error = {"appName": "Radarr", "version": "7.0"}, None
         for p in (mock.patch.object(health, "Arr", FakeArr),
-                  mock.patch.object(health.credstore, "connection_key", lambda cid: "k" if cid != "nokey" else ""),
-                  mock.patch.object(health.credstore, "plex_token", lambda: "")):
+                  mock.patch.object(health.credstore, "connection_key_for",
+                                    lambda cid, url: ("k", "ok") if cid != "nokey" else ("", "missing")),
+                  mock.patch.object(health.credstore, "plex_token_for", lambda url: ("", "missing"))):
             p.start()
             self.addCleanup(p.stop)
 

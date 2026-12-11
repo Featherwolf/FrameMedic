@@ -51,19 +51,19 @@ class Context:
         for c in s["connections"]:
             if not settings_mod.connected(c):
                 continue
-            key = credstore.connection_key(c["id"])
+            key, _ = credstore.connection_key_for(c["id"], c["url"])     # only for the address it was saved for
             if key:
                 self.arrs[c["id"]] = Arr(c["kind"], c["url"], key, settings_mod.path_maps(c), c["name"], c["id"])
         self.plex = None
         if s["plex"].get("enabled"):
-            tok = credstore.plex_token()
+            tok, _ = credstore.plex_token_for(s["plex"]["url"])
             if tok:
                 self.plex = Plex(s["plex"]["url"], tok)
         # every media server in use: [(kind, client)]; all read-only
         self.media_servers: list[tuple[str, object]] = [("plex", self.plex)] if self.plex else []
         for kind in ("jellyfin", "emby"):
             if s.get(kind, {}).get("enabled"):
-                key = credstore.media_key(kind)
+                key, _ = credstore.media_key_for(kind, s[kind]["url"])
                 if key:
                     self.media_servers.append((kind, MediaBrowser(kind, s[kind]["url"], key,
                                                                   settings_mod.media_maps(s, kind))))
@@ -301,7 +301,10 @@ def sync_plex(con, ctx: Context) -> int:
         name = getattr(client, "name", "Plex")
         ctx.progress("plex", 0, 0, f"Asking {name} for items it couldn't read")
         try:
-            found = client.media_problems(roots)
+            if kind == "plex":
+                found = client.media_problems(roots)
+            else:
+                found = client.media_problems(roots, stop=lambda: ctx.cancel.is_set() or ctx.stop_now.is_set())
         except Exception as e:
             log.warning("%s check skipped: %s", name, e)
             complete = False
@@ -374,6 +377,8 @@ class Budget:
             self._last_plex = now()
             busy_names = []
             for srv in servers:
+                if self.expired():
+                    return False
                 try:
                     if srv.transcoding():
                         busy_names.append(getattr(srv, "name", "Plex"))
@@ -529,6 +534,14 @@ def risk_scores(con, pkeys: list[str] | None = None, order=None) -> dict[str, tu
     return out
 
 
+def asked_then_new_first(con, ordered: list[str], newcut: float) -> list[str]:
+    """Files you asked to re-check, then new or changed files (modified since `newcut`), then the rest; the
+    order within each group (the warning signs) is kept."""
+    asked = {r[0] for r in con.execute("SELECT pkey FROM files WHERE queued='rechecking'")}
+    fresh = {r[0] for r in con.execute("SELECT pkey FROM files WHERE mtime>=?", (newcut,))}
+    return sorted(ordered, key=lambda k: (k not in asked, k not in fresh))
+
+
 def risk_order(con, pkeys: list[str], mtimes: dict[str, float] | None = None, order=None) -> list[str]:
     """By the order of the warning signs; ties (including everything without warning signs) newest first."""
     scores = risk_scores(con, pkeys, order)
@@ -574,7 +587,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
             params.append(newcut)
         keys = [r[0] for r in con.execute(sql + s_where + " ORDER BY (plex_flag IS NULL), mtime DESC",
                                           (*params, *s_params))]
-        return risk_order(con, keys, order=c.get("deep_order"))
+        ordered = risk_order(con, keys, order=c.get("deep_order"))
+        return asked_then_new_first(con, ordered, newcut) if new_only else ordered
 
     fp = cfg.get("fingerprint", {})
     fp_on = fp.get("enabled", True)
