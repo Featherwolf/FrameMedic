@@ -12,6 +12,11 @@
 - **A tidier sidebar.** Connections and drives show as coloured bubbles (green fine, yellow needs a look,
   red a problem, grey not checked yet), bigger and easier to read. Point at one for details, or press the
   arrow to see the full list. FrameMedic remembers which lists you opened.
+- **Report broken download.** When a replacement's new copy is bad too, select it on the Replacements page
+  and press *Report broken download*. FrameMedic looks up the release in Sonarr/Radarr's history and offers
+  its page on the indexer or tracker, so you can report it there (or copies the release name if there's no
+  page). It only reads: nothing is blocklisted, sent or changed, and the download link (which holds your
+  indexer key) is never used.
 
 ## 0.2.1
 
