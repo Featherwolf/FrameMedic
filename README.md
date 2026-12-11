@@ -3,8 +3,8 @@
 <h1 align="center">FrameMedic</h1>
 
 <p align="center">
-  Finds corrupt, truncated and bit-rotted videos in your media library,<br>
-  and has Sonarr or Radarr fetch fresh copies. Safely, a few at a time, every night.
+  Finds corrupt, truncated and bit-rotted videos before you press play,<br>
+  and has Sonarr or Radarr replace them, without ever putting a good file at risk.
 </p>
 
 <p align="center">
@@ -21,9 +21,56 @@ Big media libraries quietly collect broken files: downloads that stopped halfway
 holes in them, files the player chokes on, and bits that flip on disk years later. You usually
 find them halfway through an episode. FrameMedic finds them first:
 
-1. It checks every file in your Sonarr and Radarr libraries, a little each night.
+1. It checks every file in your Sonarr and Radarr libraries (or any folder), a little each night.
 2. It shows what's wrong on a dashboard.
 3. When you're ready, it quarantines the bad files and asks Sonarr/Radarr for new copies.
+
+## Why FrameMedic
+
+Most integrity checkers either skim each file's structure or decode every frame of every file.
+Skimming misses damage inside the stream. Decoding everything takes weeks on a big library. And a
+checker that cries wolf on perfectly good 4K remuxes, or deletes a file before its replacement has
+turned up, is worse than none. FrameMedic is built to avoid all three:
+
+- **Thorough, and still able to finish.** Every file gets a quick structural check first. Deep
+  checks then decode samples spread through the whole file, find where its data really stops, and
+  count zero-filled blocks. A SHA-256 checksum catches silent bitrot on later passes. New downloads
+  are checked the first night, and the files most likely to be broken go first.
+- **Tells real damage from decoder noise.** Good remuxes make ffmpeg print messages that look like
+  errors: HEVC files jumped into mid-stream, subtitle tracks, GPU decoder hiccups. FrameMedic knows
+  them. A file judged only on its error count must fail a second, plain CPU decode before anything
+  happens to it. And if several files suddenly fail in the same way, FrameMedic assumes the check is
+  wrong, not the files, and stops until you've looked.
+- **Replacing a file never risks your library.** It's report-only until you switch on Auto-replace.
+  A bad file goes to quarantine, never straight to the bin. The new copy has to arrive and pass its
+  own check, and the old one is deleted only after that, after a waiting period, and with an entry
+  in a deletion log. Daily limits and a safety brake keep a bad night from becoming a disaster.
+- **Puts the likely problems first.** Files Plex couldn't read, files shorter than Sonarr/Radarr
+  expect, folders where damage was already found, and copies with an oddly low bitrate are checked
+  before everything else.
+- **A real Windows app.** An installer, a setup wizard, a dashboard, a tray icon, nightly runs in
+  the hours you choose, and decoding on the GPU you pick. No Docker and no command line needed, though
+  there's one if you want it.
+- **Built to be trusted.** Open source (MIT) with no telemetry. API keys stay in Windows Credential
+  Manager. Every release is built from the public source by GitHub Actions, and every change is
+  reviewed adversarially against written [safety rules](docs/DEVELOPMENT.md) before it ships.
+
+### How it compares
+
+| | Structure scanners | Full-decode health checks | **FrameMedic** |
+|---|---|---|---|
+| Files that won't open, broken headers | ✓ | ✓ | ✓ |
+| Damage inside the video or audio | Only what the structure shows | ✓ every frame, slow on big libraries | ✓ samples throughout every file |
+| Truncated downloads, zero-filled holes | Sometimes | Sometimes | ✓ checks where the data really stops, counts zeroed blocks |
+| Silent bitrot in a file that wasn't changed | Some keep checksums | – | ✓ SHA-256, re-verified on a schedule |
+| Wrong or cut-short content (a sample, a trailer) | – | – | ✓ compared with the runtime Sonarr/Radarr expect |
+| Replacing bad files | Some delete, then re-download | Results only | Quarantine, replace, verify the new copy, delete later, logged |
+| Brakes, daily limits, restore with one click | – | – | ✓ |
+| Windows app with a GUI | Varies | Varies | ✓ installer, setup wizard, tray icon |
+
+*Structure scanners read each file's layout with tools like ffprobe or MediaInfo. Full-decode health
+checks run every frame through a decoder (`ffmpeg -f null`), as scripts or tools like Tdarr's
+thorough health check do. Features vary by tool and version, so check each project's own docs.*
 
 > **FrameMedic is free and open source.** If it saves you from a broken episode or a dying drive,
 > please consider [buying me a coffee on Ko-fi](https://ko-fi.com/feather_wolf). It keeps the project going. ☕
@@ -153,7 +200,8 @@ that end before the audio, wrong frame-rate metadata, and GPU decoder hiccups.
   program or its folder in **Settings > Tools** (or `FrameMedic.exe tools --set ...`). Each tool is
   test-run and its version shown. The dashboard shows a clear error, with links and a *Set location*
   button, while either is missing.
-- Sonarr v3/v4 and/or Radarr v3+ (API v3). Plex is optional.
+- To replace files: Sonarr v3/v4 and/or Radarr v3+ (API v3). Without them, FrameMedic scans plain
+  folders and reports what it finds. Plex is optional.
 
 ## Getting started
 
@@ -301,8 +349,13 @@ powershell -ExecutionPolicy Bypass -File build.ps1 -OneDir  # folder build
 Deep checks and checksums take longer, and the dashboard estimates how many nights are left. GPU
 decoding, a wider active-hours window and more files at once all speed it up.
 
-**Does it work without Sonarr/Radarr?** It needs at least one of them to know which folders to scan
-and to fetch replacements.
+**Does it work without Sonarr/Radarr?** Yes. Add plain folders, or switch a connection to *scan only*.
+FrameMedic reports broken files there, or holds them in quarantine if you choose, but it can't fetch
+replacements without Sonarr/Radarr.
+
+**How is it different from Tdarr, Checkrr or a decode script?** See [How it compares](#how-it-compares).
+In short: deeper than a structure scan, much faster than decoding every frame, and replacing a file
+is built around never losing a good one.
 
 ## Support FrameMedic
 
