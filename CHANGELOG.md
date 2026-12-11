@@ -29,9 +29,11 @@
   turning it off, or skipping that version, during the minute stops it), and it waits while a dialog is
   open. An installation for all users still asks you, because it needs admin approval. If an automatic
   install doesn't finish, the Dashboard says so, and FrameMedic waits a day before trying that version again.
-  A portable copy's new version is copied and checked beside it before the old one is set aside, so the exe
-  you start is never left half-copied, only one update runs at a time, and *Skip this version* is never
-  undone by a check running at the same moment. `FrameMedic.exe update` never goes back to an older version
+  A portable copy's new version is copied and checked beside it first, then put in place in one step while
+  the old one is kept as a backup, so the exe you start is never missing or half-copied (on drives that can't,
+  such as FAT32, two renames back to back). Only one update runs at a time for each exe, an update offered
+  before another one installed a newer version never replaces it, and *Skip this version* is never undone by a
+  check running at the same moment. `FrameMedic.exe update` never goes back to an older version
   (going back is in About > *Install another version*, which makes it safe first).
 - **Settings, grouped by what you'd do together.** Five tabs: **Schedule** (active hours, speed and load,
   re-checking), **Checks** (what's checked and in which order), **Replacement** (the mode, limits, the
@@ -41,8 +43,9 @@
   (it asks first, and the dashboard says so while it's off), and set how many new corrupt files in one run,
   and how many files failing the same way, put it on. Recommended: leave it on.
 - **Replacements are checked again once after updating.** A replacement now counts as checked only after a
-  deep check made on this PC after it arrived (a result in a database you import never counts). Earlier
-  versions couldn't tell the two apart, so every replacement that's checked or waiting for its check goes back
+  deep check made on this PC of that exact file: the check keeps the file's fingerprint, and another file put
+  at the same path (or a result in a database you import) never counts. Earlier versions couldn't tell these
+  apart, so every replacement that's checked or waiting for its check goes back
   to waiting: its new copy is deep-checked here, and its quarantine period starts again from that check.
   Nothing is moved or deleted. Problems in an imported database are checked here too before they can start a
   replacement.
@@ -52,9 +55,12 @@
 - **Export logs to get help.** Activity log > *Export logs...* saves a zip with the logs, the deletion log,
   a summary of your setup and your settings to your Downloads folder. *De-identified* (the default) replaces
   file and folder names, server addresses, connection, site and media titles, your Windows user and computer
-  names, email and IP addresses with placeholders such as `<folder 3>`, so it's safe to attach to a GitHub
-  issue; *Complete* keeps them, for someone you trust. API keys and tokens are removed from both, and nothing
+  names, email and IP addresses with placeholders such as `<folder 3>`, for attaching to a GitHub
+  issue; *Complete* keeps them, for someone you trust. API keys, tokens and other sign-in values (including
+  any a server puts in an error message) are removed from both, the export runs no other program, and nothing
   is sent anywhere. Also `FrameMedic.exe export-logs`.
+- **ffmpeg, ffprobe and smartctl are never taken from the folder FrameMedic is started in,** only from the
+  location you set, PATH folders and the usual install folders.
 - **Opening FrameMedic while a scan runs.** The window no longer fails with "database is locked" when a
   scan is running: opening the database only needs to wait when it's being upgraded (and then it says so
   and offers to try again), and a scan saves its progress after every check instead of every 20.
