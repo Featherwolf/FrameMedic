@@ -273,7 +273,7 @@ def cmd_uninstall_cleanup(a):
     owned = {"state": ["library.db", "library.db-wal", "library.db-shm", "connections.json", "ui.json",
                        "update.json", "health.json", "brake-accepted.json", "BRAKE.txt", "STOP-REQUEST", "run.lock",
                        "brake.lock", "sidebar.json", "key_origins.json", "key_origins.json.tmp"],
-             "logs": ["framemedic.log", "framemedic.log.*", "deletions.log"],
+             "logs": ["framemedic.log", "framemedic.log.*", "activity.log", "activity.log.*", "deletions.log"],
              "reports": ["[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].html",
                          "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].csv",
                          "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].pdf", "latest.html"],

@@ -66,7 +66,9 @@ class ExportLogsDialog(QDialog):
             self.export_btn.setText("Export")
             error(self, "Export logs", f"The logs couldn't be exported: {e}")
         owner = self.parent() or self            # one export at a time, even if this window is closed and reopened
-        if run_job(owner, lambda: diagnostics.export(deidentified=self.deid.isChecked()), on_done=done,
+        deidentified = self.deid.isChecked()     # chosen now: changing it during the export changes nothing
+        self._kind = deidentified
+        if run_job(owner, lambda: diagnostics.export(deidentified=deidentified), on_done=done,
                    on_fail=failed, key="export-logs") is None:
             self.export_btn.setText("Export")
             self.export_btn.setEnabled(True)
@@ -76,7 +78,7 @@ class ExportLogsDialog(QDialog):
         from PySide6.QtWidgets import QMessageBox
         box = QMessageBox(QMessageBox.Information, "Export logs",
                           f"Saved to {path}\n\n" + ("Have a look before you share it: a name FrameMedic didn't "
-                                                    "recognise could still be in it." if self.deid.isChecked()
+                                                    "recognise could still be in it." if getattr(self, "_kind", True)
                                                     else "It includes your file names and server addresses."),
                           parent=self)
         show = box.addButton("Show in folder", QMessageBox.AcceptRole)

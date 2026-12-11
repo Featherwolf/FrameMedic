@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import uuid
 
 from . import APP_ID, paths
@@ -176,10 +177,36 @@ def load(path: str | None = None, filtered: bool = True) -> dict:
     rep = data.get("report")
     if isinstance(rep, dict):
         rep.pop("sites", None)          # 0.3.0-beta.6 filled this from download history: never trusted
+        if isinstance(rep.get("my_sites"), list):
+            rep["my_sites"] = site_origins(rep["my_sites"])
     s = _merge(DEFAULTS, data)
     if filtered:
         _drop_key_folders(s)
     return s
+
+
+def site_origins(entries) -> list[str]:
+    """Indexer and tracker sites, each kept as its site only (https://host[:port]): an address pasted with an
+    RSS path, an API key, a passkey or a user ID in it never keeps them."""
+    from urllib.parse import urlsplit
+    out = []
+    for e in entries or []:
+        if not isinstance(e, str) or not e.strip():
+            continue
+        e = e.strip()
+        try:
+            u = urlsplit(e if "://" in e else "https://" + e)
+            host = (u.hostname or "").lower()
+            port = u.port
+        except ValueError:
+            continue
+        if not host or not re.fullmatch(r"[a-z0-9.-]{1,253}", host):
+            continue
+        scheme = u.scheme if u.scheme in ("http", "https") else "https"
+        o = f"{scheme}://{host}" + (f":{port}" if port else "")
+        if o not in out:
+            out.append(o)
+    return out
 
 
 def _drop_key_folders(s: dict, keys: dict | None = None) -> bool:

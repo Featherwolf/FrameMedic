@@ -133,7 +133,7 @@ class TestExport(_Home):
         os.makedirs(paths.sub("state"), exist_ok=True)
         with open(os.path.join(paths.sub("state"), "logs_clean_since"), "w", encoding="utf-8") as f:
             f.write("0")                                         # these test log lines count as this version's
-        with open(os.path.join(paths.log_dir(), "framemedic.log"), "w", encoding="utf-8") as f:
+        with open(os.path.join(paths.log_dir(), "activity.log"), "w", encoding="utf-8") as f:
             f.write(f"2026-12-11 10:00:00 WARNING CORRUPT [deep] {LIB}: no frames\n"
                     f"2026-12-11 10:00:01 INFO asked http://nas.home.example:8989/api?apikey={KEY}\n")
 
@@ -148,11 +148,11 @@ class TestExport(_Home):
             p = diagnostics.export(out)
         self.assertTrue(p.endswith("-deidentified.zip"))
         files = self._read(p)
-        self.assertEqual(set(files), {"README.txt", "summary.txt", "settings.json", "logs/framemedic.log"})
+        self.assertEqual(set(files), {"README.txt", "summary.txt", "settings.json", "logs/activity.log"})
         everything = "\n".join(files.values())
         for leak in ("Secret Show", "Pilot", "nas.home", "My Sonarr Box", KEY):
             self.assertNotIn(leak, everything)
-        self.assertIn("no frames", files["logs/framemedic.log"])
+        self.assertIn("no frames", files["logs/activity.log"])
         self.assertIn("corrupt: 1", files["summary.txt"])
         json.loads(files["settings.json"])
 
