@@ -16,7 +16,15 @@ def open_path(path: str) -> None:
         os.startfile(path)
 
 
+def _explorer() -> str:
+    """Explorer from Windows' own folder (asked of Windows): never one found next to FrameMedic."""
+    import ctypes
+    buf = ctypes.create_unicode_buffer(260)
+    n = ctypes.windll.kernel32.GetWindowsDirectoryW(buf, 260)
+    return os.path.join(buf.value if 0 < n < 260 else r"C:\Windows", "explorer.exe")
+
+
 def show_in_folder(path: str) -> None:
     """Open Explorer at the file's folder with the file selected."""
     if not _testing():
-        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        subprocess.Popen([_explorer(), "/select,", os.path.normpath(path)])

@@ -179,6 +179,14 @@ class UpdateDialog(QDialog):
         self._set_buttons(("Later", self.reject, False), ("Install and restart", self.install, True))
 
     def save_to_downloads(self):
+        try:                                     # the same checks as installing it, right before it's saved
+            updater.ensure_verified(self.new_exe)
+            v = updater._installed_version(self.new_exe)
+            if os.name == "nt" and v != self.info.get("version"):
+                raise updater.UpdateError(f"the download is {v or 'an unknown version'}, not {self.info.get('version')}")
+        except (OSError, updater.UpdateError) as e:
+            self._error(f"The download didn't pass its checks, so it wasn't saved: {e}")
+            return
         folder = os.path.join(os.path.expanduser("~"), "Downloads")
         n, dest = 1, None
         while dest is None and n < 1000:                  # never replace a file that's already there
@@ -225,7 +233,8 @@ class UpdateDialog(QDialog):
             updater.skip_version(__version__)
         if self.kind == "setup":
             try:
-                updater.run_setup(self.new_exe, silent=True, restart_app=True)
+                updater.run_setup(self.new_exe, silent=True, restart_app=True, new_version=self.info.get("version"),
+                                  allow_older=bool(self.chosen))
             except OSError as e:
                 self._error(f"Couldn't start the installer: {e}")
                 return
@@ -237,7 +246,8 @@ class UpdateDialog(QDialog):
                           new_version=self.info.get("version"), allow_older=bool(self.chosen))
         except (OSError, updater.UpdateError) as e:
             self._error(f"Installing failed and nothing was changed: {e}")
-            if self.new_exe and os.path.exists(self.new_exe):     # the verified download is still there
+            # only a download that passed every check, which just couldn't be put in place here, is offered
+            if isinstance(e, updater.PublishError) and self.new_exe and os.path.exists(self.new_exe):
                 self._set_buttons(("Save to Downloads", self.save_to_downloads, True), ("Close", self.reject, False))
             return
         self.restart_requested.emit(updater.current_exe())
