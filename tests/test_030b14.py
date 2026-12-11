@@ -89,5 +89,66 @@ class TestTheCheckIsOfTheWholeFileAfterItArrived(_Home):
         self.assertIn("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL WHERE pkey=?", src)
 
 
+class TestOneStepOrNothing(_Home):
+    def _files(self, folder_name="FrameMedic"):
+        folder = os.path.join(tempfile.mkdtemp(prefix="fm-b14p-"), folder_name)
+        os.makedirs(folder)
+        cur = os.path.join(folder, "FrameMedic.exe")
+        new = os.path.join(folder, "download.exe")
+        for p, data in ((cur, b"old version"), (new, b"new version")):
+            with open(p, "wb") as f:
+                f.write(data)
+        return folder, cur, new
+
+    @unittest.skipUnless(os.name == "nt", "Windows")
+    def test_a_folder_name_outside_the_bmp_and_a_look_alike_sibling(self):
+        folder, cur, new = self._files("Apps \U0001F4C1 media")
+        sibling = os.path.join(folder, "FrameMedic.ex")
+        with open(sibling, "wb") as f:
+            f.write(b"sibling")
+        with mock.patch.object(updater, "ensure_verified"):
+            old = updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
+        with open(cur, "rb") as f:
+            self.assertEqual(f.read(), b"new version")
+        with open(sibling, "rb") as f:
+            self.assertEqual(f.read(), b"sibling")
+        with open(old, "rb") as f:
+            self.assertEqual(f.read(), b"old version")
+
+    def test_no_starting_exe_no_update(self):
+        folder, cur, new = self._files()
+        with mock.patch.object(updater, "ensure_verified"):
+            for expected in (None, ""):
+                with self.assertRaises(updater.UpdateError):
+                    updater.apply(new, cur, expected_sha=expected)
+        with open(cur, "rb") as f:
+            self.assertEqual(f.read(), b"old version")
+
+    def test_an_older_version_only_when_chosen(self):
+        folder, cur, new = self._files()
+        with mock.patch.object(updater, "ensure_verified"):
+            with self.assertRaises(updater.UpdateError):
+                updater.apply(new, cur, expected_sha=updater._sha256_of(cur), new_version="0.0.1")
+            updater.apply(new, cur, expected_sha=updater._sha256_of(cur), new_version="0.0.1", allow_older=True)
+        with open(cur, "rb") as f:
+            self.assertEqual(f.read(), b"new version")
+
+    @unittest.skipUnless(os.name == "nt", "Windows")
+    def test_the_lock_is_the_same_for_every_spelling_of_the_location(self):
+        folder, cur, new = self._files()
+        other = os.path.join(os.path.dirname(folder), ".", os.path.basename(folder).upper(), "FRAMEMEDIC.EXE")
+        self.assertEqual(updater._target_key(cur), updater._target_key(other))
+        self.assertNotEqual(updater._target_key(cur), updater._target_key(os.path.join(folder, "Other.exe")))
+
+    def test_started_first_thing(self):
+        from framemedic.gui import app
+        import framemedic.cli as cli
+        src = open(app.__file__, encoding="utf-8").read()
+        main = src[src.index("def main() -> int:"):]
+        self.assertLess(main.index("started_sha()"), main.index("QApplication"))
+        csrc = open(cli.__file__, encoding="utf-8").read()
+        self.assertIn('if a.cmd == "update":', csrc[csrc.index("def main("):])
+
+
 if __name__ == "__main__":
     unittest.main()

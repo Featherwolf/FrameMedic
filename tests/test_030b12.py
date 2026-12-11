@@ -155,10 +155,10 @@ class TestOnePortableUpdateAtATime(_Home):
             return real(change, strict)
         with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater, "_update_state", no_save):
             with self.assertRaises(OSError):
-                updater.apply(new, cur)
+                updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
         with open(cur, "rb") as f:
             self.assertEqual(f.read(), b"old version")
-        self.assertEqual(sorted(os.listdir(folder)), ["FrameMedic-Portable.exe"])   # staged copy removed
+        self.assertEqual(sorted(os.listdir(folder)), ["FrameMedic-Portable.exe", "download.exe"])   # download kept
 
     def test_another_update_that_finished_first_is_never_moved_aside(self):
         folder, cur, new = self._files()
@@ -169,11 +169,11 @@ class TestOnePortableUpdateAtATime(_Home):
             with open(cur, "wb") as f:                          # another update put its own exe in place
                 f.write(b"the other update")
         with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater, "_place_new", meanwhile):
-            with self.assertRaises(OSError):
-                updater.apply(new, cur)
+            with self.assertRaises(updater.UpdateError):
+                updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
         with open(cur, "rb") as f:
             self.assertEqual(f.read(), b"the other update")
-        self.assertEqual(sorted(os.listdir(folder)), ["FrameMedic-Portable.exe"])
+        self.assertEqual(sorted(os.listdir(folder)), ["FrameMedic-Portable.exe", "download.exe"])
 
     def test_only_one_update_at_a_time(self):
         folder, cur, new = self._files()
@@ -189,7 +189,7 @@ class TestOnePortableUpdateAtATime(_Home):
         try:
             with mock.patch.object(updater, "ensure_verified"):
                 with self.assertRaises(updater.UpdateError):
-                    updater.apply(new, cur)
+                    updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
         finally:
             release.set()
             t.join()
@@ -218,7 +218,7 @@ class TestTheCommandLineNeverGoesBack(_Home):
         a = mock.Mock(install=True, force=False)
         held = {}
 
-        def apply(path, exe, expected_sha=None):
+        def apply(path, exe, **k):
             held["lock"] = engine.run_active()
         with mock.patch.object(updater, "latest", return_value=newer), \
                 mock.patch.object(updater, "current_exe", return_value=r"C:\Apps\FrameMedic-Portable.exe"), \

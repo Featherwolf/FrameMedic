@@ -124,7 +124,7 @@ class TestThePortableSwap(_Home):
             return real_rename(a, b)
         with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater, "_atomic_replace", watch), \
                 mock.patch.object(updater.os, "rename", side_effect=rename):
-            old = updater.apply(new, cur)
+            old = updater.apply(new, cur, expected_sha=updater._sha256_of(cur))
         self.assertEqual(seen, [True, True])
         with open(cur, "rb") as f:
             self.assertEqual(f.read(), b"new version")
@@ -137,7 +137,7 @@ class TestThePortableSwap(_Home):
         with open(cur, "wb") as f:
             f.write(b"a newer version another update installed")
         with mock.patch.object(updater, "ensure_verified"):
-            with self.assertRaises(OSError):
+            with self.assertRaises(updater.UpdateError):
                 updater.apply(new, cur, expected_sha=started)
         with open(cur, "rb") as f:
             self.assertEqual(f.read(), b"a newer version another update installed")

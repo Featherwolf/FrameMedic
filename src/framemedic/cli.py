@@ -348,7 +348,7 @@ def cmd_update(a):
         return
     path = updater.download(info, lambda d, t: None)
     with engine.RunLock():                       # no scan starts while the exe is swapped
-        updater.apply(path, exe, expected_sha=started)
+        updater.apply(path, exe, expected_sha=started, new_version=info.get("version"))
     print(f"installed {info['version']}; it starts with the next run")
 
 
@@ -408,6 +408,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str]) -> int:
     attach_console()
     a = build_parser().parse_args(argv)
+    if a.cmd == "update":
+        from . import updater
+        updater.started_sha()                    # first thing: the exe this copy is (what an update must replace)
     engine.setup_logging(console=a.cmd in ("run",))
     try:                                   # finish key clean-ups; drop saved folders that share a key
         credstore.start_up(settings_mod)
