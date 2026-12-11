@@ -110,6 +110,15 @@ def set_plex_token(token: str) -> None:
     set_secret("plex", token)
 
 
+def media_key(kind: str) -> str:
+    """The API key of the Jellyfin or Emby server ("jellyfin" / "emby")."""
+    return get_secret(kind)
+
+
+def set_media_key(kind: str, key: str) -> None:
+    set_secret(kind, key)
+
+
 def mask(value: str) -> str:
     """For display: never show more than the last 4 characters."""
     if not value:

@@ -380,7 +380,7 @@ class MainWindow(QMainWindow):
         self._update_tray("scanning, " + describe(phase, done, total, current))
         self._run_text = describe(phase, done, total, current)
         self.update_glance(force=False)
-        names = {"inventory": "Listing files", "plex": "Asking Plex", "drives": "Drive health",
+        names = {"inventory": "Listing files", "plex": "Asking media servers", "drives": "Drive health",
                  "replace": "Replacements", "paused": "Paused", "done": "Finished", "stopping": "Stopping"}
         self.phase.setText(names.get(phase, phase) + (f"  {done:,}/{total:,}" if total else ""))
         if total:
@@ -553,7 +553,7 @@ class MainWindow(QMainWindow):
 
     # ---- connection health and sidebar badges
     def check_connections(self):
-        """Check Sonarr/Radarr/Plex in the background and show the result everywhere."""
+        """Check Sonarr/Radarr/Plex/Jellyfin/Emby in the background and show the result everywhere."""
         from .. import health
         from .worker import run_job
         if self._health_busy or self._demo:
@@ -587,7 +587,7 @@ class MainWindow(QMainWindow):
             flag("connections", "No library folders yet")
         for r in health.failing(s, self.health):
             flag("connections", f"Can't reach {r['name']}")
-            if r["kind"] != "plex":
+            if r["kind"] not in ("plex", "jellyfin", "emby"):        # media servers don't replace anything
                 flag("replacements", f"Can't reach {r['name']}")
         if engine.brake_message():
             flag("replacements", "The safety brake is on")
@@ -669,7 +669,7 @@ class MainWindow(QMainWindow):
                        key=lambda c: ({"sonarr": 0, "radarr": 1}.get(c["kind"], 2), c["name"].lower()))
         rows.append(("header", "Connections"))
         standalone = [f for f in s.get("folders", []) if f.get("enabled", True) and f.get("path")]
-        if not conns and not standalone and not s["plex"].get("enabled"):
+        if not conns and not standalone and not settings_mod.media_servers_on(s):
             rows.append(("item", "None yet", "note", "Add Sonarr, Radarr or a folder under Connections", 0))
 
         def health_level(h):
@@ -700,10 +700,12 @@ class MainWindow(QMainWindow):
                 rows.append(("item", path, "unknown" if ok is None else "ok" if ok else "bad",
                              f"{path}: " + ("not checked yet" if ok is None else
                                             "reachable" if ok else "not reachable from this PC"), 1))
-        if s["plex"].get("enabled"):
-            h = {"ok": True} if demo else self.health.get("plex")
-            rows.append(("item", "Plex", health_level(h), "Plex: " + ("not checked yet" if h is None else "connected"
-                                                                     if h.get("ok") else h.get("problem", "can't connect")), 0))
+        for kind, label in (("plex", "Plex"), ("jellyfin", "Jellyfin"), ("emby", "Emby")):
+            if not s.get(kind, {}).get("enabled"):
+                continue
+            h = {"ok": True} if demo else self.health.get(kind)
+            rows.append(("item", label, health_level(h), f"{label}: " + ("not checked yet" if h is None else "connected"
+                                                                        if h.get("ok") else h.get("problem", "can't connect")), 0))
 
         rows.append(("header", "Drives"))
         try:

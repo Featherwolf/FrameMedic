@@ -2,6 +2,10 @@
 
 ## 0.3.0
 
+- **Jellyfin and Emby.** Connect either (or both, alongside Plex) under Connections. Like Plex, they're
+  only read from: files the server couldn't read (no duration, no streams or no video) are checked first,
+  and checks pause while it's transcoding. If the server sees your drives under other paths (Docker,
+  another PC), *Read folders* lists its library folders so you can say where each one is on this PC.
 - **Choose what gets deep-checked first.** Settings > Checks > Deep-check order lists the warning signs
   the quick checks find (your media server couldn't read a file, the quick check found something odd,
   shorter than its runtime, and so on). Drag them into the order you want; the top one goes first.

@@ -167,14 +167,15 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
                    "or turn on GPU decoding to speed up.", "settings")
     if not s["checks"].get("hwaccel"):
         add_tip("gpu_off", "GPU decoding is off. Turning it on makes HD/4K checks several times faster and leaves the "
-                   "CPU free for Plex.", "settings")
+                   "CPU free for your media server.", "settings")
     # --- replacement mode
     corrupt = (summary.get("counts") or {}).get("corrupt", 0)
     if s["mode"] != "replace" and corrupt and conns:
         add_tip("report_mode", f"{corrupt} corrupt file(s) are waiting. Switch Mode to Auto-replace to have them replaced.", "settings")
     # --- optional features
-    if not s["plex"].get("enabled"):
-        add_tip("plex_off", "Connect Plex to check files Plex couldn't play first, and to pause while Plex is transcoding.",
+    if not any(s.get(k, {}).get("enabled") for k in ("plex", "jellyfin", "emby")):
+        add_tip("plex_off", "Connect Plex, Jellyfin or Emby to check the files it couldn't read first, and to pause "
+                            "while it's transcoding.",
             "connections")
     if not s["fingerprint"].get("enabled"):
         add_tip("checksums_off", "Checksums are off, so silent corruption (bitrot) can't be detected.", "settings")

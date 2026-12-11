@@ -50,7 +50,7 @@ deletion logged.
 <tr>
 <td width="33%" valign="top">
 <h4>🧭 Likely problems first</h4>
-New downloads first, then the warning signs in the order you choose: files Plex couldn't read,
+New downloads first, then the warning signs in the order you choose: files your media server couldn't read,
 short runtimes, folders with known damage and more.
 </td>
 <td width="33%" valign="top">
@@ -128,7 +128,7 @@ that on. [How a file is judged →](docs/GUIDE.md#how-a-file-is-judged)
 3. **Follow the setup wizard.** Add Sonarr/Radarr, or plain folders, and pick when to check.
 4. **Review the dashboard.** When you trust what it flags, switch on Auto-replace.
 
-**Needs:** Windows 10/11. Sonarr v3/v4 or Radarr v3+ to replace files; Plex is optional.
+**Needs:** Windows 10/11. Sonarr v3/v4 or Radarr v3+ to replace files; Plex, Jellyfin or Emby are optional.
 [Full install notes →](docs/GUIDE.md#installing-and-first-run)
 
 ## Screenshots
@@ -195,5 +195,5 @@ Audio slightly out of sync, poor-quality or fake upscaled releases, and wrong la
 ## License
 
 MIT, see [LICENSE](LICENSE). Third-party licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-FFmpeg and smartmontools are separate programs, not bundled. Sonarr, Radarr, Plex and Kometa are
+FFmpeg and smartmontools are separate programs, not bundled. Sonarr, Radarr, Plex, Jellyfin, Emby and Kometa are
 trademarks of their owners, and FrameMedic isn't affiliated with them.

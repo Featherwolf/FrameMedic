@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDial
                                QRadioButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import credstore, settings as settings_mod
-from ..clients import ApiError, Arr, Plex, read_kometa_section
+from ..clients import ApiError, Arr, MediaBrowser, Plex, read_kometa_section
 from .tables import setup_table
 from .widgets import Card, FormCard, alert_row, banner, confirm, error, info, page_header, page_scroll
 from .worker import run_job
@@ -210,6 +210,141 @@ class ConnectionDialog(QDialog):
         self.accept()
 
 
+class MediaServerCard(FormCard):
+    """Jellyfin or Emby (optional). Read-only, like Plex: the files it couldn't read are checked first, and
+    checks pause while it transcodes. Library folders map its paths to this PC's when they differ."""
+
+    saved = Signal()
+
+    def __init__(self, kind: str, parent=None):
+        self.kind, self.name = kind, MediaBrowser.NAMES[kind]
+        super().__init__(f"{self.name} (optional)",
+                         f"Checks files {self.name} couldn't read first, and pauses while it transcodes. Read only.",
+                         label_width=110, parent=parent)
+        self.on = QCheckBox()
+        self.url = QLineEdit()
+        self.key = QLineEdit()
+        self.key.setEchoMode(QLineEdit.Password)
+        self.add_check(f"Use {self.name}", self.on)
+        self.add("URL", self.url, expand=True)
+        self.add("API key", self.key, f"In {self.name}: Dashboard > API Keys.", expand=True)
+        self.paths = QTableWidget(0, 2)
+        self.paths.setHorizontalHeaderLabels([f"Folder in {self.name}", "Same folder on this PC"])
+        self.paths_cw = setup_table(self.paths, f"{kind}_paths", defaults={0: 300}, select_rows=False, editable=True)
+        self.paths.setMinimumHeight(72)
+        self.paths.setMaximumHeight(150)
+        self.add("Library folders", self.paths,
+                 f"Only needed when {self.name} sees your drives under other paths (Docker, another PC). "
+                 "Read folders fills the list.", expand=True, top=True)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.test_btn = QPushButton("Test")
+        self.test_btn.clicked.connect(self.test)
+        self.read_btn = QPushButton("Read folders")
+        self.read_btn.clicked.connect(self.read_folders)
+        sb = QPushButton(f"Save {self.name} settings")
+        sb.setObjectName("primary")
+        sb.clicked.connect(self.save)
+        self.status = QLabel("")
+        self.status.setObjectName("muted")
+        self.status.setWordWrap(True)
+        for w in (self.test_btn, self.read_btn, sb):
+            row.addWidget(w)
+        row.addWidget(self.status, 1)
+        self.add("", row, expand=True)
+
+    # ---- show
+    def reload(self, s: dict):
+        conf = s.get(self.kind, {})
+        self.on.setChecked(bool(conf.get("enabled")))
+        self.url.setText(conf.get("url", ""))
+        key = credstore.media_key(self.kind)
+        self.key.setText("")
+        self.key.setPlaceholderText(f"saved ({credstore.mask(key)})" if key else f"{self.name} API key")
+        self._fill([(p.get("server", ""), p.get("local", "")) for p in conf.get("paths") or []
+                    if isinstance(p, dict)])
+
+    def show_health(self, r: dict | None, enabled: bool):
+        from . import theme
+        if enabled and r:
+            if r.get("ok"):
+                self.status.setText(f"\u2713 Connected: {self.name} {r.get('version', '')}")
+                self.status.setStyleSheet(f"color:{theme.current['status']['ok']};")
+            else:
+                self.status.setText(f"! Can't connect: {r['problem']}.")
+                self.status.setStyleSheet(f"color:{theme.current['status']['corrupt']}; font-weight:600;")
+        elif not enabled:
+            self.status.setStyleSheet("")
+
+    def _fill(self, pairs: list[tuple[str, str]]):
+        self.paths.setRowCount(0)
+        for server, local in pairs:
+            i = self.paths.rowCount()
+            self.paths.insertRow(i)
+            a = QTableWidgetItem(server)
+            a.setFlags(a.flags() & ~Qt.ItemIsEditable)
+            self.paths.setItem(i, 0, a)
+            self.paths.setItem(i, 1, QTableWidgetItem(local))
+        self.paths_cw.fit_soon()
+
+    def pairs(self) -> list[dict]:
+        out = []
+        for i in range(self.paths.rowCount()):
+            server = (self.paths.item(i, 0) or QTableWidgetItem("")).text().strip()
+            local = (self.paths.item(i, 1) or QTableWidgetItem("")).text().strip()
+            if server:
+                out.append({"server": server, "local": os.path.normpath(local) if local else ""})
+        return out
+
+    # ---- actions
+    def _client(self) -> MediaBrowser:
+        return MediaBrowser(self.kind, self.url.text().strip(),
+                            self.key.text().strip() or credstore.media_key(self.kind))
+
+    def save(self):
+        s = settings_mod.load()
+        conf = s[self.kind]
+        conf["enabled"] = self.on.isChecked()
+        conf["url"] = self.url.text().strip() or "http://127.0.0.1:8096"
+        conf["paths"] = self.pairs()
+        settings_mod.save(s)
+        if self.key.text().strip():
+            credstore.set_media_key(self.kind, self.key.text().strip())
+        self.reload(settings_mod.load())
+        self.status.setText("Saved.")
+        self.saved.emit()
+
+    def test(self):
+        self.status.setText("Connecting...")
+        c = self._client()
+        run_job(self, c.identity, key=f"{self.kind}-test", busy=self.test_btn,
+                on_done=lambda r: self.status.setText(f"Connected: {self.name} {r.get('version', '')}"),
+                on_fail=lambda e: self.status.setText(f"Couldn't connect: {e}"))
+
+    def read_folders(self):
+        """Fill the list from the server's libraries, keeping what's set and suggesting the rest: the same
+        path when this PC has it, or a library folder here with the same name."""
+        self.status.setText("Reading folders...")
+        c = self._client()
+        have = {p["server"]: p["local"] for p in self.pairs()}
+        roots = list(settings_mod.library_roots(settings_mod.load()))
+
+        def suggest(server: str) -> str:
+            if have.get(server):
+                return have[server]
+            if os.path.isdir(server) and not server.startswith("/"):
+                return ""                                   # the same path works here: nothing to map
+            leaf = server.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower()
+            match = [r for r in roots if os.path.basename(os.path.normpath(r)).lower() == leaf]
+            return match[0] if len(match) == 1 else ""
+
+        def done(folders):
+            self._fill([(f, suggest(f)) for f in folders])
+            self.status.setText(f"{len(folders)} folder(s) found. Check the folders on this PC, then save.")
+        run_job(self, c.library_folders, key=f"{self.kind}-folders", busy=self.read_btn, on_done=done,
+                on_fail=lambda e: self.status.setText(f"Couldn't read the folders: {e}"))
+
+
 class ConnectionsPage(QWidget):
     changed = Signal()
 
@@ -301,6 +436,12 @@ class ConnectionsPage(QWidget):
         prow.addWidget(self.plex_status, 1)
         g.add("", prow, expand=True)
         lay.addWidget(g)
+        self.media_cards = {}
+        for kind in ("jellyfin", "emby"):
+            card = MediaServerCard(kind)
+            card.saved.connect(self.changed.emit)
+            self.media_cards[kind] = card
+            lay.addWidget(card)
         lay.addStretch(1)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -353,6 +494,9 @@ class ConnectionsPage(QWidget):
         tok = credstore.plex_token()
         self.plex_tok.setText("")
         self.plex_tok.setPlaceholderText(f"saved ({credstore.mask(tok)})" if tok else "Plex token")
+        for card in self.media_cards.values():
+            card.reload(s)
+            card.show_health(self.health.get(card.kind), bool(s.get(card.kind, {}).get("enabled")))
 
     def show_health(self, results: dict):
         self.health = results or {}
