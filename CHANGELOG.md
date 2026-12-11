@@ -30,10 +30,11 @@
   open. An installation for all users still asks you, because it needs admin approval. If an automatic
   install doesn't finish, the Dashboard says so, and FrameMedic waits a day before trying that version again.
   A portable copy's new version is copied and checked beside it first, then put in place in one step while
-  the old one is kept as a backup, so the exe you start is never missing or half-copied (on drives that can't,
-  such as FAT32, two renames back to back). Only one update runs at a time for each exe, an update offered
-  before another one installed a newer version never replaces it, and *Skip this version* is never undone by a
-  check running at the same moment. `FrameMedic.exe update` never goes back to an older version
+  the old one is kept as a backup, so the exe you start is never missing or half-copied; on drives that can't
+  (FAT32, some network drives) nothing is changed and *Save to Downloads* is offered. An update only replaces
+  the version this copy started as (an update offered before another one installed a newer version never
+  replaces it), never installs an older version unless you chose it, runs one at a time for each exe across
+  Windows sessions, and *Skip this version* is never undone by a check running at the same moment. `FrameMedic.exe update` never goes back to an older version
   (going back is in About > *Install another version*, which makes it safe first).
 - **Settings, grouped by what you'd do together.** Five tabs: **Schedule** (active hours, speed and load,
   re-checking), **Checks** (what's checked and in which order), **Replacement** (the mode, limits, the
@@ -43,8 +44,11 @@
   (it asks first, and the dashboard says so while it's off), and set how many new corrupt files in one run,
   and how many files failing the same way, put it on. Recommended: leave it on.
 - **Replacements are checked again once after updating.** A replacement now counts as checked only after a
-  deep check made on this PC of that exact file: the check keeps the file's fingerprint, and another file put
-  at the same path (or a result in a database you import) never counts. Earlier versions couldn't tell these
+  deep check made on this PC of that exact file, after it arrived: the file is held so nothing can change or
+  replace it during the check, the check keeps the file's fingerprint (all of a file up to 2 MB, the first and
+  last megabyte of a larger one), and "after it arrived" is counted in the database's own order of events, not
+  by the clock. Another file put at the same path, or a result in a database you import, never counts. A
+  replacement's checksum starts afresh when it arrives. Earlier versions couldn't tell these
   apart, so every replacement that's checked or waiting for its check goes back
   to waiting: its new copy is deep-checked here, and its quarantine period starts again from that check.
   Nothing is moved or deleted. Problems in an imported database are checked here too before they can start a
@@ -56,11 +60,14 @@
   a summary of your setup and your settings to your Downloads folder. *De-identified* (the default) replaces
   file and folder names, server addresses, connection, site and media titles, your Windows user and computer
   names, email and IP addresses with placeholders such as `<folder 3>`, for attaching to a GitHub
-  issue; *Complete* keeps them, for someone you trust. API keys, tokens and other sign-in values (including
-  any a server puts in an error message) are removed from both, the export runs no other program, and nothing
-  is sent anywhere. Also `FrameMedic.exe export-logs`.
+  issue; it also leaves out ports, exact run times, drive models and the deletion log. *Complete* keeps them,
+  for someone you trust. API keys, tokens and other sign-in values are removed from both, the export runs no
+  other program, and nothing is sent anywhere. Also `FrameMedic.exe export-logs`.
+- **Messages about Sonarr, Radarr, Plex, Jellyfin or Emby errors** now say only what was asked and the status
+  (for example `GET /api/v3/series -> HTTP 401 Unauthorized`), never the text a server or proxy sent back, and
+  release names from their history are no longer kept in notes or the log.
 - **ffmpeg, ffprobe and smartctl are never taken from the folder FrameMedic is started in,** only from the
-  location you set, PATH folders and the usual install folders.
+  location you set (a full path; a relative one is never used), PATH folders and the usual install folders.
 - **Opening FrameMedic while a scan runs.** The window no longer fails with "database is locked" when a
   scan is running: opening the database only needs to wait when it's being upgraded (and then it says so
   and offers to try again), and a scan saves its progress after every check instead of every 20.
