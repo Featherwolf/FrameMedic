@@ -101,6 +101,15 @@ def main():
             app.processEvents()
         m.grab().save(os.path.join(out, f"run-menu{suffix}.png"))
         m.hide()
+        cp = w.pages["connections"]                # scrolled down to Plex, Jellyfin and Emby
+        w.go_to("connections")
+        from PySide6.QtWidgets import QScrollArea
+        sa = cp.findChild(QScrollArea)
+        if sa is not None and getattr(cp, "media_cards", None):
+            sa.ensureWidgetVisible(cp.media_cards["jellyfin"], 0, 300)
+        for _ in range(10):
+            app.processEvents()
+        w.grab().save(os.path.join(out, f"connections-servers{suffix}.png"))
         sp = w.pages["settings"]
         w.go_to("settings")
         for i in range(sp.tabs.count()):
