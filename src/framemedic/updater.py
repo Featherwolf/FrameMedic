@@ -331,44 +331,98 @@ def _sha256_of(path: str) -> str:
     return h.hexdigest()
 
 
-def apply(new_exe: str, current: str) -> str:
-    """Swap the running exe for the new one. Returns the path of the renamed old copy. One update at a time
-    for this data folder (the window, the tray and the command line)."""
+def apply(new_exe: str, current: str, expected_sha: str | None = None) -> str:
+    """Swap the running exe for the new one. Returns the path the old copy is kept at. One update at a time for
+    this exe (the window, the tray and the command line). expected_sha: the exe this copy started as
+    (started_sha()); if the file there is no longer that one, another update got there first and nothing is
+    changed (so an older offer never replaces a newer version)."""
     ensure_verified(new_exe)
-    with _UpdateLock():
-        return _apply(new_exe, current)
+    with _UpdateLock(current):
+        return _apply(new_exe, current, expected_sha)
+
+
+_STARTED_SHA: dict[str, str] = {}
+
+
+def started_sha() -> str:
+    """The SHA-256 of this copy's exe as it was when first asked (call it early: at start-up)."""
+    exe = current_exe()
+    if not exe:
+        return ""
+    if exe not in _STARTED_SHA:
+        try:
+            _STARTED_SHA[exe] = _sha256_of(exe)
+        except OSError:
+            _STARTED_SHA[exe] = ""
+    return _STARTED_SHA[exe]
 
 
 class _UpdateLock:
-    """Held through a whole portable swap; raises if another update holds it."""
+    """Held through a whole portable swap, for that exe: a named Windows mutex from its path, so every copy of
+    FrameMedic updating the same exe waits its turn. Raises if another update holds it."""
+    def __init__(self, target: str):
+        self.target = target
+        self.h = None
+
     def __enter__(self):
-        self.f = None
         try:
-            import msvcrt
-        except ImportError:
-            return self
-        self.f = open(_state_path() + ".apply.lock", "a+b")
-        try:
-            self.f.seek(0)
-            msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            self.f.close()
-            self.f = None
+            import ctypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        except (ImportError, OSError, AttributeError):
+            return self                          # not Windows
+        name = "Local\\FrameMedic-update-" + hashlib.sha1(os.path.normcase(os.path.abspath(self.target))
+                                                           .encode("utf-8")).hexdigest()
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        h = k32.CreateMutexW(None, False, name)
+        if not h:
+            raise UpdateError("couldn't make sure no other update is running; nothing was changed")
+        r = k32.WaitForSingleObject(ctypes.c_void_p(h), 0)
+        if r not in (0, 0x80):                   # WAIT_OBJECT_0, or WAIT_ABANDONED (a crashed update)
+            k32.CloseHandle(ctypes.c_void_p(h))
             raise UpdateError("another update is in progress; nothing was changed")
+        self.h, self.k32 = h, k32
         return self
 
     def __exit__(self, *a):
-        if self.f:
-            try:
-                import msvcrt
-                self.f.seek(0)
-                msvcrt.locking(self.f.fileno(), msvcrt.LK_UNLCK, 1)
-            except OSError:
-                pass
-            self.f.close()
+        if self.h:
+            import ctypes
+            self.k32.ReleaseMutex(ctypes.c_void_p(self.h))
+            self.k32.CloseHandle(ctypes.c_void_p(self.h))
+            self.h = None
 
 
-def _apply(new_exe: str, current: str) -> str:
+def _hardlink(existing: str, new_name: str) -> bool:
+    """A second name for a file (it may be running). False where the drive can't (FAT, some network drives)."""
+    try:
+        os.link(existing, new_name)              # fails rather than replace a file at new_name
+        return True
+    except (OSError, NotImplementedError, AttributeError):
+        return False
+
+
+def _atomic_replace(src: str, dest: str) -> None:
+    """Rename src onto dest in one step, even while dest is a running exe (Windows 10 1709 and later, NTFS):
+    dest always names either the old or the new file, never nothing. Raises OSError where not supported."""
+    import ctypes
+    import ctypes.wintypes as W
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = W.HANDLE
+    h = k32.CreateFileW(src, 0x00010000 | 0x80000000, 0x7, None, 3, 0, None)   # DELETE|GENERIC_READ, OPEN_EXISTING
+    if h in (None, W.HANDLE(-1).value):
+        raise OSError(ctypes.get_last_error(), "couldn't open the new version to put it in place")
+
+    class _RenameInfo(ctypes.Structure):
+        _fields_ = [("Flags", W.DWORD), ("RootDirectory", W.HANDLE), ("FileNameLength", W.DWORD),
+                    ("FileName", ctypes.c_wchar * (len(dest) + 1))]
+    info = _RenameInfo(0x1 | 0x2, None, len(dest) * 2, dest)   # REPLACE_IF_EXISTS | POSIX_SEMANTICS
+    try:
+        if not k32.SetFileInformationByHandle(h, 22, ctypes.byref(info), ctypes.sizeof(info)):   # FileRenameInfoEx
+            raise OSError(ctypes.get_last_error(), "Windows couldn't replace the exe in one step")
+    finally:
+        k32.CloseHandle(h)
+
+
+def _apply(new_exe: str, current: str, expected_sha: str | None = None) -> str:
     folder = os.path.dirname(current)
     base = os.path.join(folder, os.path.splitext(os.path.basename(current))[0])
     old = base + ".old.exe"
@@ -377,7 +431,9 @@ def _apply(new_exe: str, current: str) -> str:
         n += 1
         old = f"{base}.old-{int(time.time())}-{n}.exe"
     new_sha = _sha256_of(new_exe)
-    old_sha = _sha256_of(current)
+    old_sha = expected_sha or _sha256_of(current)
+    if _sha256_of(current) != old_sha:           # another update got there first: nothing to do, download kept
+        raise OSError("FrameMedic was changed by another update; nothing was swapped")
     # 1. the complete new version is put beside the exe first (a rename, or across drives a copy into a new
     #    file) and checked; until then the exe you start is untouched, whatever happens
     staged = f"{base}.update-{os.getpid()}-{int(time.time())}.exe"
@@ -386,20 +442,32 @@ def _apply(new_exe: str, current: str) -> str:
         os.remove(staged)                        # the copy this made, and it isn't right
         raise OSError("the copied update didn't match the verified download")
     try:
-        # 2. the backup is recorded before anything moves (no record, no swap), so the next start can remove it
+        # 2. the exe is still the one this copy started as (another update didn't put its own in place, so an
+        #    older offer never replaces a newer version)
+        if _sha256_of(current) != old_sha:
+            raise OSError("FrameMedic was changed by another update; nothing was swapped")
+        # 3. the backup is recorded before anything moves (no record, no swap), so the next start can remove it
         #    once the new version is in place, and only if it's still this backup
         _update_state(lambda st: st.__setitem__("backups", [b for b in (st.get("backups") or [])
                                                             if isinstance(b, dict)]
                                                 + [{"path": old, "for": current, "sha": new_sha, "old_sha": old_sha}]),
                       strict=True)
-        # 3. the exe is still the one this update started from (another update didn't put its own in place)
-        if _sha256_of(current) != old_sha:
-            raise OSError("FrameMedic was changed by something else during the update; nothing was swapped")
     except BaseException:
         os.remove(staged)                        # the copy this made
         raise
-    # 4. two renames back to back, nothing in between: the old exe aside (allowed while running; never over a
-    #    file), the checked copy into its place (same folder, never over a file)
+    # 4. preferred: the old exe gets a second name (the backup), then the new one replaces it in one step, so the
+    #    exe you start is always a complete one, even if this is interrupted
+    if _hardlink(current, old):
+        try:
+            _atomic_replace(staged, current)
+            return old
+        except OSError:
+            try:
+                os.remove(old)                   # only the second name this made; the exe itself is unchanged
+            except OSError:
+                os.remove(staged)
+                raise OSError("the update couldn't be put in place; FrameMedic is unchanged") from None
+    # 5. where the drive or Windows can't: two renames back to back, nothing in between
     os.rename(current, old)
     try:
         os.rename(staged, current)

@@ -546,12 +546,14 @@ class TestPortableUpdateSafety(_Home):
         real_rename = updater.os.rename
         calls = []
 
-        def rename(a, b):                    # staging and setting the old exe aside work; then power fails
+        def rename(a, b):                    # (where the drive can't do the one-step swap) staging and
+                                             # setting the old exe aside work; then power fails
             calls.append(a)
             if len(calls) > 2:
                 raise OSError("still down")
             return real_rename(a, b)
         with mock.patch.object(updater, "ensure_verified"), \
+                mock.patch.object(updater, "_hardlink", return_value=False), \
                 mock.patch.object(updater.os, "rename", side_effect=rename):
             with self.assertRaises(OSError):
                 updater.apply(new, cur)
