@@ -150,6 +150,7 @@ class TestVerifiedFileIdentity(_Rules):
         self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=?, verified_size=?, "
                          "verified_mtime=?", (new, time.time() - 60 * 86400, 1500, st.st_mtime))   # B was 1500 bytes
         self.con.commit()
+        self.arr.listed = new                          # Sonarr/Radarr confirm the path is the item's file
         engine.follow_up_actions(self.con, self.ctx)
         self.assertTrue(os.path.exists(a["quarantine_path"]))
         self.assertEqual(self.con.execute("SELECT status FROM actions").fetchone()[0], "replaced")

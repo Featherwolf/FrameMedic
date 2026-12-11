@@ -167,6 +167,34 @@ and a mention in the adversarial review brief.
 - **Commits** use the project's no-reply identity.
 - **Secrets** never go in files, logs, issues or chat.
 
-## 8. When unsure
+## 8. Known limits (accepted for now)
+
+These were weighed and accepted. Reviews don't re-raise them unless something makes them more likely; they
+stay on the list until fixed.
+
+- **Deletion by path.** A file is deleted by its path right after its identity was checked. Closing the
+  moment in between needs Windows handle-based deletion.
+- **Sampled fingerprint.** A replacement's identity is a fingerprint of its size and first and last
+  megabyte, not a full hash; reading 40–70 GB per deletion isn't practical. Anything that would *delete*
+  based on a guess (for example, rollback of a cut-off move) keeps both copies instead.
+- **Rare Sonarr/Radarr and history cases:**
+  - one two-episode file replaced by two single-episode files
+  - a manually imported file reusing an old download's path, when blocklisting on a second try
+- **Run-time edge cases:**
+  - a foreign file named exactly like FrameMedic's numbered temporary copy
+  - the time limit of the second CPU decode not covering a stalled share
+- **Setup and tools:**
+  - exclusion between the installer, the uninstaller and a starting run
+  - falling back to another tool when a configured one disappears
+  - raw service error text in logs
+- **Process and updates:**
+  - stop-request run IDs
+  - the manual portable downgrade route
+  - identical-GPU deduplication
+  - an access check under the scheduled-task account
+  - staging the setup wizard's edits until Finish
+  - an independently signed update manifest (waits for code signing)
+
+## 9. When unsure
 
 Ask the owner. Prefer doing less, keeping both copies and saying what's uncertain over guessing.

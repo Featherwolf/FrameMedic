@@ -67,6 +67,10 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         _repair_v2(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 3:
         _repair_v3(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 4:
+        con.execute("UPDATE actions SET imported=1, auto_attempt=NULL, item_key='imported:'||COALESCE(item_key,'') "
+                    "WHERE stage='imported' AND imported IS NULL")
+        con.execute("PRAGMA user_version=4")
     con.commit()
     return con
 

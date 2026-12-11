@@ -354,13 +354,13 @@ def cleanup_after_update() -> None:
                 if os.path.isdir(p):
                     # a download folder FrameMedic made, left alone for an hour (an update may be waiting in it):
                     # its own downloads are removed one by one, and the folder only if that leaves it empty
-                    if name.startswith("update-") and not is_link(p) and time.time() - os.path.getmtime(p) > 3600:
-                        for n in os.listdir(p):
-                            f = os.path.join(p, n)
-                            if own.fullmatch(n) and os.path.isfile(f) and not is_link(f):
-                                os.remove(f)
-                        if not os.listdir(p):
-                            os.rmdir(p)
+                    entries = os.listdir(p) if name.startswith("update-") and not is_link(p) else None
+                    if entries is not None and time.time() - os.path.getmtime(p) > 3600 and all(
+                            own.fullmatch(n) and os.path.isfile(os.path.join(p, n)) and not is_link(os.path.join(p, n))
+                            for n in entries):       # anything else in it: not FrameMedic's folder, left alone
+                        for n in entries:
+                            os.remove(os.path.join(p, n))
+                        os.rmdir(p)
                 elif own.fullmatch(name) and not is_link(p):
                     os.remove(p)
             except OSError:
