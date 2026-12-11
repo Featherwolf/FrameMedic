@@ -3,6 +3,11 @@
 These are the rules every change to FrameMedic follows, whoever makes it: a person, Claude or Codex. They
 keep the project safe, focused and releasable. When a rule and a request conflict, stop and ask the owner.
 
+> [!IMPORTANT]
+> **These rules are binding, with no exceptions** unless the owner explicitly authorises one, for a specific
+> change. Every session and every piece of work checks itself against them before it commits, releases or
+> reports that it's done (section 14). An authorised exception is recorded in the commit message.
+
 ## 1. What FrameMedic is for
 
 **Goal:** find damaged or incomplete videos in a home media library, before someone hits them, and get good
@@ -103,15 +108,14 @@ and a mention in the adversarial review brief.
   - Take screenshots in light and dark, from demo data only (`tools/demo_data.py`, `tools/screenshots.py`).
   - Look at them before calling the change done.
 - **UI conventions:**
-  - Problems, warnings and tips appear as dashboard notices. The sidebar holds only glanceable status dots.
+  - Problems, warnings and tips appear as dashboard notices. The sidebar holds only glanceable status
+    bubbles (section 13).
   - Explanations go behind (i) hints. Text stays short.
   - Tables get dividers, resizable columns, tick boxes where you act on rows, and Select all.
   - Number and choice fields ignore the scroll wheel until clicked.
   - One window per job; anything that runs in the background is never started twice.
 - **Never weaken a safety rule (section 3) to make something work.** Ask the owner instead.
-- **Documentation:**
-  - User-visible changes go in `CHANGELOG.md`, in plain words.
-  - Update `README.md` when what the app does changes.
+- **Documentation:** keep everything users see about the project current with every change (section 12).
 
 ## 5. Versions and releases
 
@@ -229,3 +233,99 @@ stay on the list until fixed.
 ## 10. When unsure
 
 Ask the owner. Prefer doing less, keeping both copies and saying what's uncertain over guessing.
+
+## 11. Version control
+
+- **`main` is always releasable.** Every commit on it builds and passes the tests.
+- **Branches:**
+  - Work that takes more than one commit happens on a topic branch, merged when it's done and checked.
+  - Work running in parallel (several sessions or people) uses a separate git worktree and branch for each
+    stream. Never switch branches, stash, reset or commit in someone else's checkout.
+- **Commits:**
+  - small and on one topic
+  - a summary line under about 72 characters, saying what changed, then a body saying why
+  - only the files you meant to change (`git status` and `git diff --cached` before every commit)
+  - AI-assisted commits carry the co-author trailer
+- **History:**
+  - Never force-push `main`, and never rewrite history that's been pushed.
+  - Tags are annotated (`vX.Y.Z`, `vX.Y.Z-beta.N`) and never moved or deleted once pushed. Old releases may
+    be hidden as drafts; their tags stay.
+  - Rebase your own unpushed branch onto `main` before merging. Resolve conflicts by reading both sides,
+    never by taking one side blindly.
+- **Never committed:** secrets, personal data, build output (`dist/`, `build/`), caches, virtual
+  environments, review notes or scratch files. `.gitignore` covers the usual ones; check anything new.
+- **Releases come only from tags** built by GitHub Actions (section 5). A tag is pushed only after the
+  tests pass locally, and the build must pass before the release is used.
+
+## 12. Keeping the project's public face current
+
+Anything that changes what users see must update, in the same change or at the latest before its release:
+
+- **`CHANGELOG.md`:** every user-visible change, in plain words. It also feeds *What's new* in the app and
+  the GitHub release notes.
+- **`README.md` and `docs/GUIDE.md`:** features, comparisons, requirements, FAQ, the command line and
+  settings.
+- **Screenshots** (`docs/screenshots/`): regenerate them in light and dark from demo data
+  (`tools/demo_data.py`, `tools/screenshots.py`) whenever the UI they show changes. Never use real data.
+- **The GitHub repository description and topics** (`gh repo edit`) when the pitch or the feature set
+  changes. The social preview image when the branding changes.
+- **In-app text:** info hints, notices, setup wizard text and About.
+
+Before a final release, check every item above against the release. A stale screenshot or an outdated
+claim is a bug.
+
+## 13. Style
+
+**Interface:**
+- **Theme:** the teal accent and the light and dark palettes in `gui/theme.py`. Fusion style. Every screen
+  works in both themes.
+- **Status colours:** green is fine, yellow needs a look, red is a problem, grey is not checked yet.
+  Colour is never the only signal: text, an icon or a tooltip says it too.
+- **Forms:** labels in one column, controls in the next, then an (i) hint. Section titles sit inside
+  their cards. Checkboxes and radio buttons are the same size and line up.
+- **Sidebar:** the pages, then glanceable status bubbles. From 0.3.0 a group collapses to one bubble per
+  item, and a caret opens the full list with names.
+- **Dashboard notices:** problems, warnings and tips, most serious first, at most three at a time. Tips can
+  be dismissed.
+- **Tables:** dividers, resizable columns, tick boxes and Select all where you act on rows.
+- **Fields** ignore the scroll wheel until clicked.
+- **Confirmations** name the action and the files, and say whether it can be undone.
+- **One window per job.** A background job is never started twice.
+
+**Writing** (the UI, docs, changelog, release notes, issues):
+- Plain, short sentences. Say what happened and what to do next.
+- Talk to the user as "you". No jargon without a short explanation.
+- Hints and notices: one or two sentences. Details go behind an (i) hint or in the user guide.
+- Prose spelling leans British (colour, behaviour); match the text you're editing.
+
+**Docs and README:**
+- Easy to scan: short sections, tables, cards, collapsible FAQ.
+- No walls of text. Reference detail goes in `docs/GUIDE.md`.
+- Claims about other tools stay general and verifiable.
+
+**Code:**
+- Follow the patterns already in the codebase. Python 3.11+, type hints, docstrings that explain why.
+- Plain standard-library solutions over new dependencies. A new dependency needs the owner's OK, a
+  permissive license and an entry in `THIRD_PARTY_NOTICES.md`.
+- No code copied from other projects.
+
+## 14. Checking against these rules (no exceptions)
+
+Every session and every contributor, human or AI, does this every time:
+
+1. **Before starting:** read this document. Read it again if it changed since your last read.
+2. **Before every commit:**
+   - the tests pass
+   - the privacy scan is clean (section 7)
+   - the change keeps every safety rule (section 3)
+   - it follows the making-a-change, version-control, public-face and style rules (sections 4, 11, 12, 13)
+3. **Before every release:** the release steps (section 5), the review (section 6), and everything in
+   section 12 is current.
+4. **In every report** (a commit body for a notable change, a hand-over note, a session's final message):
+   say which checks were done, and anything that couldn't be checked.
+5. **Adversarial review briefs** ask the reviewer to check for rule violations too.
+6. **Exceptions:** only the owner can authorise one, explicitly, for a specific change. Record it in the
+   commit message as *Exception authorised by the owner: …*. A request that doesn't say so isn't an
+   exception: stop and ask.
+7. **A violation found later** is fixed first, before other work on that area continues.
+
