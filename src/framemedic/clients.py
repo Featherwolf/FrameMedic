@@ -247,6 +247,20 @@ def release_title(title) -> str:
     return t
 
 
+def _readable(fn):
+    """A record from Sonarr/Radarr missing a field or of the wrong shape is an ApiError (that run skips the
+    item), never an exception that stops the run."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*a, **k):
+        try:
+            return fn(*a, **k)
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
+            raise ApiError(f"a record from Sonarr/Radarr couldn't be read ({type(e).__name__})") from None
+    return wrapper
+
+
 class Arr:
     """Sonarr / Radarr client. `maps` translate between the app's paths and this PC's paths."""
 
@@ -322,6 +336,7 @@ class Arr:
                 return None
             raise
 
+    @_readable
     def match(self, path: str) -> dict | None:
         """The Sonarr episode file / Radarr movie file at local `path`, or None."""
         k = key_of(path)
@@ -387,6 +402,7 @@ class Arr:
         else:
             self.call("POST", "/command", {"name": "RescanMovie", "movieIds": [parent_id]})
 
+    @_readable
     def current_file(self, parent_id: int, item_ids: list[int]) -> str | None:
         """Local path of the file now attached to the item(s), or None."""
         if not (_ok_id(parent_id) and item_ids and all(_ok_id(i) for i in item_ids)):
@@ -451,6 +467,7 @@ class Arr:
         # the release title comes from Sonarr/Radarr's history and can carry anything: it's never stored or logged
         return "blocklisted the release it came from"
 
+    @_readable
     def find_grab(self, path: str, parent_id: int, item_ids: list[int]) -> dict | str:
         """The history record of the download that produced local `path` (looked up while the file is still
         there), or a message saying why it couldn't be identified."""

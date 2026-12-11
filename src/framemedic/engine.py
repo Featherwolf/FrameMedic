@@ -1023,9 +1023,10 @@ def recover_interrupted_replacements(con, ctx: Context) -> int:
         if (a["item_key"] or "").startswith("hold:"):
             q = a["quarantine_path"]
             if q and os.path.exists(q) and not os.path.exists(a["path"]):
-                con.execute("UPDATE actions SET status='held', stage='held', note=?, updated=? WHERE id=?",
+                con.execute("UPDATE actions SET status='held', stage='held', note=?, quarantine_qid=?, updated=? "
+                            "WHERE id=?",
                             ("held in quarantine: no Sonarr/Radarr to replace it (finished after an interruption)",
-                             now(), a["id"]))
+                             quick_id(q), now(), a["id"]))
                 con.execute("DELETE FROM files WHERE pkey=?", (a["pkey"],))
             else:
                 _put_back(con, a, "interrupted while moving it to quarantine")
@@ -1779,12 +1780,13 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             continue
         if not settings_mod.connected(conn):
             if act and rc.get("without_arr") == "quarantine":
-                if not _still_same_and_broken(con, ctx, f, o, outcomes) or not _still_wanted(con, f, o, outcomes):
+                qid = _still_same_and_broken(con, ctx, f, o, outcomes)
+                if not qid or not _still_wanted(con, f, o, outcomes):
                     continue
                 done += 1
                 today += f["user_override"] != "replace"
-                outcomes.append({**o, **hold_one(con, ctx, f, reason, stamp, auto=f["user_override"] != "replace"),
-                                 "attempted": True})
+                outcomes.append({**o, **hold_one(con, ctx, f, reason, stamp, auto=f["user_override"] != "replace",
+                                                 checked_qid=qid), "attempted": True})
             else:
                 outcomes.append({**o, "outcome": "reported",
                                  "note": "not replaced: no Sonarr/Radarr connection for this folder (report only)"})
@@ -1850,12 +1852,13 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                              "note": f"would quarantine, delete {arr.name} file #{m['file_id']} and search"
                                      + (" (and blocklist the bad release: 2nd time)" if strikes else "")})
             continue
-        if not _still_same_and_broken(con, ctx, f, o, outcomes) or not _still_wanted(con, f, o, outcomes):
+        qid = _still_same_and_broken(con, ctx, f, o, outcomes)
+        if not qid or not _still_wanted(con, f, o, outcomes):
             continue
         done += 1                       # the attempt counts against the limit whatever happens next
         today += f["user_override"] != "replace"
         res = replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp,
-                          auto=f["user_override"] != "replace")
+                          auto=f["user_override"] != "replace", checked_qid=qid)
         outcomes.append({**o, **res, "attempted": True})
     return outcomes
 
@@ -1886,13 +1889,18 @@ def _unchanged(f, o, outcomes) -> bool:
     return True
 
 
-def _still_same_and_broken(con, ctx, f, o, outcomes) -> bool:
+def _still_same_and_broken(con, ctx, f, o, outcomes):
     """Fresh evidence before anything is moved: the file must be unchanged since it was checked, and a
-    new check must find the damage again (unless you marked it for replacement yourself)."""
+    new check must find the damage again (unless you marked it for replacement yourself). Returns the
+    fingerprint of the very file the fresh check read (the only one that may then be moved), or False."""
     if not _unchanged(f, o, outcomes):
         return False
+    qid = quick_id(f["path"])               # taken before the fresh check: the file it is about to read
+    if not qid:
+        outcomes.append({**o, "outcome": "skipped", "note": "can't read the file right now; trying again next run"})
+        return False
     if f["user_override"] == "replace":
-        return True
+        return qid
     p = checks.probe(ctx.cfg, f["path"])
     fresh = p
     if p["status"] in ("ok", "suspect"):
@@ -1901,12 +1909,12 @@ def _still_same_and_broken(con, ctx, f, o, outcomes) -> bool:
         n = checks.confirm_errors(ctx.cfg, f["path"], p["duration"], p["info"]["video_index"], info=p["info"])
         if n is not None and n >= ctx.cfg["thresholds"]["deep_errors_suspect"]:
             log.info("fresh check and a plain CPU decode (%d errors) confirm the damage: %s", n, f["path"])
-            return True
+            return _same_after_check(f, qid, o, outcomes)
         fresh = {"status": "not confirmed by a plain CPU decode (" +
                  ("it couldn't read the file" if n is None else f"{n} errors") + ")"}
     elif fresh["status"] == "corrupt":
         log.info("fresh check confirms the damage before replacing: %s", f["path"])
-        return True
+        return _same_after_check(f, qid, o, outcomes)
     con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=?", (now(), f["pkey"]))
     con.commit()
     outcomes.append({**o, "outcome": "skipped",
@@ -1914,6 +1922,38 @@ def _still_same_and_broken(con, ctx, f, o, outcomes) -> bool:
                              "check again instead of being replaced"})
     log.warning("NOT replaced, fresh check came back %s: %s", fresh["status"], f["path"])
     return False
+
+
+def _same_after_check(f, qid, o, outcomes):
+    """The file at the path is still the one the fresh check read (nothing took its place meanwhile)."""
+    if not _unchanged(f, o, outcomes):          # (it notes why)
+        return False
+    if quick_id(f["path"]) != qid:
+        outcomes.append({**o, "outcome": "skipped", "note": "the file changed while it was being checked; it's "
+                                                            "checked again before anything happens"})
+        return False
+    return qid
+
+
+def _still_the_checked_file(con, f, checked_qid) -> str | None:
+    """Right before a move: why the file at the path must not be moved now, or None. It must still be the file
+    the fresh check confirmed (same fingerprint, size and time), and still wanted (no re-check asked for,
+    not marked to keep, still judged corrupt)."""
+    try:
+        st = os.stat(f["path"])
+        fk = f.keys() if hasattr(f, "keys") else f
+        same = bool(checked_qid and quick_id(f["path"]) == checked_qid
+                    and ("size" not in fk or f["size"] is None or st.st_size == f["size"])
+                    and ("mtime" not in fk or not f["mtime"] or abs(st.st_mtime - f["mtime"]) <= 1))
+    except OSError:
+        same = False
+    if not same:
+        return "the file changed since its fresh check; nothing was moved"
+    r = con.execute("SELECT queued, user_override, verdict FROM files WHERE pkey=?", (f["pkey"],)).fetchone()
+    if r is not None and (r["queued"] or r["user_override"] == "ignore"
+                          or (r["verdict"] is not None and r["verdict"] != "corrupt")):
+        return "you asked for a re-check or marked it to keep meanwhile; nothing was moved"
+    return None
 
 
 def unique_path(p: str) -> str:
@@ -2020,14 +2060,24 @@ def _arr_changed(arr, m, f) -> str:
     return ""
 
 
-def hold_one(con, ctx, f, reason, stamp, auto: bool = False) -> dict:
-    """No Sonarr/Radarr to replace it: move the file into quarantine and leave it there (never deleted)."""
+def hold_one(con, ctx, f, reason, stamp, auto: bool = False, checked_qid: str | None = None) -> dict:
+    """No Sonarr/Radarr to replace it: move the file into quarantine and leave it there (never deleted).
+    Only the file the fresh check confirmed (checked_qid) is ever moved."""
+    why = _still_the_checked_file(con, f, checked_qid or quick_id(f["path"]))
+    if why:
+        log.warning("NOT held: %s: %s", why, f["path"])
+        return {"outcome": "skipped", "note": why}
     qpath = unique_path(quarantine_path_for(ctx.cfg, f["path"], stamp))
     # recorded before the move, so an interruption can always be finished or undone
     aid = _record(con, f, None, "", reason, qpath, "in_progress", 1, "", f"hold:{f['pkey']}", stage="quarantining")
     if auto:
         con.execute("UPDATE actions SET auto_attempt=? WHERE id=?", (now(), aid))
         con.commit()
+    why = _still_the_checked_file(con, f, checked_qid or quick_id(f["path"]))   # once more, right before the move
+    if why:
+        con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?", (why, now(), aid))
+        con.commit()
+        return {"outcome": "skipped", "note": why}
     try:
         mark_quarantine_dir(ctx.cfg, qpath)
         safe_move(f["path"], qpath)
@@ -2049,12 +2099,13 @@ def hold_one(con, ctx, f, reason, stamp, auto: bool = False) -> dict:
     return {"outcome": "held", "note": note}
 
 
-def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, auto: bool = False) -> dict:
+def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, auto: bool = False,
+                checked_qid: str | None = None) -> dict:
     """One replacement as a journaled sequence: quarantine -> (blocklist) -> delete in Sonarr/Radarr ->
     search. The stage is saved before each step so an interruption can be rolled back or finished.
     Sonarr/Radarr is only ever asked to delete a record whose file is already safely in quarantine."""
     qpath = unique_path(quarantine_path_for(ctx.cfg, f["path"], stamp))
-    checked_qid = quick_id(f["path"])  # the file the fresh check just confirmed: it must be the one that moves
+    checked_qid = checked_qid or quick_id(f["path"])  # the file the fresh check confirmed: the only one that moves
     grab = None
     if strikes:                         # which download is it? looked up while the file is still in place
         try:
@@ -2078,17 +2129,9 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
     note = []
     # still that file, and still wanted: something may have taken its place, or you may have changed your mind,
     # while Sonarr/Radarr was asked
-    try:
-        st = os.stat(f["path"])
-        fk = f.keys() if hasattr(f, "keys") else f
-        same = bool(checked_qid and quick_id(f["path"]) == checked_qid
-                    and ("size" not in fk or f["size"] is None or st.st_size == f["size"])
-                    and ("mtime" not in fk or not f["mtime"] or abs(st.st_mtime - f["mtime"]) <= 1))
-    except OSError:
-        same = False
-    row = con.execute("SELECT user_override FROM files WHERE pkey=?", (f["pkey"],)).fetchone()
-    if not same or (row and row["user_override"] == "ignore"):
-        return roll_back("the file changed or you marked it to keep while Sonarr/Radarr was asked; nothing was moved")
+    why = _still_the_checked_file(con, f, checked_qid)
+    if why:
+        return roll_back(why.replace("; nothing", " while Sonarr/Radarr was asked; nothing"))
     try:
         set_stage("quarantining")
         mark_quarantine_dir(ctx.cfg, qpath)
