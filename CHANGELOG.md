@@ -63,8 +63,12 @@
   names, email and IP addresses with placeholders such as `<folder 3>`, for attaching to a GitHub
   issue; it also leaves out ports, exact run times, drive models and the deletion log. *Complete* keeps them,
   for someone you trust. API keys, tokens and other sign-in values are removed from both (if the saved keys
-  can't be read, nothing is exported), log lines from before this version are left out, the export runs no
+  can't be read, nothing is exported); only the activity log this version writes (`activity.log`) is included,
+  not one an earlier version wrote; your indexer and tracker sites appear only as a count; the export runs no
   other program, and nothing is sent anywhere. Also `FrameMedic.exe export-logs`.
+- **Your indexer and tracker sites** (for Report broken download) are saved as the site's address only: a
+  pasted RSS or API address keeps none of its path, key or passkey.
+- **Links in update dialogs and release notes** open only this project's own pages.
 - **Messages about Sonarr, Radarr, Plex, Jellyfin or Emby errors** now say only what was asked and the status
   (for example `GET /api/v3/series -> HTTP 401 Unauthorized`), never the text a server or proxy sent back; an
   ID a server supplied shows as `{id}`, release names from their history are no longer kept, and series and
