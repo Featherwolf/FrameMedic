@@ -46,6 +46,8 @@ class TestBeta14DriveCheck(unittest.TestCase):
         self.assertTrue(all(ln in old_lines or ln.strip() == "" or ln.startswith((" ", "#", "import re", "from .proc",
                                                                                    "def check_and_record", "This is",
                                                                                    "PowerShell is", "and when Windows",
+                                                                                   "when Windows", "(not found",
+                                                                                   "_KEPT = ", "def _keep_smart_failures",
                                                                                    "Each disk"))
                             for ln in new))
 

@@ -8,7 +8,8 @@ Each disk ends up as: healthy | warning | failing | unknown, with a short human 
 
 This is 0.3.0-beta.14's drive check, with only these additions (each can only add a failure, never clear one):
 PowerShell is Windows' own (from the system folder), Windows reporting a hardware error counts as failing,
-and when Windows and smartctl both read a disk, Windows reporting it failing is kept."""
+when Windows and smartctl both read a disk, Windows reporting it failing is kept, and while smartctl can't run
+(not found, or a .cmd/.bat that's no longer accepted), a failure SMART found at its last check is kept."""
 from __future__ import annotations
 
 import json
@@ -165,7 +166,8 @@ def scan(smartctl: str = "") -> list[dict]:
         if hit:
             merged = {**hit, "disk": w["disk"]}
             if w.get("status") == "failing" and hit.get("status") != "failing":
-                merged.update(status="failing", detail=f"Windows: {w.get('detail')}; SMART: {hit.get('detail')}")
+                merged.update(status="failing",       # fixed text: saves wherever beta.14's reading saved
+                              detail=f"Windows reports this disk failing; SMART: {hit.get('detail')}")
             out.append(merged)                   # a failure Windows reports is never hidden by smartctl
             used.add(id(hit))
         else:
@@ -180,12 +182,44 @@ def check_and_record(con, smartctl: str = "") -> tuple[list[dict], bool]:
     that fails saves nothing, so the last saved readings stay). Returns (the readings, whether they were saved);
     readings that couldn't be saved are still returned, so this run's pause for failing drives sees them."""
     disks = scan(smartctl)
+    if not smartctl:
+        disks = _keep_smart_failures(con, disks)
     try:
         record(con, disks)
     except Exception as e:                       # noqa: BLE001
         log.warning("the drive check couldn't be saved (%s); its readings are used for this run", e)
         return disks, False
     return disks, True
+
+
+_KEPT = "SMART reported this disk failing at its last check and smartctl can't run now (choose smartctl.exe " \
+        "in Settings > Tools to check it again): "
+
+
+def _keep_smart_failures(con, disks: list[dict]) -> list[dict]:
+    """Without smartctl, Windows' view can't reassess what SMART found (Windows often still says healthy), so a
+    failure the last saved check got from SMART stays failing until SMART reads that disk again."""
+    try:
+        saved = [d for d in latest(con) if d.get("status") == "failing"
+                 and re.search(r"smartctl\]\s*$", d.get("detail") or "")]
+    except Exception:                            # noqa: BLE001 - nothing saved to keep
+        return disks
+    out = list(disks)
+    for d in saved:
+        serial = (d.get("serial") or "").strip().upper()
+        detail = re.sub(r"\s*\[[^\[\]]*\]\s*$", "", d.get("detail") or "")
+        detail = detail if detail.startswith(_KEPT) else _KEPT + detail
+        same = [i for i, n in enumerate(out) if (serial and (n.get("serial") or "").strip().upper() == serial)
+                or (not serial and n.get("disk") == d.get("disk"))]
+        if any(out[i].get("status") == "failing" for i in same):
+            continue                             # failing in this check too
+        if same:
+            out[same[0]] = {**out[same[0]], "status": "failing", "detail": detail, "source": "smartctl"}
+        else:
+            out.append({"disk": d.get("disk"), "model": d.get("model") or "", "serial": d.get("serial") or "",
+                        "status": "failing", "temperature": None, "power_on_hours": None, "size": None,
+                        "source": "smartctl", "detail": detail})
+    return out
 
 
 def record(con, disks: list[dict]) -> None:
