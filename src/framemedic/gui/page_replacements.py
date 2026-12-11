@@ -74,8 +74,8 @@ class ReplacementsPage(QWidget):
         c.add(self.acts, 1)
         row = QHBoxLayout()
         self.report_btn = QPushButton("Report broken download")
-        self.report_btn.setToolTip("Open the page of the release the new copy came from, so you can report it to "
-                                   "the indexer or tracker")
+        self.report_btn.setToolTip("Copy the name of the release the new copy came from and open its indexer or "
+                                   "tracker, so you can report it there")
         self.report_btn.setEnabled(False)
         self.report_btn.clicked.connect(self.report_download)
         row.addWidget(self.report_btn)
@@ -319,30 +319,35 @@ class ReplacementsPage(QWidget):
         import urllib.parse
         from .. import settings as settings_mod
         text = f"Release: {r['title'] or '(no usable name recorded)'}\nFrom: {r['indexer'] or '(not recorded)'}\n\n"
-        host = (urllib.parse.urlsplit(r["url"]).hostname or "") if r["url"] else ""
+        site = r.get("site")
+        host = (urllib.parse.urlsplit(site).hostname or "") if site else ""
         sites = settings_mod.load().get("report", {}).get("sites") or []
         allowed = bool(host) and host in sites
-        if r["url"] and allowed:
-            text += f"Opens the release's page on {host}."               # the site, not the full link
-        elif r["url"]:
-            text += (f"FrameMedic hasn't opened release pages on {host} before. Only allow it if it's an indexer "
-                     "or tracker you use.")
+        if site:
+            text += f"Copy the release name, then search for it on {host} and report it there."
+            if not allowed:
+                text += (f"\n\nFrameMedic hasn't opened {host} before. Only allow it if it's an indexer or tracker "
+                         "you use.")
         else:
-            text += ("There's no release page FrameMedic can safely open. Search for the release name on the "
-                     "indexer or tracker to report it.")
-        opener = ("Open release page" if allowed else f"Allow {host} and open") if r["url"] else None
+            text += "Search for the release name on your indexer or tracker to report it there."
+        opener = None
+        if site:
+            what = "copy name and open" if r["title"] else "open"
+            opener = f"{what[0].upper() + what[1:]} {host}" if allowed else f"Allow {host}, {what}"
         options = ([opener] if opener else []) + (["Copy release name"] if r["title"] else [])
         pick = choose(self, "Report broken download", text, options, plain=True)
-        if pick is not None and options[pick] == opener:
+        if pick is None:
+            return
+        if r["title"]:
+            QGuiApplication.clipboard().setText(r["title"])
+        if options[pick] == opener:
             if not allowed:                                            # remembered: you allowed this site
                 s = settings_mod.load()
                 s.setdefault("report", {}).setdefault("sites", [])
                 if host not in s["report"]["sites"]:
                     s["report"]["sites"].append(host)
                 settings_mod.save(s)
-            QDesktopServices.openUrl(QUrl(r["url"]))
-        elif pick is not None:
-            QGuiApplication.clipboard().setText(r["title"])
+            QDesktopServices.openUrl(QUrl(site))                       # the site's home page, never the link
 
     def restore(self):
         ids = self._q_ids()

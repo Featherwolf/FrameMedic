@@ -115,20 +115,12 @@ _SECRET_PARAM = re.compile(r"^(r|i)$|api|key|token|pass|auth|sig|secret|sess|rss
 # (newznab feeds put the user's id and API key in "i" and "r")
 
 
-# path words of feeds, downloads and APIs: links like these carry a passkey or an API key, even in the path
-_LINK_WORDS = re.compile(r"(^|[^a-z])(api|download|downloads|dl|get|getnzb|nzb|rss|feed|torrent|torrents\.php\?action"
-                         r"|announce|grab|fetch|passkey|apikey|token|key|auth|login)([^a-z]|$)", re.I)
-_PARAM_SHAPES = {"id": r"\d{1,12}|[A-Za-z0-9-]{1,20}", "torrentid": r"\d{1,12}", "groupid": r"\d{1,12}",
-                 "tid": r"\d{1,12}", "topic": r"\d{1,12}", "t_id": r"\d{1,12}",
-                 "guid": r"[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F-]{36}"}
-_LONG_TOKEN = re.compile(r"[A-Za-z0-9_-]{24,}")
-
-
-def release_page_url(url) -> str | None:
-    """A release's page link from Sonarr/Radarr history, if it's clearly a details page that is safe to open.
-    The link comes from indexer data, so it's treated as untrusted. Refused: anything but http(s), a user name
-    or password, a local or private address (a Prowlarr/Jackett proxy link carries its API key), any path that
-    looks like a feed, download or API route, and any query parameter other than a plain id."""
+def release_site(url) -> str | None:
+    """The site (scheme://host[:port]/) of a release's page link from Sonarr/Radarr history, for "Report
+    broken download": only the site is ever opened, never the link itself, so nothing in the link's path or
+    query (a passkey, an API key) can go anywhere. Refused: anything but http(s), a user name or password, a
+    local or private address (a Prowlarr/Jackett proxy), and a host name that isn't a plain name (a part that
+    looks like a token)."""
     import ipaddress
     if not isinstance(url, str) or not url.strip() or len(url) > 2000 or any(ord(ch) < 32 for ch in url):
         return None
@@ -138,37 +130,25 @@ def release_page_url(url) -> str | None:
     except ValueError:
         return None
     host = (u.hostname or "").lower().rstrip(".")
-    if u.scheme.lower() not in ("http", "https") or not host or u.username is not None or u.password is not None:
-        return None
-    if ":" not in host and (len(host) > 253 or not all(re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", part)
-                                                         for part in host.split("."))):
+    if u.scheme.lower() not in ("http", "https") or not host or u.username is not None or u.password is not None \
+            or port == 0:
         return None
     try:
         ip = ipaddress.ip_address(host)
-        if not ip.is_global:
-            return None
+        return None if not ip.is_global else \
+            f"{u.scheme.lower()}://{f'[{host}]' if ':' in host else host}{f':{port}' if port else ''}/"
     except ValueError:
-        if host == "localhost" or host.endswith((".local", ".lan", ".home", ".internal", ".localhost")) or \
-                "." not in host:
-            return None
-    path = urllib.parse.unquote(u.path)
-    if _LINK_WORDS.search(path.replace("/", " / ")) or path.lower().endswith((".nzb", ".torrent", ".xml")):
+        pass
+    parts = host.split(".")
+    if len(host) > 253 or len(parts) < 2 or host.endswith((".local", ".lan", ".home", ".internal", ".localhost")) \
+            or not all(re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", part) for part in parts):
         return None
-    q = urllib.parse.parse_qsl(u.query, keep_blank_values=True)
-    for k, v in q:                                    # an allowlist of plain ids, each in its usual shape
-        shape = _PARAM_SHAPES.get(k.lower())
-        if not shape or not re.fullmatch(shape, v):
+    for part in parts:                                # a name, not a token (a passkey as a sub-domain)
+        if len(part) >= 16 and re.search(r"\d", part) and re.search(r"[a-z]", part):
             return None
-    # a details page names its release by a short id or a guid; a long token anywhere else could be a passkey
-    toks = _LONG_TOKEN.findall(path)
-    if any(len(tok) > 40 for tok in toks) or \
-            (toks and not re.search(r"(^|[^a-z])(details?|view|info|release)([^a-z]|$)", path, re.I)):
-        return None
-    if ":" in host:
-        host = f"[{host}]"
-    if port:
-        host += f":{port}"
-    return urllib.parse.urlunsplit((u.scheme.lower(), host, u.path, urllib.parse.urlencode(q), ""))
+        if len(part) >= 20 and re.fullmatch(r"[0-9a-f]+", part):
+            return None
+    return f"{u.scheme.lower()}://{host}{f':{port}' if port else ''}/"
 
 
 def release_title(title) -> str:
@@ -361,19 +341,21 @@ class Arr:
         return grab
 
     def release_of(self, path: str, parent_id: int, item_ids: list[int]) -> dict | str:
-        """The release that produced local `path`, from the download history: {title, indexer, url}. url is
-        the release's page (made safe by release_page_url) or None. The download link is never read: it
-        carries the indexer's API key. Read-only."""
+        """The release that produced local `path`, from the download history: {title, indexer, site}. site is
+        the indexer's or tracker's site (release_site: never the link itself) or None. The download link is
+        never read: it carries the indexer's API key. Read-only."""
         grab = self.find_grab(path, parent_id, item_ids)
         if isinstance(grab, str):
             return (f"{self.name} has no download record for this file (its history may have been cleaned up, "
                     "or the file was imported by hand), so FrameMedic can't tell where it came from.")
         data = grab.get("data") or {}
         title = release_title(grab.get("sourceTitle"))
-        url = release_page_url(data.get("nzbInfoUrl") or data.get("infoUrl"))
-        return {"title": "" if has_key_run(title, self._key) else title,
-                "indexer": safe_field(data.get("indexer"), self._key, NAME_RE),
-                "url": None if (url is None or has_key_run(url, self._key)) else url}
+        site = release_site(data.get("nzbInfoUrl") or data.get("infoUrl"))
+        indexer = safe_field(data.get("indexer"), self._key, NAME_RE)
+        if any(len(w) >= 16 and re.search(r"\d", w) and re.search(r"[A-Za-z]", w) for w in indexer.split()):
+            indexer = ""                                   # a name, not a token
+        return {"title": "" if has_key_run(title, self._key) else title, "indexer": indexer,
+                "site": None if (site is None or has_key_run(site, self._key)) else site}
 
 
 class Plex:

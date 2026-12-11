@@ -17,31 +17,18 @@ from framemedic import clients, engine
 SECRET = "s3cr3tIndexerKey99"
 
 
-class TestReleasePageUrl(unittest.TestCase):
-    def test_keeps_a_plain_details_page(self):
-        self.assertEqual(clients.release_page_url("https://indexer.example/details/abc123"),
-                         "https://indexer.example/details/abc123")
-        self.assertEqual(clients.release_page_url("https://tracker.example/torrents.php?id=42"),
-                         "https://tracker.example/torrents.php?id=42")
-
-    def test_refuses_key_like_values_and_credentials(self):
-        # since beta.2 a link with anything but a plain id isn't "cleaned": it isn't offered at all
+class TestReleaseSite(unittest.TestCase):
+    def test_only_the_site_never_the_link(self):
         for url in (f"https://indexer.example/details/abc?apikey={SECRET}&id=5",
-                    f"https://indexer.example/details/abc?r={SECRET}&passkey={SECRET}&id=5",
-                    f"https://user:{SECRET}@indexer.example/details/abc?id=5",
-                    f"https://indexer.example/details/abc?id=5&token={SECRET}#c"):
-            self.assertIsNone(clients.release_page_url(url), url)
-        self.assertEqual(clients.release_page_url("https://indexer.example/details/abc?id=5#c"),
-                         "https://indexer.example/details/abc?id=5")
+                    f"https://indexer.example/getnzb/abc.nzb?r={SECRET}", "https://indexer.example/details/abc123"):
+            got = clients.release_site(url)
+            self.assertEqual(got, "https://indexer.example/")
+            self.assertNotIn(SECRET, got)
 
-    def test_refuses_download_and_api_links(self):
-        for url in (f"https://indexer.example/api?t=get&id=1&apikey={SECRET}",
-                    f"https://indexer.example/getnzb/abc.nzb?r={SECRET}",
-                    "https://tracker.example/download/123.torrent",
-                    "https://prowlarr.example/1/download?link=x",
-                    "https://indexer.example/api/v1/details/abc",
-                    "javascript:alert(1)", "file:///C:/x", "ftp://host/x", "", None, "not a url", "https://"):
-            self.assertIsNone(clients.release_page_url(url), url)
+    def test_refused(self):
+        for url in (f"https://user:{SECRET}@indexer.example/details/abc", "javascript:alert(1)", "file:///C:/x",
+                    "ftp://host/x", "", None, "not a url", "https://"):
+            self.assertIsNone(clients.release_site(url), url)
 
 
 def _history(new_remote, info_url):
@@ -60,14 +47,14 @@ class TestReleaseOf(unittest.TestCase):
                 "/tv/Show/Season 01/Show - S01E01.mkv", "https://indexer.example/details/abc")):
             r = self.arr.release_of(r"D:\TV\Show\Season 01\Show - S01E01.mkv", 7, [70])
         self.assertEqual(r, {"title": "Show.S01E01.1080p.WEB-GRP", "indexer": "SomeIndexer",
-                             "url": "https://indexer.example/details/abc"})
+                             "site": "https://indexer.example/"})
         self.assertNotIn(SECRET, json.dumps(r))
 
     def test_no_page_link_still_gives_the_release_name(self):
         with mock.patch.object(self.arr, "call", return_value=_history(
                 "/tv/Show/Season 01/Show - S01E01.mkv", None)):
             r = self.arr.release_of(r"D:\TV\Show\Season 01\Show - S01E01.mkv", 7, [70])
-        self.assertIsNone(r["url"])
+        self.assertIsNone(r["site"])
         self.assertEqual(r["title"], "Show.S01E01.1080p.WEB-GRP")
 
     def test_no_history_is_a_plain_message(self):
@@ -82,7 +69,7 @@ class TestReleaseOf(unittest.TestCase):
         self.assertIn("no downloaded copy", engine.release_of_action(ctx, {"id": 1, "new_path": None}))
         arr = mock.Mock(spec=["release_of", "name"])
         arr.name = "Sonarr"
-        arr.release_of.return_value = {"title": "T", "indexer": "I", "url": None}
+        arr.release_of.return_value = {"title": "T", "indexer": "I", "site": None}
         ctx = mock.Mock(arrs={"c1": arr})
         r = engine.release_of_action(ctx, {"id": 1, "new_path": r"D:\x.mkv", "service": "c1", "parent_id": 7,
                                            "item_ids": "[70]"})
@@ -140,35 +127,37 @@ class TestReportButton(unittest.TestCase):
         sm.select(page.acts.model().index(1, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
         self.assertFalse(page.report_btn.isEnabled())         # one at a time
 
-    def test_result_dialog_offers_the_page_and_never_a_key(self):
+    def test_copies_the_name_and_opens_only_the_site(self):
         from framemedic import settings, store
         from framemedic.gui import page_replacements as pr
+        from PySide6.QtGui import QGuiApplication
         con = store.connect()
         _KEEP.append(con)
         page = pr.ReplacementsPage(lambda: con, lambda: engine.Context(settings.load()))
         _KEEP.append(page)
         seen = {}
+
         def fake_choose(parent, title, text, options, **kw):
             seen.update(text=text, options=options)
             return None
-        opened = []
+        rel = {"title": "Rel.Name-GRP", "indexer": "Idx", "site": "https://indexer.example/"}
         with mock.patch.object(pr, "choose", fake_choose):
-            page._show_release({"title": "Rel.Name-GRP", "indexer": "Idx", "url": "https://indexer.example/details/a"})
-        self.assertEqual(seen["options"], ["Allow indexer.example and open", "Copy release name"])   # a new site
+            page._show_release(rel)
+        self.assertEqual(seen["options"], ["Allow indexer.example, copy name and open", "Copy release name"])
+        self.assertIn("hasn't opened indexer.example before", seen["text"])
+        opened = []
         with mock.patch.object(pr, "choose", lambda *a, **k: 0), \
                 mock.patch("PySide6.QtGui.QDesktopServices.openUrl", side_effect=lambda u: opened.append(u.toString())):
-            page._show_release({"title": "Rel.Name-GRP", "indexer": "Idx", "url": "https://indexer.example/details/a"})
-        self.assertEqual(opened, ["https://indexer.example/details/a"])
-        self.assertIn("indexer.example", settings.load()["report"]["sites"])                       # remembered
+            page._show_release(rel)
+        self.assertEqual(opened, ["https://indexer.example/"])
+        self.assertEqual(QGuiApplication.clipboard().text(), "Rel.Name-GRP")
+        self.assertIn("indexer.example", settings.load()["report"]["sites"])           # remembered
         with mock.patch.object(pr, "choose", fake_choose):
-            page._show_release({"title": "Rel.Name-GRP", "indexer": "Idx", "url": "https://indexer.example/details/a"})
-        self.assertEqual(seen["options"], ["Open release page", "Copy release name"])
-        self.assertIn("indexer.example", seen["text"])                      # the site only
-        self.assertNotIn("/details/a", seen["text"])
+            page._show_release(rel)
+        self.assertEqual(seen["options"], ["Copy name and open indexer.example", "Copy release name"])
         with mock.patch.object(pr, "choose", fake_choose):
-            page._show_release({"title": "Rel.Name-GRP", "indexer": "Idx", "url": None})
+            page._show_release({"title": "Rel.Name-GRP", "indexer": "Idx", "site": None})
         self.assertEqual(seen["options"], ["Copy release name"])
-
 
 if __name__ == "__main__":
     unittest.main()
