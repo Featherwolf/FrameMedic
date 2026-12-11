@@ -647,23 +647,21 @@ class MainWindow(QMainWindow):
         if not force and _t.monotonic() - self._glance_at < 2:
             return
         self._glance_at = _t.monotonic()
-        st, t = theme.current["status"], theme.current
-        grey = st.get("pending", t["ink2"])
         rows: list[tuple] = [("header", "Run")]
         mine = bool(self.worker and self.worker.isRunning())
         if mine:
-            rows.append(("item", self._run_text or "Scanning", t["accent"], "A scan is running", 0))
+            rows.append(("item", self._run_text or "Scanning", "busy", "A scan is running", 0))
         elif engine.run_active():
-            rows.append(("item", "Nightly run in progress", t["accent"], "Started by the scheduled task", 0))
+            rows.append(("item", "Nightly run in progress", "busy", "Started by the scheduled task", 0))
         else:
             sch = settings_mod.load()["schedule"]
             if sch.get("enabled"):
                 nxt = active_hours.next_start(dt.datetime.now(), sch["start_at"])
                 days = (nxt.date() - dt.date.today()).days
                 day = "today" if days == 0 else "tomorrow" if days == 1 else nxt.strftime("%a")
-                rows.append(("item", f"Next run {day} {nxt:%H:%M}", grey, "Automatic runs are on", 0))
+                rows.append(("item", f"Next run {day} {nxt:%H:%M}", "unknown", "Automatic runs are on", 0))
             else:
-                rows.append(("item", "Automatic runs off", grey, "Turn them on in Settings > General", 0))
+                rows.append(("item", "Automatic runs off", "unknown", "Turn them on in Settings > General", 0))
 
         s = settings_mod.load()
         demo = getattr(self, "_demo", False)
@@ -672,37 +670,40 @@ class MainWindow(QMainWindow):
         rows.append(("header", "Connections"))
         standalone = [f for f in s.get("folders", []) if f.get("enabled", True) and f.get("path")]
         if not conns and not standalone and not s["plex"].get("enabled"):
-            rows.append(("item", "None yet", grey, "Add Sonarr, Radarr or a folder under Connections", 0))
+            rows.append(("item", "None yet", "note", "Add Sonarr, Radarr or a folder under Connections", 0))
+
+        def health_level(h):
+            return "unknown" if h is None else "ok" if h.get("ok") else "bad"
+
         groups = []
         for c in conns:
             if settings_mod.connected(c):
                 h = {"ok": True} if demo else self.health.get(c["id"])
-                color = grey if h is None else (st["ok"] if h.get("ok") else st["corrupt"])
+                level = health_level(h)
                 tip = "not checked yet" if h is None else "connected" if h.get("ok") else h.get("problem", "can't connect")
             else:
-                color, tip = grey, ("not connected: broken files are held in quarantine"
-                                    if s["mode"] == "replace" and s["replace"].get("without_arr") == "quarantine"
-                                    else "not connected: checked and reported only")
-            groups.append((c["name"], color, f"{c['name']}: {tip}",
+                level, tip = "unknown", ("not connected: broken files are held in quarantine"
+                                         if s["mode"] == "replace" and s["replace"].get("without_arr") == "quarantine"
+                                         else "not connected: checked and reported only")
+            groups.append((c["name"], level, f"{c['name']}: {tip}",
                            [l.get("local") or l["path"] for l in c.get("libraries", []) if l.get("enabled", True)]))
         if standalone:
             hold = s["mode"] == "replace" and s["replace"].get("without_arr") == "quarantine"
-            groups.append(("Folders", grey, "Folders without Sonarr or Radarr: " +
+            groups.append(("Folders", "unknown", "Folders without Sonarr or Radarr: " +
                            ("broken files are held in quarantine" if hold else "checked and reported only"),
                            [f["path"] for f in standalone]))
-        for name, color, tip, libs in groups:
-            rows.append(("item", name, color, tip, 0))
+        for name, level, tip, libs in groups:
+            rows.append(("item", name, level, tip, 0))
             for lib in libs:
                 path = os.path.normpath(lib)
                 ok = True if demo else self.lib_status.get(path)
-                color = grey if ok is None else (st["ok"] if ok else st["corrupt"])
-                rows.append(("item", path, color, f"{path}: " + ("not checked yet" if ok is None else
-                             "reachable" if ok else "not reachable from this PC"), 1))
+                rows.append(("item", path, "unknown" if ok is None else "ok" if ok else "bad",
+                             f"{path}: " + ("not checked yet" if ok is None else
+                                            "reachable" if ok else "not reachable from this PC"), 1))
         if s["plex"].get("enabled"):
             h = {"ok": True} if demo else self.health.get("plex")
-            color = grey if h is None else (st["ok"] if h.get("ok") else st["corrupt"])
-            rows.append(("item", "Plex", color, "Plex: " + ("not checked yet" if h is None else "connected"
-                                                            if h.get("ok") else h.get("problem", "can't connect")), 0))
+            rows.append(("item", "Plex", health_level(h), "Plex: " + ("not checked yet" if h is None else "connected"
+                                                                     if h.get("ok") else h.get("problem", "can't connect")), 0))
 
         rows.append(("header", "Drives"))
         try:
@@ -710,11 +711,11 @@ class MainWindow(QMainWindow):
         except Exception:
             ds = []
         if not ds:
-            rows.append(("item", "Not checked yet", grey, "Checked at the start of each run", 0))
+            rows.append(("item", "Not checked yet", "note", "Checked at the start of each run", 0))
         for d in ds:
-            color = {"failing": st["corrupt"], "warning": st["suspect"]}.get(d["status"], st["ok"])
+            level = {"failing": "bad", "warning": "warn"}.get(d["status"], "ok")
             name = f"{d['disk']} \u00b7 {d['model']}" if d.get("model") else d["disk"]
-            rows.append(("item", name, color, f"{name}: {d['status']}. {d.get('detail') or ''}".strip(), 0))
+            rows.append(("item", name, level, f"{name}: {d['status']}. {d.get('detail') or ''}".strip(), 0))
         self.side_status.set_rows(rows)
 
     def refresh_findings(self):
