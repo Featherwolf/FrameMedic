@@ -48,8 +48,9 @@ NAME_RE = r"[A-Za-z0-9][A-Za-z0-9 ._()'-]{0,59}"
 
 
 def has_key_run(text: str, secret: str) -> bool:
-    """True if text contains the key or any run of 8 of its characters (ignoring case)."""
-    if not isinstance(secret, str) or not secret or not isinstance(text, str):
+    """True if text contains the key or any run of 8 of its characters (ignoring case). A "key" shorter than 6
+    characters isn't a real API key; it's ignored rather than matched everywhere."""
+    if not isinstance(secret, str) or len(secret) < 6 or not isinstance(text, str):
         return False
     low, sec = text.lower(), secret.lower()
     runs = [sec[i:i + 8] for i in range(len(sec) - 7)] if len(sec) >= 8 else [sec]
@@ -181,13 +182,16 @@ class Arr:
 
     # ---- path translation
     def to_local(self, p: str) -> str:
-        if not p:
-            return p
+        """This PC's path for a path Sonarr/Radarr sent; "" for one that shares a run of the API key (never
+        used, logged or saved)."""
+        if not p or not isinstance(p, str) or has_key_run(p, self._key):
+            return ""
         k = key_of(p)
         for rk, lk, l in self.maps:
             if k == rk or k.startswith(rk + os.sep) or k.startswith(rk + "/"):
                 rest = p[len(rk):].lstrip("\\/")
-                return os.path.join(l, rest.replace("/", os.sep))
+                out = os.path.join(l, rest.replace("/", os.sep))
+                return "" if has_key_run(out, self._key) else out
         return p
 
     def call(self, method, path, body=None, _timeout: float = 60, **params):

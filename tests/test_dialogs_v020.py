@@ -104,10 +104,25 @@ class TestNewWindows(unittest.TestCase):
             d = UpdateDialog(None, info, chosen=True)
         _KEEP.append(d)
         d.kind, d.new_exe = "setup", "setup.exe"
-        with mock.patch.object(updater, "run_setup") as rs:
+        from framemedic.gui import dialog_update
+        with mock.patch.object(updater, "run_setup") as rs, \
+                mock.patch.object(dialog_update, "separate_data_folder", return_value=False):
             d.install()
         self.assertTrue(rs.called)
         self.assertEqual(settings.load()["mode"], "report")
+
+    def test_a_separate_data_folder_never_goes_back_before_030(self):
+        from framemedic import settings, updater
+        from framemedic.gui import dialog_update
+        info = {"version": "0.2.0", "tag": "v0.2.0", "notes": "", "page": "x", "setup_url": "x", "size": 1}
+        with mock.patch.object(updater, "current_exe", return_value=r"C:\Apps\FrameMedic.exe"):
+            d = dialog_update.UpdateDialog(None, info, chosen=True)
+        _KEEP.append(d)
+        d.kind, d.new_exe = "setup", "setup.exe"
+        with mock.patch.object(updater, "run_setup") as rs, mock.patch.object(d, "_error") as err:
+            d.install()
+        self.assertFalse(rs.called)
+        self.assertTrue(err.called)
 
     def test_whats_new_and_versions(self):
         from framemedic import __version__

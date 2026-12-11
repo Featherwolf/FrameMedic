@@ -168,7 +168,30 @@ def load(path: str | None = None) -> dict:
                 th["ignore_patterns"].append(p)
                 have.add(p.lower())
         th["ignore_builtins_seen"] = list(DEFAULT_IGNORE_PATTERNS)
-    return _merge(DEFAULTS, data)
+    s = _merge(DEFAULTS, data)
+    _drop_key_folders(s)
+    return s
+
+
+def _drop_key_folders(s: dict) -> None:
+    """Leave out saved library folders that share a run of their connection's key (an earlier beta could
+    save one from a server's reply), every time settings are read, so nothing ever uses one."""
+    try:
+        from . import credstore
+        from .clients import has_key_run
+    except Exception:
+        return
+    for c in s.get("connections", []):
+        libs = c.get("libraries") if isinstance(c, dict) else None
+        if not libs or not c.get("id"):
+            continue
+        try:
+            key = credstore.connection_key(c["id"])
+        except Exception:
+            key = ""
+        if key:
+            c["libraries"] = [lib for lib in libs if isinstance(lib, dict)
+                              and not has_key_run(f"{lib.get('path', '')} {lib.get('local', '')}", key)]
 
 
 def save(s: dict, path: str | None = None) -> None:
