@@ -477,10 +477,13 @@ class _StateFileLock:
             self.f = open(_state_path() + ".lock", "a+b")
             self.f.seek(0)
             msvcrt.locking(self.f.fileno(), msvcrt.LK_LOCK, 1)     # waits up to about 10 s
-        except (ImportError, OSError):
+        except ImportError:                      # not Windows: the thread lock alone
+            self.f = None
+        except OSError:
             if self.f:
                 self.f.close()
             self.f = None
+            raise                                # never written without the lock
         return self
 
     def __exit__(self, *a):
@@ -498,26 +501,40 @@ def _update_state(change, strict: bool = False) -> bool:
     """Read, change and write the update state as one step: the latest saved state is read under the lock
     (so a background check can never write an older copy over your Skip), and the new state replaces the
     file in one move. With strict, a failure to save is raised."""
-    with _STATE_LOCK, _StateFileLock():
-        st = load_state()
-        change(st)
-        path = _state_path()
-        tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
+    with _STATE_LOCK:
         try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(st, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
-            return True
+            flock = _StateFileLock().__enter__()
         except OSError:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
             if strict:
                 raise
-            return False
+            return False                         # skipped rather than risk writing over another change
+        try:
+            return _write_state(change, strict)
+        finally:
+            flock.__exit__(None, None, None)
+
+
+def _write_state(change, strict: bool) -> bool:
+    """Under both locks: the latest state, changed, written to a temporary file and moved into place."""
+    st = load_state()
+    change(st)
+    path = _state_path()
+    tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(st, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        if strict:
+            raise
+        return False
 
 
 def _save_state(**kw) -> None:
@@ -599,8 +616,11 @@ def record_auto_failure(version: str, why: str) -> None:
 def record_auto_attempt(version: str) -> None:
     """Written before an automatic install starts: if it doesn't finish (the installer fails after this copy
     has closed, or the swap is interrupted), the next start sees a failed attempt and waits a day. Once the
-    version is installed the record no longer matters (that version isn't newer)."""
-    record_auto_failure(version, "the automatic install was started but not confirmed")
+    version is installed the record no longer matters (that version isn't newer). Raises OSError if it can't
+    be saved: then nothing is installed."""
+    _update_state(lambda st: st.update(auto_failed={"version": version, "at": time.time(),
+                                                    "why": "the automatic install was started but not confirmed"}),
+                  strict=True)
 
 
 def auto_failure_notice() -> str:
