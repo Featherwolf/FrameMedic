@@ -305,14 +305,19 @@ def current_exe() -> str | None:
 
 
 def folder_writable(folder: str) -> bool:
+    """Whether this user can create files in folder. The probe is a new file (exclusive create, a name
+    nothing else has), so no existing file is ever opened, changed or removed."""
+    import tempfile
     try:
-        probe = os.path.join(folder, f".fm-write-test-{os.getpid()}")
-        with open(probe, "w"):
-            pass
-        os.remove(probe)
-        return True
+        fd, probe = tempfile.mkstemp(prefix=".fm-write-test-", dir=folder)
     except OSError:
         return False
+    os.close(fd)
+    try:
+        os.remove(probe)
+    except OSError:
+        pass
+    return True
 
 
 def _sha256_of(path: str) -> str:
@@ -336,13 +341,21 @@ def apply(new_exe: str, current: str) -> str:
         old = f"{base}.old-{int(time.time())}-{n}.exe"
     new_sha = _sha256_of(new_exe)
     old_sha = _sha256_of(current)
-    os.rename(current, old)                      # allowed while running; fails rather than overwrite
-    # recorded so the next start can remove it, but only once the new version is in place, and only if the
-    # file there is still this backup
-    backups = [b for b in (load_state().get("backups") or []) if isinstance(b, dict)]
-    _save_state(backups=backups + [{"path": old, "for": current, "sha": new_sha, "old_sha": old_sha}])
+    # 1. the complete new version is put beside the exe first (a rename, or across drives a copy into a new
+    #    file) and checked; until then the exe you start is untouched, whatever happens
+    staged = f"{base}.update-{os.getpid()}-{int(time.time())}.exe"
+    _place_new(new_exe, staged)
+    if _sha256_of(staged) != new_sha:
+        os.remove(staged)                        # the copy this made, and it isn't right
+        raise OSError("the copied update didn't match the verified download")
+    # 2. the old exe is set aside (allowed while running; fails rather than overwrite), recorded so the next
+    #    start can remove it, but only once the new version is in place and only if it's still this backup
+    os.rename(current, old)
+    _update_state(lambda st: st.__setitem__("backups", [b for b in (st.get("backups") or []) if isinstance(b, dict)]
+                                            + [{"path": old, "for": current, "sha": new_sha, "old_sha": old_sha}]))
+    # 3. the checked copy takes its place: a rename in the same folder, which never replaces a file
     try:
-        _place_new(new_exe, current)
+        os.rename(staged, current)
     except OSError:
         try:
             os.rename(old, current)              # put the original back (never over a file that appeared)

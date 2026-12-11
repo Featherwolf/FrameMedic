@@ -91,6 +91,46 @@ class TestEveryWaitingReplacementIsCheckedHere(_Home):
         self.assertEqual([r[0] for r in con.execute("SELECT imported FROM files ORDER BY pkey")], [2, 1, None])
 
 
+class TestTheExeYouStartIsNeverHalfCopied(_Home):
+    def test_an_interrupted_copy_across_drives_leaves_the_exe_as_it_was(self):
+        folder = tempfile.mkdtemp(prefix="fm-b11x-")
+        cur = os.path.join(folder, "FrameMedic-Portable.exe")
+        new = os.path.join(tempfile.mkdtemp(prefix="fm-b11d-"), "download.exe")
+        for p, data in ((cur, b"old version"), (new, b"new version")):
+            with open(p, "wb") as f:
+                f.write(data)
+        real = os.rename
+
+        def other_drive(a, b):
+            if a == new:
+                raise OSError(18, "not the same device")      # EXDEV, as Windows reports it
+            return real(a, b)
+        with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater.os, "rename", other_drive), \
+                mock.patch.object(updater.shutil, "copyfileobj", side_effect=OSError("power cut")):
+            with self.assertRaises(OSError):
+                updater.apply(new, cur)
+        with open(cur, "rb") as f:
+            self.assertEqual(f.read(), b"old version")                    # untouched
+        self.assertEqual(os.listdir(folder), ["FrameMedic-Portable.exe"])  # no partial file, no backup
+        with mock.patch.object(updater, "ensure_verified"), mock.patch.object(updater.os, "rename", other_drive):
+            updater.apply(new, cur)                                        # and when the copy completes
+        with open(cur, "rb") as f:
+            self.assertEqual(f.read(), b"new version")
+
+
+class TestTheWritabilityCheckNeverTouchesAFile(_Home):
+    def test_an_existing_file_with_the_old_probe_name_is_left_alone(self):
+        folder = tempfile.mkdtemp(prefix="fm-b11w-")
+        yours = os.path.join(folder, f".fm-write-test-{os.getpid()}")
+        with open(yours, "wb") as f:
+            f.write(b"yours")
+        self.assertTrue(updater.folder_writable(folder))
+        with open(yours, "rb") as f:
+            self.assertEqual(f.read(), b"yours")
+        self.assertEqual(os.listdir(folder), [os.path.basename(yours)])   # its own probe file is gone
+        self.assertFalse(updater.folder_writable(os.path.join(folder, "missing")))
+
+
 class TestYourSkipIsNeverWrittenOver(_Home):
     def test_a_check_saving_at_the_same_time_keeps_the_skip(self):
         started = threading.Event()
