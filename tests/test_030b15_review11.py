@@ -44,24 +44,6 @@ class TestRadarrAnswersMustAgree(unittest.TestCase):
         replies = {"/movie/1": movie, "/moviefile/4": rec}
         return arr, mock.patch.object(arr, "call", side_effect=lambda m, p, *a, **k: replies.get(p))
 
-    def test_a_record_path_and_its_own_relative_path_must_agree(self):
-        movie = {"id": 1, "hasFile": True, "path": "/movies/A", "movieFile": {"id": 4}}
-        arr, p = self._arr(movie, {"id": 4, "movieId": 1, "relativePath": "Actual.mkv", "path": "/movies/B/Other.mkv"})
-        with p:
-            self.assertIsNone(arr.current_file(1, [1]))
-        arr, p = self._arr(movie, {"id": 4, "movieId": 1, "relativePath": "Actual.mkv", "path": "/movies/A/Actual.mkv"})
-        with p:
-            self.assertEqual(arr.current_file(1, [1]), "/movies/A/Actual.mkv")
-
-
-class TestLinuxPathsByTheirOwnRules(unittest.TestCase):
-    def test_a_backslash_is_part_of_a_linux_name(self):
-        arr = clients.Arr("radarr", "http://h:7878", "k" * 32, [("/movies", "D:\\Films")])
-        self.assertEqual(arr.to_local("/\\movies/Other.mkv"), "")             # not the mapped folder
-        self.assertEqual(arr.to_local("/movies/A/a.mkv"), "D:\\Films\\A\\a.mkv")
-        self.assertNotEqual(arr.to_local("/Movies/a.mkv"), "D:\\Films\\a.mkv")  # another folder on Linux
-
-
 class TestArrivalsAsNamed(_Home):
     def test_confirmation_needs_exactly_the_same_path(self):
         arr = mock.Mock(spec=["current_file"])
@@ -99,15 +81,16 @@ class TestSaveToDownloads(_Home):
         src = os.path.join(tempfile.mkdtemp(prefix="fm-b15r11-s-"), "dl.exe")
         with open(src, "wb") as f:
             f.write(b"checked")
+        from framemedic import winfile
 
-        def fail_publish(a, b):
-            with open(b, "wb") as fh:          # someone puts a file at the final name, then the rename fails
+        def fail_publish(handle, dest, replace=False):
+            with open(dest, "wb") as fh:       # someone puts a file at the final name, then naming fails
                 fh.write(b"theirs")
             raise OSError(5, "denied")
         with _testenv.checked_downloads(), mock.patch.object(updater, "ensure_verified"), \
                 mock.patch.object(updater, "_exe_kind", return_value="app"), \
                 mock.patch.object(updater, "_installed_version", return_value="99.0.0"), \
-                mock.patch.object(updater.os, "rename", side_effect=fail_publish):
+                mock.patch.object(winfile.Handle, "rename", fail_publish):
             with self.assertRaises(OSError):
                 updater.save_verified_copy(src, "99.0.0", "app", folder=folder)
         self.assertEqual(os.listdir(folder), ["FrameMedic-99.0.0.exe"])     # theirs kept; ours removed

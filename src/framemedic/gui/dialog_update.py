@@ -215,7 +215,12 @@ class UpdateDialog(QDialog):
             return
         undo = None
         if self.kind != "setup":
-            # a portable copy: the checked download is only saved; nothing here changes (no settings, no keys)
+            # a portable copy: the checked download is only saved; nothing here changes (no settings, no keys).
+            # Never a version before 0.3.0: it can't keep saved keys apart from another copy's
+            if updater.parse_version(self.info["version"]) < updater.parse_version(updater.KEYS_APART_FROM):
+                self._error(f"A portable copy can't go back to a version before {updater.KEYS_APART_FROM} (it couldn't "
+                            "keep saved keys apart). Nothing was saved.")
+                return
             try:
                 dest = self._save_copy()
             except (OSError, updater.UpdateError) as e:

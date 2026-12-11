@@ -49,22 +49,6 @@ class _Home(unittest.TestCase):
 
 
 class TestSonarrRadarrNameTheFileItself(unittest.TestCase):
-    def test_radarrs_record_path_and_the_movie_must_agree(self):
-        arr = clients.Arr("radarr", "http://127.0.0.1:7878", "k" * 32)
-        movie = {"id": 1, "hasFile": True, "path": r"D:\Films\A", "movieFile": {"id": 4, "path": r"D:\Films\Other.mkv"}}
-        replies = {"/movie/1": movie, "/moviefile/4": {"id": 4, "movieId": 1, "relativePath": "actual.mkv"}}
-        with mock.patch.object(arr, "call", side_effect=lambda m, p, *a, **k: replies.get(p)):
-            self.assertIsNone(arr.current_file(1, [1]))             # the two answers name different files
-        movie["movieFile"] = {"id": 4}
-        with mock.patch.object(arr, "call", side_effect=lambda m, p, *a, **k: replies.get(p)):
-            self.assertEqual(key_of(arr.current_file(1, [1])), key_of(r"D:\Films\A\actual.mkv"))
-
-    def test_a_server_path_with_dots_is_never_mapped(self):
-        arr = clients.Arr("radarr", "http://h:7878", "k" * 32, [("X:\\Movies", "D:\\Films")])
-        self.assertEqual(arr.to_local("X:\\.\\Movies\\Unrelated.mkv"), "")
-        self.assertEqual(arr.to_local("X:\\Movies\\..\\x.mkv"), "")
-        self.assertEqual(arr.to_local("X:\\Movies\\es\\a.mkv"), "D:\\Films\\es\\a.mkv")
-
     def test_every_episode_on_the_file_is_checked_before_deleting(self):
         arr = mock.Mock(spec=["file_record", "name", "kind", "call", "to_local"])
         arr.name, arr.kind = "Sonarr", "sonarr"

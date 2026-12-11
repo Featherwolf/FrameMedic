@@ -104,24 +104,6 @@ def url_secrets(url: str, min_len: int = 6, all_parts: bool = False) -> list[str
 _SERVICE_WORDS = {"sonarr", "radarr", "plex", "jellyfin", "emby", "api", "web", "web/index.html"}
 
 
-def _remote_key(p: str):
-    """A server's path as the server sees it, for comparing two of its answers: a path starting with / is a
-    Linux path (case and backslashes are part of a name); otherwise a Windows one (either slash, any case).
-    None for one with . or .. in it."""
-    if not isinstance(p, str) or not p:
-        return None
-    if p.startswith("/"):
-        parts = [x for x in p.split("/") if x]
-    else:
-        parts = [x.lower() for x in re.split(r"[\\/]+", p) if x]
-    return None if any(x in (".", "..") for x in parts) else ("posix" if p.startswith("/") else "win", tuple(parts))
-
-
-def _remote_join(folder: str, rel: str) -> str:
-    sep = "/" if folder.startswith("/") else "\\"
-    return folder.rstrip("\\/") + sep + rel.lstrip("\\/")
-
-
 def has_key_run(text: str, secret: str) -> bool:
     """True if text contains the key or any run of 8 of its characters (ignoring case). A "key" shorter than 6
     characters isn't a real API key; it's ignored rather than matched everywhere."""
@@ -345,7 +327,6 @@ class Arr:
         self.kind, self.url, self._key = kind, url.rstrip("/"), key
         self.name, self.id = name or kind.capitalize(), conn_id or kind
         self.maps = [(key_of(r), key_of(l), l) for r, l in (maps or [])]
-        self._raw_maps = [(r, l) for r, l in (maps or []) if r and l]     # as the server writes them
         self._series = None
         self._movies = None
         self._queue = None
@@ -354,28 +335,15 @@ class Arr:
     # ---- path translation
     def to_local(self, p: str) -> str:
         """This PC's path for a path Sonarr/Radarr sent; "" for one that shares a run of the API key (never
-        used, logged or saved)."""
+        used, logged or saved). (As in 0.3.0-beta.14: server-rule parsing is on the next-beta list.)"""
         if not p or not isinstance(p, str) or has_key_run(p, self._key):
             return ""
-        for raw, l in self._raw_maps:
-            if raw.startswith("/") and p.startswith("/"):
-                # a Linux server: only / separates names; case and backslashes are part of a name
-                parts, rparts = [x for x in p.split("/") if x], [x for x in raw.split("/") if x]
-                if any(x in (".", "..") or "\\" in x for x in parts):
-                    return ""                   # can't be the same name on Windows: never mapped
-                same = rparts and parts[:len(rparts)] == rparts
-            elif not raw.startswith("/") and not p.startswith("/"):
-                parts, rparts = [x for x in re.split(r"[\\/]+", p) if x], [x for x in re.split(r"[\\/]+", raw) if x]
-                if any(x in (".", "..") for x in parts):
-                    return ""
-                same = rparts and [x.lower() for x in parts[:len(rparts)]] == [x.lower() for x in rparts]
-            else:
-                continue
-            if same:                            # the rest is taken from the same parts that matched
-                out = os.path.join(l, *parts[len(rparts):])
+        k = key_of(p)
+        for rk, lk, l in self.maps:
+            if k == rk or k.startswith(rk + os.sep) or k.startswith(rk + "/"):
+                rest = p[len(rk):].lstrip("\\/")
+                out = os.path.join(l, rest.replace("/", os.sep))
                 return "" if has_key_run(out, self._key) else out
-        if any(x in (".", "..") for x in re.split(r"[\\/]+", p)):
-            return ""
         return p
 
     def call(self, method, path, body=None, _timeout: float = 60, **params):
@@ -540,23 +508,9 @@ class Arr:
         if not isinstance(m, dict) or m.get("id") != parent_id or not m.get("hasFile"):
             return None
         mf = m.get("movieFile") or {}
-        if not isinstance(mf, dict) or not _ok_id(mf.get("id")) or mf.get("movieId") not in (None, parent_id):
-            return None
-        rec = self.call("GET", f"/moviefile/{mf['id']}")      # the file record itself: this movie's, this file
-        if not isinstance(rec, dict) or rec.get("id") != mf["id"] or rec.get("movieId") != parent_id:
-            return None
-
-        folder = m.get("path") if isinstance(m.get("path"), str) else ""
-        cands = []                              # every path either answer gives for this file
-        for r in (mf, rec):
-            if isinstance(r.get("path"), str) and r["path"]:
-                cands.append(r["path"])
-            if isinstance(r.get("relativePath"), str) and r["relativePath"] and folder:
-                cands.append(_remote_join(folder, r["relativePath"]))
-        keys = {_remote_key(c) for c in cands}
-        if not cands or None in keys or len(keys) != 1:
-            return None                         # missing, or the answers name different files: not confirmed
-        return self.to_local(cands[0]) or None
+        if not isinstance(mf, dict) or mf.get("movieId") not in (None, parent_id):
+            return None                         # a file the answer gives another movie: not this one's
+        return self.to_local(mf.get("path") or os.path.join(m["path"], mf.get("relativePath", "")))
 
     def _checked_match(self, m: dict) -> dict | None:
         """A match as Sonarr/Radarr described it, kept only if its IDs are what they must be (positive whole
