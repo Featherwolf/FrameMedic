@@ -14,3 +14,7 @@ settings.json
 *.log
 /screenshots/
 assets/version.txt
+# private development docs: kept outside the repository (local pointer files only)
+AGENTS.md
+CLAUDE.md
+docs/DEVELOPMENT.md
