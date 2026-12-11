@@ -184,9 +184,10 @@ for updates**.
 **Install updates automatically** (off unless you turn it on) downloads and verifies the new version,
 waits until no scan is running, then gives you a minute to choose *Not now* before it installs and
 restarts FrameMedic. It never installs a version you skipped, an older one, or a beta unless betas are
-on. An installation for all users still asks you first, because Windows needs your admin approval for
-it; if an automatic install fails, FrameMedic waits a day before trying that version again and keeps
-offering the button. Automatic updates happen while FrameMedic's window or notification-area icon is
+on, and it decides again from your settings just before installing (turning it off during the minute
+stops it) and waits while a dialog is open. An installation for all users still asks you first, because
+Windows needs your admin approval for it; if an automatic install doesn't finish, the Dashboard says
+so, FrameMedic waits a day before trying that version again, and keeps offering the button. Automatic updates happen while FrameMedic's window or notification-area icon is
 running, not during a scheduled run on its own.
 
 Installed copies update by running the new installer quietly; portable copies swap the exe in place
