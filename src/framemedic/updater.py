@@ -337,14 +337,20 @@ def cleanup_after_update() -> None:
                 except OSError:
                     pass
     d = os.path.join(paths.home(), "updates")
-    if os.path.isdir(d):
+    own = re.compile(r"FrameMedic(-Setup)?-[\w.\-]+\.exe(\.part)?", re.I)
+
+    def is_link(p):
+        return os.path.islink(p) or (hasattr(os.path, "isjunction") and os.path.isjunction(p))
+    if os.path.isdir(d) and not is_link(d):
         for name in os.listdir(d):
             p = os.path.join(d, name)
             try:
                 if os.path.isdir(p):
-                    if name.startswith("update-"):          # FrameMedic's own download folders
+                    # a download folder FrameMedic made: only removed if it holds nothing but its downloads
+                    if name.startswith("update-") and not is_link(p) and \
+                            all(own.fullmatch(n) for n in os.listdir(p)):
                         shutil.rmtree(p)
-                else:
+                elif own.fullmatch(name):
                     os.remove(p)
             except OSError:
                 pass

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
 
 from .. import engine
 from ..util import fmt_ts, human_size
-from .widgets import Card, alert_row, confirm, error, info, page_header
+from .widgets import Card, alert_row, choose, confirm, error, info, page_header
 
 STATUS_TEXT = {"pending": "Waiting for download", "in_progress": "Replacing",
                "replaced": "Downloaded, waiting for its check",
@@ -247,15 +247,17 @@ class ReplacementsPage(QWidget):
             names = "\n".join(f"\u2022 {self.q_rows[i]['label'] or os.path.basename(self.q_rows[i]['path'])}: {why}"
                                for i, why in list(risky.items())[:8] if i in self.q_rows)
             more = f"\n\u2022 and {len(risky) - 8} more" if len(risky) > 8 else ""
-            if confirm(self, "No good replacement for some",
-                       f"For {len(risky)} of them there's no good replacement in your library right now, so the "
-                       f"quarantined copy may be the only one:\n\n{names}{more}\n\nDelete these too? (No keeps "
-                       "them and deletes the rest.)", "Delete them too"):
+            safe_n = len(ids) - len(risky)
+            pick = choose(self, "No good replacement for some",
+                          f"For {len(risky)} of them there's no good replacement in your library right now, so the "
+                          f"quarantined copy may be the only one:\n\n{names}{more}",
+                          [f"Delete all {len(ids)}"] + ([f"Only the {safe_n} with a good replacement"] if safe_n else []))
+            if pick is None:
+                return                          # Cancel or closing the box: nothing is deleted
+            if pick == 0:
                 risky_ok = list(risky)
             else:
                 ids = [i for i in ids if i not in risky]
-                if not ids:
-                    return
         res = engine.request_deletion(con, self.get_ctx(), ids, risky_ok)
         failed_ids = {i for i, _m in res["failed"]}
         self.ticked -= set(ids) - failed_ids       # what failed stays ticked

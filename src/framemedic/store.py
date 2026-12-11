@@ -40,7 +40,8 @@ VERDICTS = ("ok", "pending", "suspect", "corrupt", "ignored")
 _MIGRATIONS = {
     "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL")],
     "actions": [("stage", "TEXT"), ("arrived_at", "REAL"), ("verified_at", "REAL"), ("delete_requested", "REAL"),
-                ("verified_size", "INTEGER"), ("verified_mtime", "REAL"), ("delete_risk_ok", "INTEGER")],
+                ("verified_size", "INTEGER"), ("verified_mtime", "REAL"), ("delete_risk_ok", "INTEGER"),
+                ("verified_qid", "TEXT"), ("quarantine_qid", "TEXT"), ("auto_attempt", "REAL")],
     "files": [("hash", "TEXT"), ("hash_at", "REAL"), ("hash_status", "TEXT"), ("hash_detail", "TEXT"),
               ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT"),
               ("queued", "TEXT"), ("queued_at", "REAL")],
@@ -203,6 +204,7 @@ def import_database(con, other_path: str) -> dict:
     src = sqlite3.connect(other_path)
     src.row_factory = sqlite3.Row
     counts = {}
+    top = con.execute("SELECT COALESCE(MAX(id), 0) FROM actions").fetchone()[0]
     for table, key in (("files", "pkey"), ("actions", None), ("runs", None)):
         try:
             rows = src.execute(f"SELECT * FROM {table}").fetchall()
@@ -220,6 +222,9 @@ def import_database(con, other_path: str) -> dict:
         con.executemany(f"{verb} INTO {table}({','.join(cols)}) VALUES({ph})",
                         [tuple(r[c] for c in cols) for r in rows])
         counts[table] = len(rows)
+    live = {r[1] for r in con.execute("PRAGMA table_info(actions)")}
+    if "delete_requested" in live:
+        con.execute("UPDATE actions SET delete_requested=NULL, delete_risk_ok=NULL WHERE id > ?", (top,))
     con.commit()
     src.close()
     return counts

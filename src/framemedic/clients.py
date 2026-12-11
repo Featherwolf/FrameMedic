@@ -213,6 +213,16 @@ class Arr:
 
     def blocklist_release_of(self, path: str, parent_id: int, item_ids: list[int]) -> str:
         """Mark the download that produced local `path` as failed, which blocklists it."""
+        grab = self.find_grab(path, parent_id, item_ids)
+        return self.mark_failed(grab) if isinstance(grab, dict) else grab
+
+    def mark_failed(self, grab: dict) -> str:
+        self.call("POST", f"/history/failed/{grab['id']}")
+        return f"blocklisted release: {grab.get('sourceTitle', '?')}"
+
+    def find_grab(self, path: str, parent_id: int, item_ids: list[int]) -> dict | str:
+        """The history record of the download that produced local `path` (looked up while the file is still
+        there), or a message saying why it couldn't be identified."""
         k = key_of(path)
         if self.kind == "sonarr":
             hist = self.call("GET", "/history/series", seriesId=parent_id, episodeId=item_ids[0])
@@ -227,8 +237,7 @@ class Arr:
                      and h.get("downloadId") == imp["downloadId"]), None)
         if not grab:
             return "found the import but not the matching grab, so nothing was blocklisted"
-        self.call("POST", f"/history/failed/{grab['id']}")
-        return f"blocklisted release: {grab.get('sourceTitle', '?')}"
+        return grab
 
 
 class Plex:

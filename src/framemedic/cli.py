@@ -249,14 +249,17 @@ def cmd_uninstall_cleanup(a):
                 os.remove(p)
         except OSError as e:
             failed.append(f"{p}: {e}")
+    def is_link(p):
+        return os.path.islink(p) or (hasattr(os.path, "isjunction") and os.path.isjunction(p))
     for sub, patterns in owned.items():
         d = os.path.join(home, sub)
-        if not os.path.isdir(d):
+        if not os.path.isdir(d) or is_link(d):        # a redirected folder isn't FrameMedic's to clean
             continue
         for name in os.listdir(d):
             p = os.path.join(d, name)
             try:
-                if os.path.isdir(p) and sub == "updates" and name.startswith("update-"):
+                if os.path.isdir(p) and sub == "updates" and name.startswith("update-") and not is_link(p) and \
+                        all(fnmatch.fnmatch(n, pat) for n in os.listdir(p) for pat in ["FrameMedic*"]):
                     shutil.rmtree(p)
                 elif os.path.isfile(p) and any(fnmatch.fnmatch(name, pat) for pat in patterns):
                     os.remove(p)
