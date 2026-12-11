@@ -953,46 +953,52 @@ def _move_held(src: str, dst: str, expect_qid: str | None = None, expect: tuple 
                 raise                          # 17: not the same drive (copied below); anything else stops it
         streams = winfile.named_streams(src)
         tmp = f"{dst}.{os.getpid()}.partial"
+        held = []
         try:
-            with open(tmp, "xb") as out:
-                for b in f.chunks():
-                    out.write(b)
             digests = {}
-            for name, size in streams:        # extra data (such as where a download came from) goes along
-                sname = name[:-len(":$DATA")] if name.endswith(":$DATA") else name
-                h = hashlib.sha256()
-                with winfile.Handle(src + sname, winfile.GENERIC_READ,
-                                    winfile.SHARE_READ | winfile.SHARE_WRITE | winfile.SHARE_DELETE, no_links=False) as s, \
-                        open(tmp + sname, "xb") as out:
-                    for b in s.chunks():
-                        h.update(b)
-                        out.write(b)
-                digests[name] = h.hexdigest()
-                if os.path.getsize(tmp + sname) != size:
-                    raise OSError(f"the copy to {dst} couldn't keep all of the original's data")
-            # every stream arrived, whole: the copy's list matches the original's, and each one reads back the same
-            if sorted(winfile.named_streams(tmp)) != sorted(streams) or sorted(winfile.named_streams(src)) != sorted(streams):
-                raise OSError(f"the copy to {dst} couldn't keep all of the original's data")
-            for name, want in digests.items():
-                sname = name[:-len(":$DATA")] if name.endswith(":$DATA") else name
-                with open(tmp + sname, "rb") as back:
-                    if hashlib.file_digest(back, "sha256").hexdigest() != want:
-                        raise OSError(f"the copy to {dst} couldn't keep all of the original's data")
-            os.utime(tmp, ns=(os.fstat(f.fd).st_atime_ns, ident[3]))
-            if os.path.getsize(tmp) != ident[2] or quick_id(tmp) != quick_id_of(ident[2], f.read_at):
-                raise OSError(f"the copy to {dst} didn't match the original")
-            os.rename(tmp, dst)               # fails if something appeared at dst during the copy
-        except BaseException:
+            for name, _size in streams:       # extra data (such as where a download came from): held so nobody can
+                sname = name[:-len(":$DATA")] if name.endswith(":$DATA") else name      # change it until it's gone
+                h = winfile.Handle(src + sname, winfile.GENERIC_READ, winfile.SHARE_READ | winfile.SHARE_DELETE,
+                                   no_links=False)
+                held.append(h)
+                digests[name] = h.sha256()
+            # Windows' own copy, as copying did before: the data, every stream, attributes (such as hidden),
+            # extended attributes and times; never over a file
             try:
-                os.remove(tmp)
+                winfile.copy_file(src, tmp)
+                if os.path.getsize(tmp) != ident[2] or quick_id(tmp) != quick_id_of(ident[2], f.read_at):
+                    raise OSError(f"the copy to {dst} didn't match the original")
+                # every stream arrived, whole: the copy's list matches the original's, and each one reads back the same
+                if sorted(winfile.named_streams(tmp)) != sorted(streams):
+                    raise OSError(f"the copy to {dst} couldn't keep all of the original's data")
+                for name, want in digests.items():
+                    sname = name[:-len(":$DATA")] if name.endswith(":$DATA") else name
+                    with open(tmp + sname, "rb") as back:
+                        if hashlib.file_digest(back, "sha256").hexdigest() != want:
+                            raise OSError(f"the copy to {dst} couldn't keep all of the original's data")
+                try:
+                    os.utime(tmp, ns=(os.fstat(f.fd).st_atime_ns, ident[3]))
+                except OSError:
+                    pass                      # Windows' copy keeps the times already
+                os.rename(tmp, dst)           # fails if something appeared at dst during the copy
+            except BaseException:
+                winfile.remove_copy(tmp)
+                raise
+            # the original once more, just before it's removed (as before): still the file that was copied
+            try:
+                same = tuple(f.identity()) == tuple(ident) and sorted(winfile.named_streams(src)) == sorted(streams)
             except OSError:
-                pass
-            raise
-        try:
-            f.delete()                        # exactly the file that was copied
-        except OSError as e:
-            raise SourceNotRemoved(f"copied to quarantine, but {src} couldn't be removed ({e.strerror or e})",
-                                   True) from None
+                same = False
+            if not same:
+                raise SourceNotRemoved(f"{src} changed while it was being copied; both copies were kept", False)
+            try:
+                f.delete()                    # exactly the file that was copied
+            except OSError as e:
+                raise SourceNotRemoved(f"copied to quarantine, but {src} couldn't be removed ({e.strerror or e})",
+                                       True) from None
+        finally:
+            for h in held:
+                h.close()
 
 
 def _failing_drive(con, ctx) -> list:

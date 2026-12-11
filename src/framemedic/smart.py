@@ -46,6 +46,8 @@ def _windows_disks(report: dict | None = None) -> list[dict]:
         strict_rel = {str(r.get("DeviceId")): r for r in rel_rows}       # as beta.14 read them
     except Exception:                            # noqa: BLE001
         strict_rel = None
+        if report is not None:
+            report["complete"] = False           # beta.14 stopped here: nothing earlier was cleared
     out = []
     if not isinstance(disks, (list, dict)) and report is not None:
         report["complete"] = False               # Windows' disk list couldn't be read
@@ -146,7 +148,8 @@ def _beta14_windows_row(d: dict, rel: dict | None) -> dict:
     (d.get("FriendlyName") or "").strip()
     serial = (d.get("SerialNumber") or "").strip()
     serial.strip().upper()
-    _beta14_record_fields(d.get("Size"), temp, r.get("PowerOnHours"))
+    _beta14_record_fields(d.get("Size"), temp, r.get("PowerOnHours"), (d.get("FriendlyName") or "").strip(),
+                          serial, f"Disk {did}")
     return {"status": status, "serial": serial, "detail": "; ".join(notes) or "no problems reported"}
 
 
@@ -159,9 +162,13 @@ def _beta14_record_fields(size, temp, hours, *texts) -> None:
         f"{temp} C"
     if hours:
         f"{hours:,} h on"
-    for t in texts:
-        if t is not None and not isinstance(t, (str, int, float, bytes)):
-            raise TypeError("a value the database can't store")
+    import sqlite3
+    probe = sqlite3.connect(":memory:")
+    try:
+        for t in texts:                          # SQLite's own binding rules (range, text encoding)
+            probe.execute("SELECT ?", (t,))
+    finally:
+        probe.close()
 
 
 def _beta14_smartctl(name: str, j: dict) -> dict:
@@ -237,6 +244,8 @@ def _smartctl_disks(smartctl: str, report: dict | None = None) -> list[dict] | N
             name = dev.get("name")
             if not isinstance(name, str) or not name:
                 raise ValueError("a device entry without a name")
+            if dev.get("type") and not isinstance(dev.get("type"), str):
+                raise ValueError("a device entry with a type that isn't text")
             args = [smartctl, "-a", "-j"] + (["-d", dev["type"]] if isinstance(dev.get("type"), str) else []) + [name]
             rc, out, err, to = run_tool(args, 90, low_priority=False, abortable=False)
             j = json.loads(out)
@@ -390,8 +399,12 @@ def scan(smartctl: str = "", report: dict | None = None) -> list[dict]:
     except Exception:                    # noqa: BLE001 - one source failing never hides the other
         win = []
         report["complete"] = False
+    report["ran"] = {"Windows"} if report.get("complete") else set()
     try:
-        sc = (_smartctl_disks(smartctl, report) if smartctl else None) or []
+        got = _smartctl_disks(smartctl, report) if smartctl else None
+        if got is not None:
+            report["ran"].add("smartctl")
+        sc = got or []
     except Exception:                    # noqa: BLE001
         sc = []
         report["complete"] = False
@@ -437,7 +450,7 @@ def source_of(d: dict) -> str:
     return last if last in ("smartctl", "Windows", "Windows+smartctl") else ""
 
 
-def keep_failures(prev: list[dict], new: list[dict], complete: bool) -> list[dict]:
+def keep_failures(prev: list[dict], new: list[dict], complete: bool, ran: set | None = None) -> list[dict]:
     """A failure is never cleared by a check that couldn't finish: if anything couldn't be read, every disk last
     reported failing stays failing. After a complete check, a failure clears only when exactly one reading of
     that disk (by serial, or by name when it has none) came back, with a known result, from each kind of check
@@ -456,7 +469,9 @@ def keep_failures(prev: list[dict], new: list[dict], complete: bool) -> list[dic
         readings = [n for n in new if same(n)]
         if complete:
             if not readings:
-                continue                         # a complete check doesn't see this disk any more
+                found_by = [k for k in ("smartctl", "Windows") if k in src] or ["Windows", "smartctl"]
+                if ran is None or all(k in ran for k in found_by):
+                    continue                     # every check that found it ran, and none sees this disk now
             one = readings[0] if len(readings) == 1 else None
             checks = (one.get("checks") or {k: one.get("status") for k in (source_of(one) or "reading").split("+") if k}) \
                 if one is not None else {}
@@ -476,8 +491,12 @@ def check_and_record(con, smartctl: str = "") -> tuple[list[dict], bool]:
     reassess, save. Returns (the readings, whether every drive could be read)."""
     rep: dict = {}
     found = scan(smartctl, rep)
-    disks = keep_failures(latest(con), found, bool(rep.get("complete")))
-    record(con, disks)
+    disks = keep_failures(latest(con), found, bool(rep.get("complete")), rep.get("ran", set()))
+    try:
+        record(con, disks)
+    except Exception as e:                       # noqa: BLE001 - not saved: the readings still reach the brake
+        log.warning("the drive check couldn't be saved (%s); its readings are used for this run", e)
+        return disks, False
     return disks, bool(rep.get("complete"))
 
 
@@ -511,12 +530,19 @@ def _record_rows(con, disks: list[dict]) -> None:
         except Exception:                        # noqa: BLE001
             extra = []
         status = d.get("status") if d.get("status") in _SEVERITY else "unknown"
-        src = _text(d.get("source"))
+        src = _storable(_text(d.get("source")))
+        detail = _storable(detail)
         con.execute("INSERT INTO drive_health(at,disk,model,serial,status,detail) VALUES(?,?,?,?,?,?)",
-                    (t, _text(d.get("disk")), _text(d.get("model")), _text(d.get("serial")), status,
+                    (t, _storable(_text(d.get("disk"))), _storable(_text(d.get("model"))),
+                     _storable(_text(d.get("serial"))), status,
                      detail + (f" [{', '.join(extra)}; {src}]" if extra and src else f" [{', '.join(extra)}]" if extra
                                else f" [{src}]" if src else "")))
     con.execute("DELETE FROM drive_health WHERE at < ?", (t - 400 * 86400,))
+
+
+def _storable(t: str) -> str:
+    """Text the database can always store (a character that can't be written as UTF-8 becomes a ?)."""
+    return t.encode("utf-8", "replace").decode("utf-8")
 
 
 def latest(con) -> list[dict]:

@@ -61,12 +61,12 @@ class TestSafeMove(unittest.TestCase):
     # On Windows the original is held from the start of a move across drives (nobody else can change it), copied
     # through that hold and deleted through it: these stand in for the copy and the delete at those steps.
     def _chunks_then(self, after):
-        real = winfile.Handle.chunks
+        real = winfile.copy_file                     # the copy (Windows' own, through the hold), then `after`
 
-        def chunks(handle, size=1 << 20):
-            yield from real(handle, size)
+        def copy_file(src, dst):
+            real(src, dst)
             after()
-        return mock.patch.object(winfile.Handle, "chunks", chunks)
+        return mock.patch.object(winfile, "copy_file", copy_file)
 
     def test_disk_full_leaves_the_original_and_no_partial(self):
         def full():

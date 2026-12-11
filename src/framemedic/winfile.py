@@ -149,6 +149,29 @@ def delete_if_same(path: str, ident) -> bool:
         return False
 
 
+def copy_file(src: str, dst: str) -> None:
+    """Windows' own copy (CopyFileExW): the data, every named stream, attributes, extended attributes and times;
+    fails if dst exists."""
+    import ctypes
+    import ctypes.wintypes as W
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CopyFileExW.argtypes = [W.LPCWSTR, W.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, W.DWORD]
+    k32.CopyFileExW.restype = W.BOOL
+    if not k32.CopyFileExW(src, dst, None, None, None, 0x1):        # COPY_FILE_FAIL_IF_EXISTS
+        err = ctypes.get_last_error()
+        raise OSError(err, f"couldn't copy {src} ({ctypes.FormatError(err).strip()})", dst)
+
+
+def remove_copy(path: str) -> None:
+    """Remove a copy FrameMedic made (which may carry the original's hidden or read-only attribute)."""
+    import ctypes
+    try:
+        ctypes.WinDLL("kernel32").SetFileAttributesW(path, 0x80)   # FILE_ATTRIBUTE_NORMAL
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def named_streams(path: str) -> list[tuple[str, int]]:
     """The extra (named) data streams of a file, as (":name:$DATA", size); [] if it has none. Raises OSError if
     they can't be listed."""
