@@ -50,6 +50,9 @@ if os.name == "nt":
     _adv.CredDeleteW.restype = wintypes.BOOL
     _adv.CredFree.argtypes = [ctypes.c_void_p]
     _adv.CredFree.restype = None
+    _adv.CredEnumerateW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                                    ctypes.POINTER(ctypes.POINTER(ctypes.POINTER(CREDENTIALW)))]
+    _adv.CredEnumerateW.restype = wintypes.BOOL
 
 
 def _memory_only() -> bool:
@@ -141,38 +144,47 @@ def origin_of(url: str) -> str:
     return f"{scheme}://{host}:{port or (443 if scheme == 'https' else 80)}"
 
 
+RECORD = 3          # records this version wrote (saved or confirmed by you). Earlier 0.3.0 betas wrote 2,
+                    # sometimes for a guessed address: those are confirmed again like any older key.
+
+
 def _pack(key: str, origin: str) -> str:
-    return json.dumps({"fm": 2, "origin": origin, "key": key})
+    return json.dumps({"fm": RECORD, "origin": origin, "key": key})
 
 
 def _unpack(raw: str) -> tuple[str, str | None]:
-    """(key, origin) of a stored value; origin None for a bare key (saved by a version before 0.3.0)."""
+    """(key, origin) of a stored value; origin None unless this version wrote it (a bare key from before
+    0.3.0, or an earlier beta's record whose address may have been a guess)."""
     if raw.startswith('{"fm"'):
         try:
             d = json.loads(raw)
             if isinstance(d, dict) and isinstance(d.get("key"), str) and isinstance(d.get("origin"), str):
-                return d["key"], d["origin"]
+                return d["key"], (d["origin"] if d.get("fm") == RECORD else None)
         except ValueError:
             pass
     return raw, None
+
+
+def _read(name: str) -> tuple[str, bool]:
+    """(raw record, legacy): one read of the current record, else of the old one (legacy=True)."""
+    raw = get_secret(_v2(name))
+    if raw:
+        return raw, False
+    return get_secret(name), True
 
 
 def _v2(name: str) -> str:
     return "v2:" + name
 
 
-def _record(name: str) -> tuple[str, str | None, bool]:
-    """(key, origin, legacy): the key and the address it's tied to, from the current record, or else from
-    where older versions kept it (legacy=True, origin None: never trusted, not even 0.3.0-beta.3's packed
-    record, whose address may have been a guess). Read-only."""
-    raw = get_secret(_v2(name))
-    if raw:
-        key, origin = _unpack(raw)
-        return key, origin or "", False
-    raw = get_secret(name)
+def _record(name: str, raw_legacy: tuple[str, bool] | None = None) -> tuple[str, str | None, bool]:
+    """(key, origin, legacy): the key and the address it's tied to. origin None when it isn't trusted: a key
+    kept where older versions look, or a record an earlier beta wrote. Read-only."""
+    raw, legacy = raw_legacy if raw_legacy is not None else _read(name)
     if not raw:
         return "", "", False
-    return _unpack(raw)[0], None, True
+    key, origin = _unpack(raw)
+    return key, (None if legacy else origin), legacy
 
 
 def key_for(name: str, url: str) -> tuple[str, str]:
@@ -195,7 +207,9 @@ def _save(name: str, key: str, url: str) -> None:
     if not origin:
         raise ValueError("enter a full http:// or https:// address first")
     set_secret(_v2(name), _pack(key, origin))
-    delete_old(name)                 # if that fails, start-up tries again (migrate_saved_keys)
+    if not delete_old(name):         # start-up tries again (migrate_saved_keys)
+        import logging
+        logging.getLogger("framemedic").warning("couldn't remove an old copy of a saved key; will try again")
 
 
 def delete_old(name: str) -> bool:
@@ -222,27 +236,87 @@ def _in_use(s: dict) -> set[str]:
     return names | {k for k in ("plex", "jellyfin", "emby") if (s.get(k) or {}).get("enabled")}
 
 
-def _stamp(name: str) -> str:
-    """Identifies the old record as it is now, so a confirmation applies to exactly the record you saw."""
-    return hashlib.sha256(get_secret(name).encode("utf-8")).hexdigest()
+def _stamp(raw: str) -> str:
+    """Identifies a record as it is now, so a confirmation applies to exactly the record you saw."""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def unconfirmed(s: dict) -> list[tuple[str, str, str, str, str]]:
     """(name, label, url, origin, stamp) of each key in use that was saved by an older version and whose address
     hasn't been confirmed. origin is the exact address it would be tied to (scheme://host:port)."""
     used = _in_use(s)
-    return [(n, label, url, origin_of(url), _stamp(n)) for n, label, url in key_names(s)
-            if n in used and key_for(n, url)[1] == "unconfirmed"]
+    out = []
+    for n, label, url in key_names(s):
+        if n not in used:
+            continue
+        raw, legacy = _read(n)
+        key, origin, _ = _record(n, (raw, legacy))
+        if key and origin is None:
+            out.append((n, label, url, origin_of(url), _stamp(raw)))
+    return out
 
 
 def confirm(name: str, url: str, stamp: str) -> None:
     """You confirmed that the old key (the record identified by `stamp`) belongs to `url`: tie it there."""
-    key, origin, legacy = _record(name)
-    if not key or not legacy:
+    raw, legacy = _read(name)                     # one read: the stamp and the key come from the same record
+    key, origin, _ = _record(name, (raw, legacy))
+    if not key or origin is not None:
         return
-    if _stamp(name) != stamp:
+    if _stamp(raw) != stamp:
         raise ValueError("the saved key changed since you looked; check it again")
     _save(name, key, url)
+
+
+def old_names() -> list[str]:
+    """Every key FrameMedic keeps where versions before 0.3.0 look (the plain names), including ones for
+    connections no longer in the settings (a restore could bring them back)."""
+    if _memory_only():
+        return [n for n in _memory if not n.startswith(("v2:", "\0"))]
+    prefix = _target("")
+    count = wintypes.DWORD()
+    creds = ctypes.POINTER(ctypes.POINTER(CREDENTIALW))()
+    if not _adv.CredEnumerateW(prefix + "*", 0, ctypes.byref(count), ctypes.byref(creds)):
+        return []
+    try:
+        names = [creds[i].contents.TargetName for i in range(count.value)]
+    finally:
+        _adv.CredFree(creds)
+    return [n[len(prefix):] for n in names if n and n.startswith(prefix) and not n[len(prefix):].startswith("v2:")]
+
+
+def clear_old_names() -> list[str]:
+    """Before going back to a version before 0.3.0: remove every key it could read, so it can't misuse one
+    (it asks for keys again). Returns the names that couldn't be removed (then don't go back)."""
+    failed = [n for n in old_names() if not delete_old(n)]
+    return failed + [n for n in old_names() if n not in failed]
+
+
+def clean_saved_folders(s: dict) -> bool:
+    """Drop saved library folders that share a run of their connection's key (an earlier beta could save one
+    from a server's reply), so no screen, scan or log ever uses them. True if the settings changed."""
+    from .clients import has_key_run
+    changed = False
+    for c in s.get("connections", []):
+        if not c.get("id"):
+            continue
+        key = _record(f"conn:{c['id']}")[0]
+        if not key:
+            continue
+        libs = c.get("libraries") or []
+        keep = [lib for lib in libs if isinstance(lib, dict)
+                and not has_key_run(f"{lib.get('path', '')} {lib.get('local', '')}", key)]
+        if len(keep) != len(libs):
+            c["libraries"] = keep
+            changed = True
+    return changed
+
+
+def start_up(settings_mod) -> None:
+    """At start-up, before anything else: finish key clean-ups and drop key-bearing saved folders."""
+    s = settings_mod.load()
+    migrate_saved_keys(s)
+    if clean_saved_folders(s):
+        settings_mod.save(s)
 
 
 def migrate_saved_keys(s: dict) -> None:

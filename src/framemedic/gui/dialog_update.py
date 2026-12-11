@@ -181,7 +181,14 @@ class UpdateDialog(QDialog):
             # going back: older versions don't know scan-only connections, plain folders or the newer rules
             # for deleting quarantined files, so they start in Report only (they respect it), and the
             # version being left isn't offered straight back as an update
-            from .. import settings as settings_mod
+            from .. import credstore, settings as settings_mod
+            if updater.parse_version(self.info["version"]) < updater.parse_version("0.3.0"):
+                left = credstore.clear_old_names()     # versions before 0.3.0 must find no key they could misuse
+                if left:
+                    self._error("Couldn't remove saved keys that an older version could read, so FrameMedic "
+                                "isn't going back. Try again, or remove FrameMedic's entries in Windows Credential "
+                                "Manager first.")
+                    return
             s = settings_mod.load()
             if s["mode"] != "report":
                 s["mode"] = "report"

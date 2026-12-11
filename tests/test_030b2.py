@@ -73,6 +73,38 @@ class TestKeysStayWithTheirAddress(_Home):
         self.assertEqual(credstore.media_key_for("jellyfin", "http://192.0.2.22:8096"), ("", "unconfirmed"))
         self.assertEqual(credstore.media_key("jellyfin"), KEY)                    # shown as saved, not as JSON
 
+    def test_records_written_by_earlier_betas_need_confirming(self):
+        s = settings.load()
+        s["jellyfin"].update(enabled=True, url="http://192.0.2.26:8096")
+        settings.save(s)
+        credstore.set_secret("v2:jellyfin", '{"fm": 2, "origin": "http://192.0.2.26:8096", "key": "%s"}' % KEY)
+        self.assertEqual(credstore.media_key_for("jellyfin", "http://192.0.2.26:8096"), ("", "unconfirmed"))
+        old = credstore.unconfirmed(settings.load())
+        self.assertEqual([n for n, *_ in old], ["jellyfin"])
+        credstore.confirm("jellyfin", "http://192.0.2.26:8096", old[0][4])
+        self.assertEqual(credstore.media_key_for("jellyfin", "http://192.0.2.26:8096"), (KEY, "ok"))
+
+    def test_going_back_before_030_removes_every_key_it_could_read(self):
+        credstore.set_secret("conn:gone-from-settings", KEY)          # a connection a restore could bring back
+        credstore.set_secret("plex", KEY)
+        credstore.set_media_key("emby", KEY, "http://192.0.2.27:8096")
+        self.assertEqual(sorted(credstore.old_names()), ["conn:gone-from-settings", "plex"])
+        self.assertEqual(credstore.clear_old_names(), [])
+        self.assertEqual(credstore.old_names(), [])
+        self.assertEqual(credstore.media_key_for("emby", "http://192.0.2.27:8096"), (KEY, "ok"))   # kept for 0.3
+
+    def test_saved_folders_sharing_the_key_are_dropped_at_start_up(self):
+        s = settings.load()
+        conn = settings.new_connection("radarr", url="http://192.0.2.28:7878")
+        conn["libraries"] = [{"path": f"/data/{KEY[4:16]}", "local": "", "enabled": True},
+                             {"path": "/data/movies", "local": r"D:\Movies", "enabled": True}]
+        s["connections"].append(conn)
+        settings.save(s)
+        credstore.set_connection_key(conn["id"], KEY, conn["url"])
+        credstore.start_up(settings)
+        libs = settings.load()["connections"][-1]["libraries"]
+        self.assertEqual([lib["path"] for lib in libs], ["/data/movies"])
+
     def test_startup_finishes_an_earlier_clean_up(self):
         credstore.set_media_key("emby", KEY, "http://192.0.2.24:8096")
         credstore.set_secret("emby", KEY)                    # a copy left where older versions look
@@ -99,7 +131,7 @@ class TestKeysStayWithTheirAddress(_Home):
     def test_key_and_address_are_one_record(self):
         credstore.set_connection_key("c1", KEY, "http://192.0.2.30:8989")
         raw = credstore.get_secret("v2:conn:c1")
-        self.assertEqual(json.loads(raw), {"fm": 2, "origin": "http://192.0.2.30:8989", "key": KEY})
+        self.assertEqual(json.loads(raw), {"fm": 3, "origin": "http://192.0.2.30:8989", "key": KEY})
         self.assertEqual(credstore.connection_key("c1"), KEY)               # shown as saved (masked)
         credstore.delete_secret("conn:c1")
         self.assertEqual(credstore.connection_key_for("c1", "http://192.0.2.30:8989"), ("", "missing"))
