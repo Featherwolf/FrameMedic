@@ -16,10 +16,14 @@
   and press *Report broken download*. FrameMedic looks up the release in Sonarr/Radarr's history and copies
   its name. If the release came from a site in your list (Settings > Replacement > Your indexer and tracker
   sites), it also opens that site's home page, where you search for it and report it. The address comes from
-  your list, never from the download history, so nothing in a link (a passkey, an API key) goes anywhere.
+  your list, never from the download history, so nothing in a history link (a passkey, an API key) is passed
+  on; your browser simply opens that home page.
   FrameMedic itself blocklists, sends and changes nothing.
 - **The portable download is now `FrameMedic-Portable.exe`.** The same file is still attached as
   `FrameMedic.exe` for a while, so older versions can find their update.
+- **The safety brake sees every finding.** Before Auto-replace acts, it also counts what scans that were cut
+  short or ran in Report only found. If you switch on Auto-replace after a Report-only scan found many corrupt
+  files, the brake may come on: look at a few of them, then release it.
 - **Opening FrameMedic while a scan runs.** The window no longer fails with "database is locked" when a
   scan is running: opening the database only needs to wait when it's being upgraded (and then it says so
   and offers to try again), and a scan saves its progress after every check instead of every 20.
