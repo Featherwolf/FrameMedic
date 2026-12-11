@@ -185,6 +185,9 @@ and a mention in the adversarial review brief.
   FrameMedic could.
 - **Hand-crafted files made to match FrameMedic's private formats exactly,** for example a user's own file
   that copies a quarantine note's exact layout.
+- **Sharing FrameMedic's data folder with other files** (by pointing `FRAMEMEDIC_HOME` at a folder used for
+  other things). The data folder is FrameMedic's: it creates, cleans up and uninstalls its own named files
+  there.
 
 ## 9. Known limits (accepted for now)
 
@@ -206,6 +209,11 @@ stay on the list until fixed.
   as imports (only betas could do that). Imported items can't authorize automatic deletion, and deleting
   them always needs explicit consent. "Replace on next run" marks brought in by those old imports aren't recognized
   either.
+- **The safety brake's lock:** if releasing a brake hangs for over a minute (a stalled disk), a scan
+  writes its new brake without the lock, and the release checks the brake again right before removing it.
+  Only the instant between that check and the removal is open.
+- **0.2.0-beta.8 only:** a brake release interrupted in that pre-release can leave the brake renamed aside.
+  Check the Dashboard if you ran it.
 - **Setup and tools:**
   - exclusion between the installer, the uninstaller and a starting run
   - falling back to another tool when a configured one disappears
