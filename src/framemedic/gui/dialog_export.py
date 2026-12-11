@@ -29,7 +29,8 @@ class ExportLogsDialog(QDialog):
         for i, (rb, text) in enumerate((
                 (self.deid, "File and folder names, server addresses, connection, site and media titles, your "
                             "Windows user and computer names, email and IP addresses are replaced by placeholders "
-                            "such as <folder 3>. Safe to post publicly, for example on a GitHub issue."),
+                            "such as <folder 3>. Meant for sharing, for example on a GitHub issue: have a "
+                            "look before you post it, since a name FrameMedic didn't recognise could be left."),
                 (self.full, "The logs as written, including your file names and server addresses. Only for "
                             "someone you trust."))):
             group.addButton(rb, i)
@@ -64,7 +65,12 @@ class ExportLogsDialog(QDialog):
             self.export_btn.setEnabled(True)
             self.export_btn.setText("Export")
             error(self, "Export logs", f"The logs couldn't be exported: {e}")
-        run_job(self, lambda: diagnostics.export(deidentified=self.deid.isChecked()), on_done=done, on_fail=failed)
+        owner = self.parent() or self            # one export at a time, even if this window is closed and reopened
+        if run_job(owner, lambda: diagnostics.export(deidentified=self.deid.isChecked()), on_done=done,
+                   on_fail=failed, key="export-logs") is None:
+            self.export_btn.setText("Export")
+            self.export_btn.setEnabled(True)
+            error(self, "Export logs", "An export is already running; its file appears in Downloads when it's done.")
 
     def _saved(self, path: str):
         from PySide6.QtWidgets import QMessageBox

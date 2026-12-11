@@ -2,7 +2,7 @@
 
 Two kinds:
 
-- De-identified (the default, safe to share anywhere, such as a GitHub issue): file and folder names, server
+- De-identified (the default, meant for sharing, such as on a GitHub issue): file and folder names, server
   addresses and names, connection, site and media titles, the Windows user and computer names, email addresses
   and IP addresses are replaced by placeholders. The same thing always gets the same placeholder, so the log
   still reads in order ("<folder 3>\\<file 12>.mkv failed its check, then was replaced"). Drive letters, file
@@ -43,10 +43,10 @@ _EXTS = ("mkv", "mp4", "m4v", "avi", "ts", "m2ts", "mts", "wmv", "mov", "webm", 
          "partial", "tmp", "exe", "dll", "log", "db", "json", "html", "pdf", "zip", "py")
 _EXT_RE = re.compile(r"\.(%s)(?![A-Za-z0-9])" % "|".join(_EXTS), re.I)
 _ILLEGAL = set('<>:"|?*\r\n')                     # never in a Windows file or folder name
-_WIN_START = re.compile(r'(?<![A-Za-z0-9])([A-Za-z]:)(?=\\)|(\\\\[^\\<>:"|?*\r\n]+)(?=\\)')
+_WIN_START = re.compile(r'(?<![A-Za-z0-9])([A-Za-z]:)(?=[\\/])|(\\\\[^\\<>:"|?*\r\n\s]+)(?=\\|\s|$)')
 _POSIX_START = re.compile(r'(?:(?<=^)|(?<=[\s\'"(\[=]))/(?=[A-Za-z0-9._ -]+/)')
 _URL = re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]{1,15}://[^\s\"'<>]+")
-_IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+_IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)")
 _IPV6 = re.compile(r"(?i)(?<![0-9a-f:])(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![0-9a-f:])")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _SECRET_PARAM = re.compile(r"(?i)\b(api[_-]?key|apikey|x-api-key|x-plex-token|token|passkey|password|authorization"
@@ -169,7 +169,8 @@ class Deidentifier:
                 out.append("\\\\" + self.token("server", server) + ("\\" + self._component(share, False) if share
                                                                      else ""))
                 node = self.tree.get(unc.lower())
-            pos = self._walk(line, m.end(), node, "\\", out)
+            sep = line[m.end():m.end() + 1] if line[m.end():m.end() + 1] in ("\\", "/") else "\\"
+            pos = self._walk(line, m.end(), node, sep, out)
         out.append(line[pos:])
         line = "".join(out)
         out, pos = [], 0
@@ -183,9 +184,10 @@ class Deidentifier:
 
     # --- text --------------------------------------------------------------------------------------------------
     def secrets_only(self, text: str) -> str:
+        from .clients import scrub_credentials
         for s in self.secrets:
             text = re.sub(re.escape(s), "***", text, flags=re.I)
-        text = _SECRET_PARAM.sub(lambda m: m.group(1) + m.group(2) + "***", text)
+        text = _SECRET_PARAM.sub(lambda m: m.group(1) + m.group(2) + "***", scrub_credentials(text))
         return _HEX32.sub("***", text)
 
     def _url(self, m: re.Match) -> str:
@@ -350,7 +352,7 @@ def _summary(s: dict, con, d: Deidentifier, deidentified: bool) -> str:
              f"Install: {updater.install_mode() or 'from source'}",
              f"Windows: {platform.platform()}", ""]
     try:
-        report = proc.tool_report(s.get("tools") or {})
+        report = proc.tool_report(s.get("tools") or {}, check_versions=False)   # nothing is run
         lines.append("Tools:")
         for n, r in report.items():
             lines.append(show(f"  {n}: {r['source']}; {r['version'] or 'no version'}; {r['path'] or '-'}"
@@ -378,7 +380,7 @@ def _summary(s: dict, con, d: Deidentifier, deidentified: bool) -> str:
                 took = f"{((r['ended'] or r['started']) - r['started']) / 60:.0f} min" if r["started"] else "?"
                 started = datetime.datetime.fromtimestamp(r["started"]).strftime("%Y-%m-%d %H:%M") \
                     if r["started"] else "?"
-                lines.append(f"  {started}  {r['mode']}  {r['status'] or ''}  {took}  {nums}")
+                lines.append(show(f"  {started}  {r['mode']}  {r['status'] or ''}  {took}  {nums}"))
             lines.append("Drives:")
             for r in con.execute("SELECT disk, model, status FROM drive_health WHERE id IN "
                                  "(SELECT MAX(id) FROM drive_health GROUP BY disk)"):
