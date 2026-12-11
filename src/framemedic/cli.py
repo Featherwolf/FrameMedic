@@ -184,11 +184,17 @@ def cmd_confirm_keys(a):
     if not old:
         print("no keys need confirming")
         return
-    for name, label, url in old:
-        ans = input(f"{label}: is {url} the address this key belongs to? [y/N] ").strip().lower()
+    for name, label, url, origin, stamp in old:
+        if not origin:
+            print(f"{label}: its address ({url}) isn't a full http:// or https:// address; edit it and enter the key again")
+            continue
+        ans = input(f"{label}: does this key belong to {origin}? [y/N] ").strip().lower()
         if ans in ("y", "yes"):
-            credstore.confirm(name, url)
-            print("  confirmed")
+            try:
+                credstore.confirm(name, url, stamp)
+                print("  confirmed")
+            except ValueError as e:
+                print(f"  not confirmed: {e}")
         else:
             print("  left unconfirmed (it isn't used); edit the connection and enter its key again")
 

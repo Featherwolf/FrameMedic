@@ -162,8 +162,9 @@ def _v2(name: str) -> str:
 
 
 def _record(name: str) -> tuple[str, str | None, bool]:
-    """(key, origin, legacy): the key and the address it's tied to, from the current record or, failing that,
-    from where older versions kept it (legacy=True; origin None if it's a bare key). Read-only."""
+    """(key, origin, legacy): the key and the address it's tied to, from the current record, or else from
+    where older versions kept it (legacy=True, origin None: never trusted, not even 0.3.0-beta.3's packed
+    record, whose address may have been a guess). Read-only."""
     raw = get_secret(_v2(name))
     if raw:
         key, origin = _unpack(raw)
@@ -171,8 +172,7 @@ def _record(name: str) -> tuple[str, str | None, bool]:
     raw = get_secret(name)
     if not raw:
         return "", "", False
-    key, origin = _unpack(raw)               # 0.3.0-beta.3 stored the packed record under the plain name
-    return key, origin, True
+    return _unpack(raw)[0], None, True
 
 
 def key_for(name: str, url: str) -> tuple[str, str]:
@@ -195,15 +195,17 @@ def _save(name: str, key: str, url: str) -> None:
     if not origin:
         raise ValueError("enter a full http:// or https:// address first")
     set_secret(_v2(name), _pack(key, origin))
-    delete_old(name)
+    delete_old(name)                 # if that fails, start-up tries again (migrate_saved_keys)
 
 
-def delete_old(name: str) -> None:
-    """Remove a key from where older versions kept it (so going back to one can't use it)."""
+def delete_old(name: str) -> bool:
+    """Remove a key from where older versions kept it (so going back to one can't use it). True if it's gone."""
     if _memory_only():
         _memory.pop(name, None)
-    else:
-        _adv.CredDeleteW(_target(name), CRED_TYPE_GENERIC, 0)
+        return True
+    if _adv.CredDeleteW(_target(name), CRED_TYPE_GENERIC, 0):
+        return True
+    return ctypes.get_last_error() == ERROR_NOT_FOUND
 
 
 def key_names(s: dict) -> list[tuple[str, str, str]]:
@@ -213,26 +215,42 @@ def key_names(s: dict) -> list[tuple[str, str, str]]:
     return out + [(k, LABELS[k], (s.get(k) or {}).get("url", "")) for k in ("plex", "jellyfin", "emby")]
 
 
-def unconfirmed(s: dict) -> list[tuple[str, str, str]]:
-    """(name, label, url) of each key saved by an older version whose address hasn't been confirmed."""
-    return [(n, label, url) for n, label, url in key_names(s) if key_for(n, url)[1] == "unconfirmed"]
+def _in_use(s: dict) -> set[str]:
+    """Names of the keys the settings actually use: connected, enabled connections and media servers on."""
+    names = {f"conn:{c['id']}" for c in s.get("connections", [])
+             if c.get("id") and c.get("enabled", True) and c.get("connected", True)}
+    return names | {k for k in ("plex", "jellyfin", "emby") if (s.get(k) or {}).get("enabled")}
 
 
-def confirm(name: str, url: str) -> None:
-    """You confirmed that the key saved by an older version belongs to `url`: tie it to that address."""
+def _stamp(name: str) -> str:
+    """Identifies the old record as it is now, so a confirmation applies to exactly the record you saw."""
+    return hashlib.sha256(get_secret(name).encode("utf-8")).hexdigest()
+
+
+def unconfirmed(s: dict) -> list[tuple[str, str, str, str, str]]:
+    """(name, label, url, origin, stamp) of each key in use that was saved by an older version and whose address
+    hasn't been confirmed. origin is the exact address it would be tied to (scheme://host:port)."""
+    used = _in_use(s)
+    return [(n, label, url, origin_of(url), _stamp(n)) for n, label, url in key_names(s)
+            if n in used and key_for(n, url)[1] == "unconfirmed"]
+
+
+def confirm(name: str, url: str, stamp: str) -> None:
+    """You confirmed that the old key (the record identified by `stamp`) belongs to `url`: tie it there."""
     key, origin, legacy = _record(name)
-    if key and legacy:
-        _save(name, key, url)
+    if not key or not legacy:
+        return
+    if _stamp(name) != stamp:
+        raise ValueError("the saved key changed since you looked; check it again")
+    _save(name, key, url)
 
 
 def migrate_saved_keys(s: dict) -> None:
-    """At start-up: a record 0.3.0-beta.3 saved under the plain name already holds its address; move it where
-    older versions don't look. Bare keys are left for you to confirm."""
+    """At start-up: where a key already has its current record, remove any copy left where older versions
+    look (a clean-up that failed earlier). Keys saved by an older version wait for you to confirm them."""
     for name, _, _ in key_names(s):
         try:
-            key, origin, legacy = _record(name)
-            if key and legacy and origin:
-                set_secret(_v2(name), _pack(key, origin))
+            if get_secret(_v2(name)) and get_secret(name):
                 delete_old(name)
         except Exception:
             pass

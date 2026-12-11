@@ -43,13 +43,18 @@ class TestKeysStayWithTheirAddress(_Home):
 
     def test_keys_saved_before_030_wait_for_you_to_confirm_their_address(self):
         s = settings.load()
-        s["plex"]["url"] = "http://192.0.2.20:32400"
+        s["plex"].update(url="http://192.0.2.20:32400", enabled=True)
         settings.save(s)
         credstore.set_secret("plex", KEY)              # saved by an older version: no address recorded
         for url in ("http://evil.example:32400", "http://192.0.2.20:32400"):
             self.assertEqual(credstore.plex_token_for(url), ("", "unconfirmed"))
-        self.assertEqual([n for n, _, _ in credstore.unconfirmed(settings.load())], ["plex"])
-        credstore.confirm("plex", "http://192.0.2.20:32400")
+        old = credstore.unconfirmed(settings.load())
+        self.assertEqual([(n, origin) for n, _, _, origin, _ in old], [("plex", "http://192.0.2.20:32400")])
+        credstore.set_secret("plex", KEY + "x")        # changed after you looked: the confirmation doesn't apply
+        with self.assertRaises(ValueError):
+            credstore.confirm("plex", "http://192.0.2.20:32400", old[0][4])
+        credstore.set_secret("plex", KEY)
+        credstore.confirm("plex", "http://192.0.2.20:32400", credstore.unconfirmed(settings.load())[0][4])
         self.assertEqual(credstore.plex_token_for("http://192.0.2.20:32400"), (KEY, "ok"))
         self.assertEqual(credstore.get_secret("plex"), "")             # gone from where older versions look
         self.assertEqual(credstore.unconfirmed(settings.load()), [])
@@ -60,13 +65,29 @@ class TestKeysStayWithTheirAddress(_Home):
         with mock.patch.object(credstore, "set_secret", side_effect=AssertionError("wrote")), \
                 mock.patch.object(credstore, "delete_old", side_effect=AssertionError("deleted")):
             self.assertEqual(credstore.media_key_for("emby", "http://192.0.2.21:8096"), ("", "unconfirmed"))
-            self.assertEqual(credstore.media_key_for("jellyfin", "http://192.0.2.21:8096"), (KEY, "ok"))
+            self.assertEqual(credstore.media_key_for("jellyfin", "http://192.0.2.21:8096"), ("", "unconfirmed"))
 
-    def test_beta3_records_move_where_older_versions_dont_look(self):
+    def test_beta3_records_need_confirming_too(self):
         credstore.set_secret("jellyfin", '{"fm": 2, "origin": "http://192.0.2.22:8096", "key": "%s"}' % KEY)
         credstore.migrate_saved_keys(settings.load())
-        self.assertEqual(credstore.get_secret("jellyfin"), "")
-        self.assertEqual(credstore.media_key_for("jellyfin", "http://192.0.2.22:8096"), (KEY, "ok"))
+        self.assertEqual(credstore.media_key_for("jellyfin", "http://192.0.2.22:8096"), ("", "unconfirmed"))
+        self.assertEqual(credstore.media_key("jellyfin"), KEY)                    # shown as saved, not as JSON
+
+    def test_startup_finishes_an_earlier_clean_up(self):
+        credstore.set_media_key("emby", KEY, "http://192.0.2.24:8096")
+        credstore.set_secret("emby", KEY)                    # a copy left where older versions look
+        credstore.migrate_saved_keys(settings.load())
+        self.assertEqual(credstore.get_secret("emby"), "")
+        self.assertEqual(credstore.media_key_for("emby", "http://192.0.2.24:8096"), (KEY, "ok"))
+
+    def test_only_keys_in_use_are_offered_for_confirming(self):
+        s = settings.load()
+        conn = settings.new_connection("sonarr", url="http://192.0.2.25:8989")
+        conn["enabled"] = False
+        s["connections"].append(conn)
+        settings.save(s)
+        credstore.set_secret(f"conn:{conn['id']}", KEY)
+        self.assertEqual(credstore.unconfirmed(settings.load()), [])
 
     def test_an_older_version_never_reads_a_new_record(self):
         credstore.set_connection_key("c1", KEY, "http://192.0.2.23:8989")

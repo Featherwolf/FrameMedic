@@ -602,7 +602,7 @@ class ConnectionsPage(QWidget):
         if old:
             self.alerts.addWidget(alert_row(
                 "Keys saved by an older version aren't used until you confirm the address each belongs to: " +
-                ", ".join(f"{label} ({url})" for _, label, url in old) + ".",
+                ", ".join(f"{label} ({origin or url})" for _, label, url, origin, _ in old) + ".",
                 [("Confirm addresses", self.confirm_keys)]))
         bad = health.failing(s, self.health)
         for r in bad:
@@ -754,17 +754,20 @@ class ConnectionsPage(QWidget):
         if not old:
             self.reload()
             return
-        lines = "\n".join(f"\u2022 {label}: {url}" for _, label, url in old)
-        if not confirm(self, "Confirm addresses",
-                       "These keys were saved by an older version of FrameMedic. Confirm that each one belongs to "
-                       f"the address shown:\n\n{lines}\n\nIf an address isn't yours, cancel, then edit that "
-                       "connection and enter its key again.", "Confirm"):
-            return
-        for name, _, url in old:
+        for name, label, url, origin, stamp in old:           # one at a time, each with its exact address
+            if not origin:
+                error(self, "Confirm addresses", f"{label}: its address ({url}) isn't a full http:// or https:// "
+                      "address. Edit it, then enter its key again.")
+                continue
+            if not confirm(self, "Confirm address",
+                           f"{label}'s key was saved by an older version of FrameMedic.\n\nDoes it belong to\n"
+                           f"{origin}\n\nOnly confirm an address you recognise. Otherwise choose Cancel, then edit "
+                           "the connection and enter its key again.", "Confirm"):
+                continue
             try:
-                credstore.confirm(name, url)
+                credstore.confirm(name, url, stamp)
             except ValueError as e:
-                error(self, "Confirm addresses", f"{name}: {e}.")
+                error(self, "Confirm addresses", f"{label}: {e}.")
         self.reload()
         self.changed.emit()
         if self.retry:
