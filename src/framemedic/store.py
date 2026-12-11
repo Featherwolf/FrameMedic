@@ -52,7 +52,7 @@ _MIGRATIONS = {
 }
 
 
-SCHEMA_VERSION = 9          # the last one-off repair below
+SCHEMA_VERSION = 10         # the last one-off repair below
 
 
 def _up_to_date(con) -> bool:
@@ -103,6 +103,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         _repair_v8(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 9:
         _repair_v9(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 10:
+        _repair_v10(con)
     con.commit()
     return con
 
@@ -156,6 +158,20 @@ def _repair_v9(con) -> None:
             con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
                         (now(), key_of(r[1])))
     con.execute("PRAGMA user_version=9")
+
+
+def _repair_v10(con) -> None:
+    """Once: repair v9 (0.3.0-beta.10) reopened verified replacements only. A replacement still waiting for its
+    check (replaced, superseded, or paused after a search) could also rest on a result that a database imported
+    by an earlier version put on its new copy, so every such new copy waits for a deep check made here.
+    Nothing is deleted or moved by this."""
+    for r in con.execute("SELECT new_path FROM actions WHERE imported IS NULL AND new_path IS NOT NULL AND "
+                         "(status IN ('replaced','superseded') OR (status='needs_attention' AND stage='searched'))"
+                         ).fetchall():
+        k = key_of(r[0])
+        con.execute("UPDATE files SET imported=1 WHERE pkey=? AND imported IS NULL", (k,))
+        con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL", (now(), k))
+    con.execute("PRAGMA user_version=10")
 
 
 FALSE_ALARM = "%Consider increasing the value for the 'analyzeduration'%"
