@@ -13,18 +13,21 @@
   red a problem, grey not checked yet), bigger and easier to read. Point at one for details, or press the
   arrow to see the full list. FrameMedic remembers which lists you opened.
 - **Report broken download.** When a replacement's new copy is bad too, select it on the Replacements page
-  and press *Report broken download*. FrameMedic looks up the release in Sonarr/Radarr's history, copies its
-  name, and opens the indexer's or tracker's site (asking the first time) so you can search for it and
-  report it there. It opens only the site's home page, never a link from the history, so nothing in a link
-  (a passkey, an API key) goes anywhere. It only reads: nothing is blocklisted, sent or changed.
+  and press *Report broken download*. FrameMedic looks up the release in Sonarr/Radarr's history and copies
+  its name. If the release came from a site in your list (Settings > Replacement > Your indexer and tracker
+  sites), it also opens that site's home page, where you search for it and report it. The address comes from
+  your list, never from the download history, so nothing in a link (a passkey, an API key) goes anywhere.
+  FrameMedic itself blocklists, sends and changes nothing.
+- **The portable download is now `FrameMedic-Portable.exe`.** The same file is still attached as
+  `FrameMedic.exe` for a while, so older versions can find their update.
 - **Opening FrameMedic while a scan runs.** The window no longer fails with "database is locked" when a
   scan is running: opening the database only needs to wait when it's being upgraded (and then it says so
   and offers to try again), and a scan saves its progress after every check instead of every 20.
 - **Keys stay with their address.** Every API key and token is only ever sent to the address it was saved
   for. If you change a connection's address, FrameMedic asks for its key again instead of sending the old
   one to the new address. A key and its address are saved together.
-  - **After updating, confirm your keys once.** Keys saved by an earlier version don't record their
-    address, so FrameMedic doesn't use them until you confirm it, one connection at a time: press
+  - **After updating, confirm your keys once.** Keys saved by an earlier version (including the earlier
+    0.3.0 betas) don't record their address in a way this version trusts, so FrameMedic doesn't use them until you confirm it, one connection at a time: press
     *Confirm addresses* on the Connections page (or run `FrameMedic.exe confirm-keys`). Until then,
     replacements and media-server checks for those connections wait; scans carry on.
   - Going back to a version before 0.3.0 means entering your keys again there.

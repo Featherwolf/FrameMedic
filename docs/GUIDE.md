@@ -67,10 +67,10 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 - **Act on many files at once.** Tick files on the Files page; a *Scheduled* column shows what's
   queued for them, and nothing can be queued twice.
 - **Report broken download.** If a replacement's new copy is bad too, select it on the Replacements page
-  and press *Report broken download*: FrameMedic copies the release name and opens your indexer's or
-  tracker's site (asking the first time), where you search for it and report it. Only the site's home page
-  is opened, never a link from Sonarr/Radarr's history. Check the file yourself first: FrameMedic's checks
-  can be wrong. It only reads the history; nothing is blocklisted, sent or changed.
+  and press *Report broken download*: FrameMedic copies the release name and, if the release came from a
+  site in your list (Settings > Replacement > Your indexer and tracker sites), opens that site's home page,
+  where you search for it and report it. The address always comes from your list, never from
+  Sonarr/Radarr's history. Check the file yourself first: FrameMedic's checks can be wrong.
 - **Light or dark.** Follows Windows, or pick one in Settings.
 - **Lives in the notification area.** Closing the window keeps FrameMedic running near the clock, so a
   scan carries on; right-click the icon to open it, run or stop a scan, or quit. The nightly run shows
@@ -88,8 +88,9 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
     this PC's under Connections (*Read folders* fills the list).
   - Can import connections from a Kometa `config.yml`.
   - Each API key or token is only ever sent to the address it was saved for. Change a connection's address
-    and FrameMedic asks for the key again. Keys saved before 0.3.0 wait until you confirm their address once
-    (*Confirm addresses* on the Connections page, or `FrameMedic.exe confirm-keys`).
+    and FrameMedic asks for the key again. Keys saved by an earlier version, including the earlier 0.3.0
+    betas, wait until you confirm their address once (*Confirm addresses* on the Connections page, or
+    `FrameMedic.exe confirm-keys`).
 - **Gentle on your PC.** GPU decoding for HD/4K on the GPU you choose (handy when a PC has an
   onboard and a dedicated card), below-normal CPU priority, low-priority disk reads, and a
   configurable number of files at once.
@@ -118,7 +119,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
    and run it. It installs for your user account, with no admin prompt, into
    `%LOCALAPPDATA%\Programs\FrameMedic`, and adds a Start menu shortcut and an uninstall entry. Choose
    *Install for all users* in the first dialog if you prefer Program Files.
-   - **Prefer a portable app?** Download **`FrameMedic.exe`** instead and run it from anywhere. It
+   - **Prefer a portable app?** Download **`FrameMedic-Portable.exe`** instead and run it from anywhere. It
      can be installed properly later from About.
    - Windows SmartScreen may warn the first time while releases are unsigned: choose *More info >
      Run anyway*, or compare the download with its published `.sha256`.
