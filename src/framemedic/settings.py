@@ -131,7 +131,9 @@ DEFAULTS: dict = {
     },
     "smart": {"enabled": True, "pause_replacements_if_failing": True},
     # In-app updates from the project's GitHub releases
-    "updates": {"check_on_start": True, "include_betas": False},
+    # updates: checked at start-up and every check_every_hours while running; installed automatically only
+    # if you turn auto_install on (it waits for scans to finish and gives you a minute to say Not now)
+    "updates": {"check_on_start": True, "check_every_hours": 24, "auto_install": False, "include_betas": False},
     # The window and the Setup check
     "ui": {"close_to_tray": True, "show_tips": True, "dismissed_tips": [], "theme": "system", "setup_done": False,
            "last_seen_version": ""},

@@ -55,8 +55,15 @@ WINDOW = [
          "Problems and warnings always show.", None),
 ]
 UPDATES = [
-        ("updates", "check_on_start", "bool", "Check for new versions at start-up",
-         "Once a day at most. Nothing installs without asking.", None),
+        ("updates", "check_on_start", "bool", "Check for updates automatically",
+         "At start-up and then every few hours while FrameMedic runs. Nothing installs without asking unless you "
+         "turn on automatic install.", None),
+        ("updates", "check_every_hours", "int", "Check every (hours)", "While FrameMedic is running. 24 by default.",
+         (1, 168)),
+        ("updates", "auto_install", "bool", "Install updates automatically",
+         "Downloads and verifies the update, waits until no scan is running, then gives you a minute to say Not now "
+         "before it restarts FrameMedic. An installation for all users still asks you (it needs admin approval).",
+         None),
         ("updates", "include_betas", "bool", "Include beta versions",
          "Get test versions before their final release. They may have rough edges.", None),
 ]

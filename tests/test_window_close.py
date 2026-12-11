@@ -34,7 +34,7 @@ class TestWindowClose(unittest.TestCase):
         self.gapp = gapp
         self._patched = {n: getattr(gapp.MainWindow, n) for n in ("first_run_hint", "background_update_check")}
         gapp.MainWindow.first_run_hint = lambda self: None
-        gapp.MainWindow.background_update_check = lambda self: None
+        gapp.MainWindow.background_update_check = lambda self, at_start=False: None
         self.quits = []
         self._quit = QApplication.quit
         QApplication.quit = staticmethod(lambda: self.quits.append(1))

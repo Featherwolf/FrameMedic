@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import sys
 
 from PySide6.QtCore import Qt, QTimer, QUrl
@@ -201,7 +202,11 @@ class MainWindow(QMainWindow):
         self.update_btn.clicked.connect(lambda: self.open_updater(self._update_info))
         self.status.addPermanentWidget(self.update_btn)
         self._update_info = None
-        QTimer.singleShot(4000, self.background_update_check)
+        QTimer.singleShot(4000, lambda: self.background_update_check(at_start=True))
+        # then every few minutes: is a check due (every N hours), and can an automatic install go ahead?
+        self.update_timer = QTimer(self, interval=15 * 60 * 1000, timeout=self.background_update_check)
+        self.update_timer.start()
+        self._auto_declined, self._auto_box, self._auto_path = "", None, None
         QTimer.singleShot(2500, self.startup_task_repair)
         self._quitting = False
         self._setup_tray()
@@ -836,18 +841,118 @@ class MainWindow(QMainWindow):
         self.pages["dashboard"].update_info = info
         self.refresh_current()
 
-    def background_update_check(self):
+    def background_update_check(self, at_start: bool = False):
+        """At start-up and every few minutes: check GitHub when a check is due, then offer (or, with automatic
+        install on, install) what it found."""
         from .. import updater
-        if not settings_mod.load().get("updates", {}).get("check_on_start", True):
+        up = settings_mod.load().get("updates", {})
+        if not up.get("check_on_start", True):
             return
-        if not updater.due_for_check():
-            cached = updater.pending_update()       # found by an earlier check: keep showing it
-            if cached:
-                self.set_update_available(cached)
+        if not updater.check_due(at_start, up.get("check_every_hours", 24)):
+            self.set_update_available(updater.pending_update())    # found by an earlier check: keep showing it
+            self._maybe_auto_install()
             return
         from .worker import run_job
-        run_job(self, updater.latest, key="update-check", on_done=lambda info: self.set_update_available(updater.pending_update()),
+
+        def done(_info):
+            self.set_update_available(updater.pending_update())
+            self._maybe_auto_install()
+        run_job(self, updater.latest, key="update-check", on_done=done,
                 on_fail=lambda e: engine.log.info("update check: %s", e))
+
+    # ---- automatic install
+    def _maybe_auto_install(self):
+        from .. import updater
+        if self._auto_box is not None or getattr(self, "_job_keys", set()) & {"auto-update"}:
+            return                                   # already on its way
+        info = updater.pending_update()
+        mode = updater.install_mode()
+        decision, why = updater.auto_install_decision(
+            settings_mod.load(), info, scan_running=self._scan_running(), mode=mode,
+            admin=bool(info) and updater.needs_admin(mode), declined=self._auto_declined)
+        if decision == "notify" and info and getattr(self, "_auto_notified", "") != info["version"]:
+            self._auto_notified = info["version"]
+            engine.log.info("update %s: not installed automatically (%s)", info["version"], why)
+            self.status.showMessage(f"FrameMedic {info['version']} is ready: {why}. Press Update to install.", 15000)
+        if decision != "install":
+            return
+        if self._auto_path and self._auto_path[0] == info["version"] and os.path.exists(self._auto_path[1]):
+            self._auto_ready(info, mode, self._auto_path[1])          # downloaded earlier, waited for a scan
+            return
+        from .worker import run_job
+
+        def failed(e):
+            updater.record_auto_failure(info["version"], str(e))
+            engine.log.warning("automatic update to %s failed: %s", info["version"], e)
+            self.status.showMessage(f"Couldn't update automatically: {e}. Press Update to try.", 15000)
+        engine.log.info("downloading FrameMedic %s to install automatically", info["version"])
+        run_job(self, lambda: updater.download(info, None, threading.Event(), kind=mode), key="auto-update",
+                on_done=lambda p: self._auto_ready(info, mode, p), on_fail=failed)
+
+    def _scan_running(self) -> bool:
+        if getattr(self, "worker", None) is not None:
+            return True
+        try:
+            return engine.run_active()
+        except Exception:
+            return True                              # can't tell: wait
+
+    def _auto_ready(self, info: dict, mode: str, path: str):
+        """Downloaded and verified: a minute's notice, then install (unless a scan started meanwhile)."""
+        from PySide6.QtWidgets import QMessageBox
+        self._auto_path = (info["version"], path)
+        box = QMessageBox(QMessageBox.Information, APP_NAME, "", parent=self)
+        box.setModal(False)
+        now_btn = box.addButton("Install now", QMessageBox.AcceptRole)
+        later = box.addButton("Not now", QMessageBox.RejectRole)
+        self._auto_box = box
+        left = {"s": 60}
+
+        def tick():
+            box.setText(f"FrameMedic {info['version']} has been downloaded and verified. It installs and restarts "
+                        f"FrameMedic in {left['s']} seconds. Your settings and results are kept.")
+            left["s"] -= 1
+            if left["s"] < 0:
+                timer.stop()
+                box.close()
+                self._auto_box = None
+                self._auto_install(info, mode, path)
+        timer = QTimer(box, interval=1000, timeout=tick)
+
+        def clicked(btn):
+            timer.stop()
+            self._auto_box = None
+            if btn is later:
+                self._auto_declined = info["version"]        # not again this session
+                engine.log.info("automatic update to %s: you chose Not now", info["version"])
+            else:
+                self._auto_install(info, mode, path)
+        box.buttonClicked.connect(clicked)
+        tick()
+        timer.start()
+        box.show()
+        if self.tray is not None and not self.isVisible():
+            self.tray.showMessage(APP_NAME, f"Installing FrameMedic {info['version']} in a minute. Open FrameMedic "
+                                  "to postpone it.", QSystemTrayIcon_Information(), 10000)
+
+    def _auto_install(self, info: dict, mode: str, path: str):
+        from .. import updater
+        if self._scan_running():
+            engine.log.info("automatic update to %s waits: a scan is running", info["version"])
+            return                                   # the next check tries again; the download is kept
+        engine.log.info("installing FrameMedic %s automatically", info["version"])
+        try:
+            if mode == "setup":
+                updater.run_setup(path, silent=True, restart_app=True)
+                self.quit_app(force=True)
+                return
+            exe = updater.current_exe()
+            updater.apply(path, exe)
+            self.restart_into(exe)
+        except Exception as e:
+            updater.record_auto_failure(info["version"], str(e))
+            engine.log.warning("automatic update to %s failed: %s", info["version"], e)
+            self.status.showMessage(f"Couldn't update automatically: {e}. Press Update to try.", 15000)
 
     def show_whats_new(self):
         from .dialog_versions import WhatsNewDialog
