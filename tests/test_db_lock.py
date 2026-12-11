@@ -215,5 +215,62 @@ class TestEveryRunsFindingsMeetTheBrake(_HomeCase):
         con.close()
 
 
+class TestImportedVerdictsAreHistoryOnly(_HomeCase):
+    def test_an_imported_ok_never_verifies_a_replacement(self):
+        con = store.connect()
+        arrived = time.time() - 600
+        con.execute("INSERT INTO actions(pkey, path, status, new_path, arrived_at, created, updated, service) "
+                    "VALUES('old','old.mkv','replaced','new.mkv',?,?,?, 'c1')", (arrived, arrived, arrived))
+        con.commit()
+        other = os.path.join(tempfile.mkdtemp(prefix="fm-import-"), "other.db")
+        o = store.connect(other)
+        o.execute("INSERT INTO files(pkey, path, verdict, deep_at, deep_status, size, mtime) "
+                  "VALUES(?, 'new.mkv', 'ok', ?, 'ok', 1, 1)", (store.key_of("new.mkv"), time.time()))
+        o.commit()
+        o.close()
+        store.import_database(con, other)
+        self.assertEqual(con.execute("SELECT imported FROM files WHERE path='new.mkv'").fetchone()[0], 1)
+        with mock.patch.object(engine, "_still_its_file", return_value=True), \
+                mock.patch.object(engine, "quick_id", return_value="q"):
+            engine.follow_up_actions(con, engine.Context(settings.load()), purge=False)
+        self.assertEqual(con.execute("SELECT status FROM actions WHERE pkey='old'").fetchone()[0], "replaced")
+        con.close()
+
+    def test_imported_runs_are_never_counted_or_bounding(self):
+        con = store.connect()
+        t0 = time.time() - 500
+        con.execute("INSERT INTO runs(started, updated, mode, stats, status) VALUES(?,?,?,?,?)",
+                    (t0, t0 + 5, "replace", '{"new_corrupt": []}', "interrupted"))
+        con.execute("INSERT INTO runs(started, mode, stats, status, imported) VALUES(?,?,?,?,1)",
+                    (t0 + 20, "report", '{"new_corrupt": ["z1", "z2", "z3"]}', "completed"))
+        con.execute("INSERT INTO files(pkey, path, verdict, verdict_at) VALUES('v','v','corrupt',?)", (t0 + 100,))
+        con.execute("INSERT INTO files(pkey, path, verdict, verdict_at) VALUES('w','w','corrupt',?)", (t0 + 110,))
+        con.commit()
+        s = settings.load()
+        s["replace"]["abort_if_new_corrupt_over"] = 1
+        settings.save(s)
+        if engine.brake_message():
+            engine.release_brake()
+        # the imported run's own findings don't count, and it doesn't cut the interrupted run's window short
+        self.assertEqual(engine.check_unbraked_runs(con, engine.Context(settings.load())), 2)
+        engine.release_brake()
+        con.close()
+
+    def test_beta7_marks_on_report_only_runs_are_removed(self):
+        db = os.path.join(tempfile.mkdtemp(prefix="fm-v8-"), "library.db")
+        con = store.connect(db)
+        con.execute("INSERT INTO runs(started, mode, stats, status) VALUES(1, 'report', "
+                    "'{\"new_corrupt\": [\"a\"], \"brake_checked\": true}', 'stopped')")
+        con.execute("INSERT INTO runs(started, mode, stats, status) VALUES(2, 'replace', "
+                    "'{\"new_corrupt\": [], \"brake_checked\": true}', 'completed')")
+        con.execute("PRAGMA user_version=7")
+        con.commit()
+        con.close()
+        con = store.connect(db)
+        marks = {r[0]: json.loads(r[1]).get("brake_checked") for r in con.execute("SELECT mode, stats FROM runs")}
+        self.assertEqual(marks, {"report": None, "replace": True})
+        con.close()
+
+
 if __name__ == "__main__":
     unittest.main()
