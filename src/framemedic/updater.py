@@ -237,7 +237,9 @@ def authenticode_signer(path: str | None) -> str | None:
     ps = ("$s = Get-AuthenticodeSignature -LiteralPath $env:FM_SIGNED_FILE; "
           "if ($s.Status -eq 'Valid') { $s.SignerCertificate.Subject }")
     try:
-        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
+        exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0",
+                           "powershell.exe")
+        r = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
                            text=True, timeout=60, env={**os.environ, "FM_SIGNED_FILE": path},
                            creationflags=0x08000000)
     except (OSError, subprocess.SubprocessError):

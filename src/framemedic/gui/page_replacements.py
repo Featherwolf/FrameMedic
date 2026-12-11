@@ -231,26 +231,42 @@ class ReplacementsPage(QWidget):
         ids = self._q_ids()
         if not ids:
             return
-        rows = [self.q_rows[i] for i in ids if i in self.q_rows]
+        con = self.get_con()
+        fresh = {a["id"]: a for a in con.execute(
+            f"SELECT * FROM actions WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()}
+        rows = [self.q_rows[i] for i in ids if i in self.q_rows and i in fresh]
+        risky = {i: engine.deletion_risk(con, fresh[i]) for i in ids if i in fresh}
+        risky = {i: why for i, why in risky.items() if why}         # checked now, not from the list
         size = sum(x["size"] for x in rows)
-        unsafe = [x for x in rows if x["status"] not in ("verified", "superseded")]
-        text = (f"Permanently delete {len(rows)} quarantined file(s) ({human_size(size)})? This can't be undone. "
-                "Each deletion is written to the deletion log.")
-        if unsafe:
-            names = ", ".join((x["label"] or os.path.basename(x["path"])) for x in unsafe[:5])
-            more = f" and {len(unsafe) - 5} more" if len(unsafe) > 5 else ""
-            text += (f"\n\n{len(unsafe)} of them have no replacement that has passed its check yet ({names}{more}). "
-                     "If none arrives, the quarantined copy is the only one you have.")
-        if not confirm(self, "Ready to delete", text, "Delete"):
+        if not confirm(self, "Ready to delete",
+                       f"Permanently delete {len(rows)} quarantined file(s) ({human_size(size)})? This can't be "
+                       "undone. Each deletion is written to the deletion log.", "Delete"):
             return
-        res = engine.request_deletion(self.get_con(), self.get_ctx(), ids)
-        self.ticked -= set(ids)
+        risky_ok = []
+        if risky:
+            names = "\n".join(f"\u2022 {self.q_rows[i]['label'] or os.path.basename(self.q_rows[i]['path'])}: {why}"
+                               for i, why in list(risky.items())[:8] if i in self.q_rows)
+            more = f"\n\u2022 and {len(risky) - 8} more" if len(risky) > 8 else ""
+            if confirm(self, "No good replacement for some",
+                       f"For {len(risky)} of them there's no good replacement in your library right now, so the "
+                       f"quarantined copy may be the only one:\n\n{names}{more}\n\nDelete these too? (No keeps "
+                       "them and deletes the rest.)", "Delete them too"):
+                risky_ok = list(risky)
+            else:
+                ids = [i for i in ids if i not in risky]
+                if not ids:
+                    return
+        res = engine.request_deletion(con, self.get_ctx(), ids, risky_ok)
+        failed_ids = {i for i, _m in res["failed"]}
+        self.ticked -= set(ids) - failed_ids       # what failed stays ticked
         msg = f"Deleted {res['deleted']} file(s)."
         if res["waiting"]:
             msg = (f"A run is going, so {res['waiting']} file(s) will be deleted as soon as it finishes (or at the "
                    "start of the next run).")
+        if res.get("kept"):
+            msg += f"\n\n{len(res['kept'])} kept: they no longer had a good replacement when it came to deleting."
         if res["failed"]:
-            msg += "\n\nCouldn't delete: " + "; ".join(res["failed"][:5])
+            msg += "\n\nCouldn't delete: " + "; ".join(m for _i, m in res["failed"][:5])
         info(self, "Ready to delete", msg)
         self.reload()
         self.changed.emit()

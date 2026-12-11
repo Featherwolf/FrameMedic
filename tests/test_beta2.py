@@ -195,8 +195,8 @@ class TestPurgeNeedsAGoodReplacementNow(_Rules):
         self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
                          "VALUES(?,?,?,?,?,'ok','ok',?,'ok')", (key_of(new), new, self.lib, st.st_size, st.st_mtime,
                                                                 time.time() + 5))
-        self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=?",
-                         (new, time.time() - 30 * 86400))
+        self.con.execute("UPDATE actions SET status='verified', new_path=?, verified_at=?, verified_size=?, "
+                         "verified_mtime=?", (new, time.time() - 30 * 86400, st.st_size, st.st_mtime))
         self.con.commit()
         return a, new
 
@@ -477,7 +477,7 @@ class TestReadyToDelete(_Rules):
 
     def test_deleted_now_logged_and_listed_as_done(self):
         acts = self._quarantined()
-        res = engine.request_deletion(self.con, self.ctx, [acts[0]["id"]])
+        res = engine.request_deletion(self.con, self.ctx, [acts[0]["id"]], risky_ok=[acts[0]["id"]])
         self.assertEqual(res["deleted"], 1)
         self.assertFalse(os.path.exists(acts[0]["quarantine_path"]))
         self.assertTrue(os.path.exists(acts[1]["quarantine_path"]))             # only what you ticked
@@ -488,7 +488,7 @@ class TestReadyToDelete(_Rules):
     def test_while_a_run_is_going_it_waits_for_the_run(self):
         acts = self._quarantined(1)
         with engine.RunLock(wait=1):
-            res = engine.request_deletion(self.con, self.ctx, [acts[0]["id"]])
+            res = engine.request_deletion(self.con, self.ctx, [acts[0]["id"]], risky_ok=[acts[0]["id"]])
         self.assertEqual((res["deleted"], res["waiting"]), (0, 1))
         self.assertTrue(os.path.exists(acts[0]["quarantine_path"]))
         with engine.RunLock(wait=1):

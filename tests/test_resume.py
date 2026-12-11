@@ -319,10 +319,12 @@ class TestCrashRecovery(_HomeCase):
         engine.recover_interrupted_replacements(con, ctx)
         self.assertEqual(con.execute("SELECT status FROM actions WHERE id=?", (aid,)).fetchone()[0], "needs_attention")
         self.assertTrue(os.path.exists(q))
-        ctx.arrs = {"c1": FakeArr(listed=orig)}                   # still listed: never deleted -> put back
+        ctx.arrs = {"c1": FakeArr(listed=orig)}       # still listed: the delete may still come, so it stays put
         con.execute("UPDATE actions SET status='in_progress' WHERE id=?", (aid,))
         engine.recover_interrupted_replacements(con, ctx)
-        self.assertTrue(os.path.exists(orig))
+        self.assertEqual(con.execute("SELECT status FROM actions WHERE id=?", (aid,)).fetchone()[0], "needs_attention")
+        self.assertTrue(os.path.exists(q))
+        self.assertFalse(os.path.exists(orig))
 
     def test_put_back_never_overwrites_a_new_file(self):
         con = store.connect()

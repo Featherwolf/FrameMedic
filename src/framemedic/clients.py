@@ -201,10 +201,10 @@ class Arr:
     def current_file(self, parent_id: int, item_ids: list[int]) -> str | None:
         """Local path of the file now attached to the item(s), or None."""
         if self.kind == "sonarr":
-            ep = self.call("GET", f"/episode/{item_ids[0]}")
-            if not ep.get("hasFile") or not ep.get("episodeFileId"):
-                return None
-            return self.to_local(self.call("GET", f"/episodefile/{ep['episodeFileId']}").get("path"))
+            eps = [self.call("GET", f"/episode/{i}") for i in item_ids]
+            if not eps or any(not ep.get("hasFile") or not ep.get("episodeFileId") for ep in eps):
+                return None                   # arrived only when every episode the old file held has a file
+            return self.to_local(self.call("GET", f"/episodefile/{eps[0]['episodeFileId']}").get("path"))
         m = self.call("GET", f"/movie/{parent_id}")
         if not m.get("hasFile"):
             return None

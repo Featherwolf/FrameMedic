@@ -235,8 +235,13 @@ def cmd_uninstall_cleanup(a):
     failed = []
     owned = {"state": ["library.db", "library.db-wal", "library.db-shm", "connections.json", "ui.json",
                        "update.json", "health.json", "brake-accepted.json", "BRAKE.txt", "STOP-REQUEST", "run.lock"],
-             "logs": ["*.log", "*.log.*"], "reports": ["*.html", "*.csv", "*.pdf"],
-             "tmp": ["*.png", "*.ffconcat", "*.tmp"], "updates": ["FrameMedic*.exe", "*.part"]}
+             "logs": ["framemedic.log", "framemedic.log.*", "deletions.log"],
+             "reports": ["[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].html",
+                         "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].csv",
+                         "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].pdf", "latest.html"],
+             "tmp": ["arrow-*.png", "check-*.png", "dot-*.png", "*-*.ffconcat"],
+             "updates": ["FrameMedic-*.exe", "FrameMedic-*.exe.part", "FrameMedic-Setup-*.exe",
+                         "FrameMedic-Setup-*.exe.part"]}
     for name in ("settings.json", "settings.json.tmp"):
         p = os.path.join(home, name)
         try:

@@ -86,6 +86,8 @@ DEFAULTS: dict = {
     },
     "replace": {
         "max_per_run": 5,
+        # automatic replacements in any 24 hours, across runs (files you mark yourself don't count)
+        "max_per_day": 10,
         "abort_if_new_corrupt_over": 25,
         "min_age_hours": 6,
         "max_strikes": 2,
@@ -228,10 +230,15 @@ def folder_overlap(s: dict, path: str, skip_conn: str | None = None) -> str | No
             return "It contains the quarantine folder; Sonarr/Radarr would see quarantined files there."
         if _inside(p, q):
             return "It's inside the quarantine folder."
-    if os.path.basename(p).lower() == rc.get("quarantine_dirname", "").lower() or \
-            os.path.exists(os.path.join(p, ".framemedic-quarantine")):
-        return "It's a FrameMedic quarantine folder."
-    return None
+    d = p
+    while True:                               # the folder itself or any folder above it
+        if os.path.basename(d).lower() == rc.get("quarantine_dirname", "").lower() or \
+                os.path.exists(os.path.join(d, ".framemedic-quarantine")):
+            return "It's inside a FrameMedic quarantine folder."
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
 
 
 def quarantine_folder_problem(s: dict, folder: str) -> str | None:

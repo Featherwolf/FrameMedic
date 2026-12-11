@@ -307,12 +307,14 @@ def setup_running() -> bool:
     """Is FrameMedic's installer running (it holds this mutex while it works)?"""
     if os.name != "nt":
         return False
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenMutexW.restype = ctypes.c_void_p
+    k32.OpenMutexW.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_wchar_p]
     for name in ("FrameMedicSetup", "Global\\FrameMedicSetup"):
-        try:
-            h = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, name)      # SYNCHRONIZE
-        except Exception:
-            return False
+        h = k32.OpenMutexW(0x00100000, False, name)      # SYNCHRONIZE
         if h:
-            ctypes.windll.kernel32.CloseHandle(h)
+            k32.CloseHandle(ctypes.c_void_p(h))
+            return True
+        if ctypes.get_last_error() == 5:                  # ERROR_ACCESS_DENIED: it exists, owned by another account
             return True
     return False
