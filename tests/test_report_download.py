@@ -151,10 +151,19 @@ class TestReportButton(unittest.TestCase):
         def fake_choose(parent, title, text, options, **kw):
             seen.update(text=text, options=options)
             return None
+        opened = []
+        with mock.patch.object(pr, "choose", fake_choose):
+            page._show_release({"title": "Rel.Name-GRP", "indexer": "Idx", "url": "https://indexer.example/details/a"})
+        self.assertEqual(seen["options"], ["Allow indexer.example and open", "Copy release name"])   # a new site
+        with mock.patch.object(pr, "choose", lambda *a, **k: 0), \
+                mock.patch("PySide6.QtGui.QDesktopServices.openUrl", side_effect=lambda u: opened.append(u.toString())):
+            page._show_release({"title": "Rel.Name-GRP", "indexer": "Idx", "url": "https://indexer.example/details/a"})
+        self.assertEqual(opened, ["https://indexer.example/details/a"])
+        self.assertIn("indexer.example", settings.load()["report"]["sites"])                       # remembered
         with mock.patch.object(pr, "choose", fake_choose):
             page._show_release({"title": "Rel.Name-GRP", "indexer": "Idx", "url": "https://indexer.example/details/a"})
         self.assertEqual(seen["options"], ["Open release page", "Copy release name"])
-        self.assertIn("https://indexer.example", seen["text"])              # the site only
+        self.assertIn("indexer.example", seen["text"])                      # the site only
         self.assertNotIn("/details/a", seen["text"])
         with mock.patch.object(pr, "choose", fake_choose):
             page._show_release({"title": "Rel.Name-GRP", "indexer": "Idx", "url": None})
