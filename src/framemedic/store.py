@@ -104,10 +104,11 @@ def connect(path: str | None = None) -> sqlite3.Connection:
 def _repair_v7(con) -> None:
     """Once, after upgrading to 0.3.0: from now on a run's findings are counted by the safety brake before
     anything is replaced, unless they already were. Runs that finished before the upgrade were handled by the
-    rules of their version (or were Report only, with findings you saw), so they're marked as counted; runs
-    that were cut short stay unmarked, so what they found is counted before anything is replaced."""
+    rules of their version only if they ran in Auto-replace and finished: those are marked as counted. Report-only
+    runs and runs cut short stay unmarked, so what they found is counted before anything is replaced."""
     import json
-    for r in con.execute("SELECT id, stats FROM runs WHERE status NOT IN ('running', 'interrupted')").fetchall():
+    for r in con.execute("SELECT id, stats FROM runs WHERE status NOT IN ('running', 'interrupted') "
+                         "AND mode='replace'").fetchall():
         try:
             st = json.loads(r[1] or "{}")
         except ValueError:

@@ -467,10 +467,12 @@ def check_unbraked_runs(con, ctx: Context, current_id: int | None = None) -> int
             continue
         n = len(st.get("new_corrupt") or [])
         if r["status"] == "interrupted":
-            end = r["ended"] or r["updated"] or now()
+            # up to the next run's start: a run cut short could save verdicts after its last progress note
+            nxt = con.execute("SELECT MIN(started) FROM runs WHERE started > ?", (r["started"],)).fetchone()[0]
+            end = nxt or now()
             n = max(n, con.execute("SELECT COUNT(*) FROM files WHERE verdict='corrupt' AND "
-                                   "(deep_at BETWEEN ? AND ? OR probe_at BETWEEN ? AND ?)",
-                                   (r["started"], end, r["started"], end)).fetchone()[0])
+                                   "(deep_at BETWEEN ? AND ? OR probe_at BETWEEN ? AND ? OR hash_at BETWEEN ? AND ?)",
+                                   (r["started"], end) * 3).fetchone()[0])
         total += n
         st["brake_checked"] = True
         counted.append((json.dumps(st, default=str), r["id"]))
@@ -479,26 +481,6 @@ def check_unbraked_runs(con, ctx: Context, current_id: int | None = None) -> int
         con.executemany("UPDATE runs SET stats=? WHERE id=?", counted)
         con.commit()
     return total
-
-
-def acknowledge_findings(con=None) -> None:
-    """You switched on Auto-replace after seeing what earlier runs found: those findings count as reviewed, so
-    the brake doesn't stop the first Auto-replace run for them (the per-run and daily limits still apply)."""
-    own = con is None
-    con = con or store.connect()
-    try:
-        for r in con.execute("SELECT id, stats FROM runs WHERE status != 'running'").fetchall():
-            try:
-                st = json.loads(r["stats"] or "{}")
-            except ValueError:
-                st = {}
-            if isinstance(st, dict) and not st.get("brake_checked"):
-                st["brake_checked"] = True
-                con.execute("UPDATE runs SET stats=? WHERE id=?", (json.dumps(st, default=str), r["id"]))
-        con.commit()
-    finally:
-        if own:
-            con.close()
 
 
 def mark_interrupted_runs(con) -> int:
@@ -1375,12 +1357,17 @@ def prune_quarantine_dirs(cfg):
                 _prune_tree(top)
 
 
+EMPTY_BRAKE = ("Safety brake (its details weren't saved). Check the Files page for recent corrupt or suspect "
+               "files before releasing it.")
+
+
 def brake_message() -> str:
+    """The brake's text, or "" if it's off. A brake file that exists is on, even if it's empty."""
     p = paths.brake_file()
     if not os.path.exists(p):
         return ""
     with open(p, encoding="utf-8") as fh:
-        return fh.read().strip()
+        return fh.read().strip() or EMPTY_BRAKE
 
 
 class BrakeLock:
@@ -1429,10 +1416,13 @@ def set_brake(text: str) -> None:
     except SetupError:
         lock = None
     try:
-        with open(paths.brake_file(), "w", encoding="utf-8") as fh:
+        p = paths.brake_file()
+        tmp = p + ".new"
+        with open(tmp, "w", encoding="utf-8") as fh:  # a brake that's already on is never truncated
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())          # on disk before anything that counts on it being there
+        os.replace(tmp, p)
     finally:
         if lock:
             lock.__exit__(None, None, None)
@@ -1454,7 +1444,7 @@ def release_brake(reviewed: str | None = None) -> bool:
                 text = fh.read()
         except OSError:
             return False
-        if reviewed is not None and text.strip() != reviewed.strip():
+        if reviewed is not None and (text.strip() or EMPTY_BRAKE) != reviewed.strip():
             return False
         sigs = [ln[len("signature: "):].strip() for ln in text.splitlines() if ln.startswith("signature: ")]
         if sigs:

@@ -285,8 +285,6 @@ class MainWindow(QMainWindow):
         w = wizard.SetupWizard(self)
         ok = w.exec()
         s = w.collect() if ok else settings_mod.load()
-        if ok and s["mode"] == "replace" and before["mode"] != "replace":
-            engine.acknowledge_findings()        # you chose Auto-replace in setup, having seen the findings
         if not ok and (s["connections"] != before["connections"] or s.get("folders") != before.get("folders")):
             if not confirm(self, "Setup cancelled", "Keep the libraries you added during setup?", "Keep them"):
                 old_ids = {c["id"] for c in before["connections"]}
