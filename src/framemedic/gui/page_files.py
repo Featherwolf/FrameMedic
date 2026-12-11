@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QGuiApplication
@@ -14,6 +13,7 @@ from .. import engine, reports, store
 from ..util import fmt_ts, human_size, key_of
 from . import theme
 from .widgets import page_header, confirm, error, info
+from .shell import open_path, show_in_folder
 
 FILTERS = [("Flagged (corrupt + suspect)", ("corrupt", "suspect")), ("Corrupt", ("corrupt",)),
            ("Suspect", ("suspect",)), ("Ignored", ("ignored",)), ("Quick-checked only", ("pending",)),
@@ -324,9 +324,9 @@ class FilesPage(QWidget):
         if rows:
             p = rows[0]["path"]
             if os.path.exists(p):
-                subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+                show_in_folder(p)
             elif os.path.isdir(os.path.dirname(p)):
-                os.startfile(os.path.dirname(p))
+                open_path(os.path.dirname(p))
 
     def show_details(self, row):
         con = self.get_con()

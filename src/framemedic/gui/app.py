@@ -23,6 +23,7 @@ from .page_replacements import ReplacementsPage
 from .page_settings import SettingsPage
 from .widgets import confirm, error, info
 from .worker import LogBridge, ScanWorker
+from .shell import open_path
 
 SUPPORT_URL = "https://ko-fi.com/feather_wolf"
 
@@ -465,7 +466,7 @@ class MainWindow(QMainWindow):
             error(self, "Export", str(e))
             return
         self.phase.setText(f"Exported {path}")
-        os.startfile(path)
+        open_path(path)
 
     def _about(self):
         w = QWidget()

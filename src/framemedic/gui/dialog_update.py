@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPr
 
 from .. import __version__, updater
 from .worker import run_job
+from .shell import open_path
 
 
 def separate_data_folder() -> bool:
@@ -191,7 +192,7 @@ class UpdateDialog(QDialog):
         if dest is None:
             self._error("Couldn't find a free file name in Downloads.")
             return
-        os.startfile(os.path.dirname(dest))
+        open_path(os.path.dirname(dest))
         self.accept()
 
     def install(self):

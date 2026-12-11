@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QPushButton, QVBoxLay
 
 from .. import APP_NAME, __version__, paths
 from .widgets import page_header
+from .shell import open_path
 
 
 class LogsPage(QWidget):
@@ -25,8 +26,8 @@ class LogsPage(QWidget):
         self.t.setFont(f)
         lay.addWidget(self.t, 1)
         row = QHBoxLayout()
-        for text, fn in (("Reload", self.reload), ("Open log folder", lambda: os.startfile(paths.log_dir())),
-                         ("Open data folder", lambda: os.startfile(paths.home()))):
+        for text, fn in (("Reload", self.reload), ("Open log folder", lambda: open_path(paths.log_dir())),
+                         ("Open data folder", lambda: open_path(paths.home()))):
             b = QPushButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
