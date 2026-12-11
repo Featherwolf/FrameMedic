@@ -209,36 +209,28 @@ class TestRepliesNeverLeakTheKey(unittest.TestCase):
         self.assertNotIn(KEY, str(cm.exception))
 
 
-class TestReleaseLinkAndName(unittest.TestCase):
+class TestReleaseSiteAndName(unittest.TestCase):
+    def test_only_the_site_is_kept(self):
+        pk = "0123456789abcdef0123456789abcdef"
+        for url, site in ((f"https://tracker.example/{pk}/12345", "https://tracker.example/"),
+                          (f"https://tracker.example/rss/download/{pk}/1?passkey={pk}", "https://tracker.example/"),
+                          ("https://Tracker.Example:8443/details.php?id=7#c", "https://tracker.example:8443/"),
+                          ("https://nzb.example/geekseek.php?guid=" + pk, "https://nzb.example/")):
+            self.assertEqual(clients.release_site(url), site, url)
+
     def test_refused(self):
         pk = "0123456789abcdef0123456789abcdef"
-        for url in (f"https://tracker.example/{pk}/12345",
-                    f"https://tracker.example/rss/download/{pk}/1",
-                    f"https://tracker.example/download.php/123/{pk}/file.torrent",
-                    "https://jackett.example/dl/idx/?path=Q2lwaGVy&file=x",
-                    "http://172.16.0.5:9696/1/details?id=3", "http://localhost/details/1", "http://prowlarr/details/1",
-                    "http://10.0.0.2/details/1", "https://x.example/details/a?apikey=1",
-                    "https://x.example/details/a?id=1&passkey=2", f"https://x.example/details/{'a' * 60}",
-                    "https://u:p@x.example/details/1", "https://x.example/getnzb/abc"):
-            self.assertIsNone(clients.release_page_url(url), url)
-
-    def test_allowed(self):
-        for url in ("https://indexer.example/details/0123456789abcdef0123456789abcdef",
-                    "https://tracker.example/torrents.php?id=42", "https://tracker.example/details.php?id=7",
-                    "https://nzb.example/geekseek.php?guid=0123456789abcdef0123456789abcdef"):
-            self.assertEqual(clients.release_page_url(url), url)
-
-    def test_more_refused(self):
-        pk = "0123456789abcdef0123456789abcdef"
-        for url in (f"https://tracker.example/torrents.php?id={pk}", "http://localhost./details/1",
-                    "http://nas.local./details/1", "https://tracker.example/details.php?id=1&torrentid=abc"):
-            self.assertIsNone(clients.release_page_url(url), url)
-        self.assertEqual(clients.release_title(pk), "")
-        self.assertEqual(clients.release_title("Film 2020 " + pk[:24]), "")
+        for url in ("http://172.16.0.5:9696/1/details?id=3", "http://localhost/details/1", "http://prowlarr/details/1",
+                    "http://10.0.0.2/details/1", "https://u:p@x.example/details/1", "http://localhost./details/1",
+                    "http://nas.local./details/1", f"https://{pk}.tracker.example/", "https://a1b2c3d4e5f6a7b8c9.x.example/",
+                    "ftp://x.example/", "javascript:alert(1)", "https://x.example:0/", "", None):
+            self.assertIsNone(clients.release_site(url), url)
 
     def test_release_name(self):
+        pk = "0123456789abcdef0123456789abcdef"
         self.assertEqual(clients.release_title("Show.S01E01.1080p.WEB.h264-GRP"), "Show.S01E01.1080p.WEB.h264-GRP")
-        for bad in ("https://x.example/dl?apikey=1", "name?r=abc", "a\nb", "x" * 400, None, "", "www.site.example"):
+        for bad in ("https://x.example/dl?apikey=1", "name?r=abc", "a\nb", "x" * 400, None, "", "www.site.example", pk,
+                    "Film 2020 " + pk[:24]):
             self.assertEqual(clients.release_title(bad), "", bad)
 
     def test_nothing_sharing_the_arr_key_is_offered(self):
@@ -249,9 +241,9 @@ class TestReleaseLinkAndName(unittest.TestCase):
                  "data": {"importedPath": "/movies/Film (2020)/Film.mkv"}}]
         with mock.patch.object(arr, "call", return_value=hist):
             r = arr.release_of(r"D:\Movies\Film (2020)\Film.mkv", 5, [5])
-        self.assertEqual(r, {"title": "", "indexer": "", "url": None})
+        self.assertEqual(r, {"title": "", "indexer": "", "site": "https://idx.example/"})   # the path is dropped
 
-    def test_a_download_link_in_the_page_field_is_never_offered(self):
+    def test_a_download_link_gives_only_its_site(self):
         arr = clients.Arr("radarr", "http://127.0.0.1:1", "k", [("/movies", r"D:\Movies")], "Radarr", "c1")
         hist = [{"eventType": "grabbed", "downloadId": "D", "sourceTitle": "https://jackett.example/dl/x?jackett_apikey=1",
                  "data": {"indexer": "Idx", "nzbInfoUrl": "https://prowlarr.example/1/download?apikey=Z&link=y"}},
@@ -259,7 +251,7 @@ class TestReleaseLinkAndName(unittest.TestCase):
                  "data": {"importedPath": "/movies/Film (2020)/Film.mkv"}}]
         with mock.patch.object(arr, "call", return_value=hist):
             r = arr.release_of(r"D:\Movies\Film (2020)\Film.mkv", 5, [5])
-        self.assertEqual((r["title"], r["url"]), ("", None))
+        self.assertEqual((r["title"], r["site"]), ("", "https://prowlarr.example/"))
 
 
 class TestBadServerReplies(unittest.TestCase):
