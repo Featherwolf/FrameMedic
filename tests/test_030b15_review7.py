@@ -157,10 +157,11 @@ class TestDriveFailuresSurvive(_Home):
 
 
 class TestSetupAndTools(unittest.TestCase):
-    def test_setup_installs_its_own_files_under_its_own_names(self):
+    def test_setup_installs_only_the_app(self):
         iss = open(os.path.join(ROOT, "installer", "FrameMedic.iss"), encoding="utf-8").read()
-        self.assertIn('DestName: "FrameMedic-LICENSE.txt"', iss)
-        self.assertIn('DestName: "FrameMedic-THIRD_PARTY_NOTICES.md"', iss)
+        files = iss[iss.index("[Files]"):iss.index("[Icons]")]
+        self.assertEqual([ln for ln in files.splitlines() if ln.startswith("Source:")],
+                         ['Source: "..\\dist\\FrameMedic.exe"; DestDir: "{app}"; Flags: ignoreversion'])
 
     @unittest.skipUnless(os.name == "nt", "Windows")
     def test_a_tool_is_a_program_never_a_command_script(self):

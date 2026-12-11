@@ -898,6 +898,8 @@ def safe_move(src: str, dst: str) -> None:
     except OSError as e:
         if getattr(e, "winerror", None) != 17 and e.errno != 18:      # ERROR_NOT_SAME_DEVICE / EXDEV
             raise
+    if os.name == "nt":
+        return _move_across_drives(src, dst)
     import shutil
     before = os.stat(src)
     tmp = f"{dst}.{os.getpid()}.partial"
@@ -924,6 +926,36 @@ def safe_move(src: str, dst: str) -> None:
         os.remove(src)
     except OSError as e:
         raise SourceNotRemoved(f"copied to quarantine, but {src} couldn't be removed ({e.strerror})", True) from None
+
+
+def _move_across_drives(src: str, dst: str) -> None:
+    """Windows: the original is held from the start (nobody can write to, rename, replace or delete it), copied
+    through that hold, the copy checked against it and published without replacing anything, then exactly the
+    held file is deleted through the same hold."""
+    from . import winfile
+    from .util import quick_id_of
+    with winfile.Handle(src, winfile.GENERIC_READ | winfile.DELETE, winfile.SHARE_READ) as f:
+        ident = f.identity()
+        tmp = f"{dst}.{os.getpid()}.partial"
+        try:
+            with open(tmp, "xb") as out:
+                for b in f.chunks():
+                    out.write(b)
+            os.utime(tmp, ns=(os.fstat(f.fd).st_atime_ns, ident[3]))
+            if os.path.getsize(tmp) != ident[2] or quick_id(tmp) != quick_id_of(ident[2], f.read_at):
+                raise OSError(f"the copy to {dst} didn't match the original")
+            os.rename(tmp, dst)               # fails if something appeared at dst during the copy
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+        try:
+            f.delete()                        # exactly the file that was copied
+        except OSError as e:
+            raise SourceNotRemoved(f"copied to quarantine, but {src} couldn't be removed ({e.strerror or e})",
+                                   True) from None
 
 
 def _move_incomplete(con, aid: int, qpath: str, e: SourceNotRemoved) -> dict:
@@ -1437,9 +1469,9 @@ def _bound_path(h, path: str) -> str | None:
     p = _held_path(h, path)
     if p is None:
         return None
-    if _final_path_known(h):
-        return p
-    return p if _same_file(h, path) else None
+    # whichever way the path was found, it must open the held file itself: Windows can read a path differently
+    # once its \\?\ prefix is gone (a folder named "Cut." is read as "Cut"), and then it's another file
+    return p if _same_file(h, p) else None
 
 
 def _final_path_known(h) -> bool:
@@ -1558,7 +1590,7 @@ def _quarantine_unchanged(con, a, clicked: bool = False) -> bool:
     return bool(recorded)
 
 
-def deletion_risk(con, a, ctx=None) -> str:
+def deletion_risk(con, a, ctx=None, confirmed: dict | None = None) -> str:
     """Why deleting this quarantined copy could lose the only good copy, or "" if a good replacement is in the
     library right now. With ctx (at deletion time), Sonarr/Radarr must also confirm, right now, that the
     replacement is still the item's file."""
@@ -1578,6 +1610,8 @@ def deletion_risk(con, a, ctx=None) -> str:
             return f"its replacement is {why}"
         if ctx is not None and not _still_its_file(ctx, a, a["new_path"]):
             return "Sonarr/Radarr couldn't confirm its replacement is still the item's file"
+        if confirmed is not None:
+            confirmed["good"] = a["id"]
         return "it held several episodes; check each has a new copy" if multi else ""
     if multi:
         return "it held several episodes; check each one has a new copy"
@@ -1588,6 +1622,8 @@ def deletion_risk(con, a, ctx=None) -> str:
             if (_fine_or_rebound(con, g)[0] if ctx is not None else _replacement_still_fine(con, g)[0])), None)
         if good and ctx is not None and not _still_its_file(ctx, good, good["new_path"]):
             return "Sonarr/Radarr couldn't confirm its replacement is still the item's file"
+        if good and confirmed is not None:
+            confirmed["good"] = good["id"]
         return "" if good else "no replacement has passed its check"
     return "no replacement has passed its check yet"
 
@@ -1810,9 +1846,10 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         return [{"outcome": "braked", "note": "Automatic replacement is paused by the safety brake. "
                                               "Release it on the Dashboard once you've checked."}]
     if act and cfg["smart"].get("enabled") and cfg["smart"].get("pause_replacements_if_failing"):
-        bad = [d for d in smart.latest(con) if d["status"] == "failing"]
+        bad = [d for d in list(smart.latest(con)) + list(getattr(ctx, "fresh_disks", None) or [])
+               if isinstance(d, dict) and d.get("status") == "failing"]
         if bad:
-            names = ", ".join(f"{d['model']} ({d['disk']})" for d in bad)
+            names = ", ".join(sorted({f"{d.get('model') or ''} ({d.get('disk') or ''})" for d in bad}))
             return [{"outcome": "braked", "note": f"Replacements paused: drive health reports a failing disk: {names}"}]
     if act:
         sig_brake = signature_brake(con, ctx)
@@ -2280,6 +2317,14 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
                 note.append(grab or "couldn't identify its download, so nothing was blocklisted")
         except ApiError as e:
             note.append(f"blocklisting failed: {e}")
+        # blocklisting took a moment: the record, the queue and the original path are checked once more, last
+        changed = _arr_changed(arr, m, f) or ("a file appeared at the original path" if os.path.exists(f["path"]) else "")
+        if changed:
+            con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
+                        (f"{changed} after blocklisting; nothing was deleted and the original stays in quarantine",
+                         now(), aid))
+            con.commit()
+            return {"outcome": "skipped", "note": f"{changed}; nothing was deleted"}
     set_stage("deleting")
     try:
         arr.delete_file(m["file_id"])
@@ -2383,19 +2428,25 @@ def delete_requested(con, ctx: Context) -> dict:
     for a in con.execute("SELECT * FROM actions WHERE delete_requested IS NOT NULL AND quarantine_path IS NOT NULL "
                          f"AND status NOT IN {QUARANTINE_OPEN}").fetchall():
         q = a["quarantine_path"]
-        risk = deletion_risk(con, a, ctx)
+        confirmed: dict = {}
+        risk = deletion_risk(con, a, ctx, confirmed)
         if risk and not a["delete_risk_ok"]:  # it became risky since you asked: ask again
             con.execute("UPDATE actions SET delete_requested=NULL, note=COALESCE(note,'')||?, updated=? WHERE id=?",
                         (f"; not deleted: {risk} (press Ready to delete again if you're sure)", now(), a["id"]))
             out["kept"].append(a["id"])
             continue
-        good = _counting_replacement(con, a) if not risk else None
+        # the very replacement Sonarr/Radarr just confirmed (never another one looked up afresh); if it can't be
+        # found, held and checked again right now, the original stays unless you accepted that risk
+        good = con.execute("SELECT * FROM actions WHERE id=?", (confirmed["good"],)).fetchone() \
+            if not risk and confirmed.get("good") else None
+        if not risk and good is None:
+            good = {"id": None, "new_path": None}
         held = _hold_unchanged(good["new_path"]) if good is not None and good["new_path"] else None
         try:
             if good is not None:
                 # Sonarr/Radarr confirmed above; now the replacement itself, held from here to the deletion
                 exact = _bound_path(held, good["new_path"]) if held else None
-                fine, why = _replacement_still_fine(con, good, read=exact)
+                fine, why = _replacement_still_fine(con, good, read=exact) if good["id"] else (False, "not found")
                 if not fine or (os.name == "nt" and not (held and exact and _same_file(held, good["new_path"]))):
                     risk = f"its replacement couldn't be confirmed at the moment of deleting ({why or 'not held'})"
                     if not a["delete_risk_ok"]:
@@ -2629,15 +2680,16 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                 return stats
             log.info("=== run started (mode=%s%s) ===", mode, "" if respect_hours else ", ignoring active hours")
             budget = Budget(ctx, minutes, respect_hours)
-            if mode == "replace":
-                recover_interrupted_replacements(con, ctx)
-            stats["deleted_by_you"] = delete_requested(con, ctx)["deleted"]      # what you marked, any mode
             if ctx.cfg["smart"].get("enabled"):
                 ctx.progress("drives", 0, 0, "Checking drive health")
                 try:
-                    smart.record(con, smart.scan(ctx.tools.get("smartctl", "")))
+                    ctx.fresh_disks = smart.scan(ctx.tools.get("smartctl", ""))    # used by the brake even if
+                    smart.record(con, ctx.fresh_disks)                              # saving it fails
                 except Exception as e:
                     log.warning("drive health check failed: %s", e)
+            if mode == "replace":
+                recover_interrupted_replacements(con, ctx)
+            stats["deleted_by_you"] = delete_requested(con, ctx)["deleted"]      # what you marked, any mode
             stats.update(sync_inventory(con, ctx))
             keys = None
             if sample is not None:
@@ -2735,7 +2787,7 @@ def quarantine_junk(cfg, path: str, expect: tuple | None = None) -> str:
         raise OSError("couldn't confirm it's the file that was listed, so it wasn't moved")
     if expect:
         st = os.stat(path)
-        if st.st_size != expect[0] or abs(st.st_mtime - (expect[1] or 0)) > 1:
+        if st.st_size != expect[0] or abs(st.st_mtime - (expect[1] or 0)) > 1e-3:
             raise OSError("it changed since it was listed, so it wasn't moved")
     stamp = dt.date.today().isoformat()
     q = unique_path(quarantine_path_for(cfg, path, os.path.join("junk", stamp)))

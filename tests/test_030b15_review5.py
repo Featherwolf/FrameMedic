@@ -164,7 +164,7 @@ class TestDriveFailuresReachTheBrake(unittest.TestCase):
             return 0, '{"smartctl": {"messages": "not a list"}}', "", False
         with mock.patch.object(smart, "run_tool", side_effect=run_tool):
             got = smart._smartctl_disks("C:\\smartctl.exe")
-        self.assertEqual([d["serial"] for d in got], ["S1"])
+        self.assertEqual([(d["serial"], d["status"]) for d in got if d["status"] != "unknown"], [("S1", "failing")])
 
 
 class TestWhatsWrittenOut(_Home):
