@@ -29,12 +29,11 @@
   turning it off, or skipping that version, during the minute stops it), and it waits while a dialog is
   open. An installation for all users still asks you, because it needs admin approval. If an automatic
   install doesn't finish, the Dashboard says so, and FrameMedic waits a day before trying that version again.
-  A portable copy's new version is copied and checked beside it first, then put in place in one step while
-  the old one is kept as a backup, so the exe you start is never missing or half-copied; on drives that can't
-  (FAT32, some network drives) nothing is changed and *Save to Downloads* is offered. An update only replaces
-  the version this copy started as, read from the installed exe itself (an update offered before another one
-  installed a newer version never replaces it), and only with a download whose own version is the one offered, never installs an older version unless you chose it, runs one at a time for each exe across
-  Windows sessions, and *Skip this version* is never undone by a check running at the same moment. `FrameMedic.exe update` never goes back to an older version
+  **A portable copy no longer replaces itself:** its update is downloaded and checked, then saved to your
+  Downloads folder for you to swap in (automatic install only tells you it's ready). An installed copy is
+  updated only from the version that's installed, with a download whose own version is the one offered, never
+  to an older version unless you chose it, and *Skip this version* is never undone by a check running at the
+  same moment. `FrameMedic.exe update` never goes back to an older version
   (going back is in About > *Install another version*, which makes it safe first). The installer itself also
   never puts an older FrameMedic over a newer one in the folder it installs to (checked right before it
   writes anything); going back is done from FrameMedic. Each release file is downloaded only from its own
@@ -61,12 +60,12 @@
   short or ran in Report only found. If you switch on Auto-replace after a Report-only scan found many corrupt
   files, the brake may come on: look at a few of them, then release it.
 - **Export logs to get help.** Activity log > *Export logs...* saves a zip with the last 30 days of the
-  activity log, the deletion log, a summary of your setup and a short list of settings that help to diagnose
+  activity log, a summary of your setup and a short list of settings that help to diagnose
   a problem (numbers, switches and choices; no addresses, folders, names or connection IDs) to your Downloads
   folder. *De-identified* (the default) replaces
   file and folder names, server addresses, connection, site and media titles, your Windows user and computer
   names, email and IP addresses with placeholders such as `<folder 3>`, for attaching to a GitHub
-  issue; it also leaves out ports, exact run times, drive models and the deletion log. *Complete* keeps them,
+  issue; it also leaves out ports, exact run times and drive models. *Complete* keeps them,
   for someone you trust. API keys, tokens and other sign-in values are removed from both (if the saved keys
   can't be read, nothing is exported); only the activity log this version writes (`activity.log`) is included,
   not one an earlier version wrote; your indexer and tracker sites appear only as a count; the export runs no

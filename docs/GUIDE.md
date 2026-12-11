@@ -191,17 +191,17 @@ Windows needs your admin approval for it; if an automatic install doesn't finish
 so, FrameMedic waits a day before trying that version again, and keeps offering the button. Automatic updates happen while FrameMedic's window or notification-area icon is
 running, not during a scheduled run on its own.
 
-Installed copies update by running the new installer quietly. Portable copies replace the exe in one step,
-keeping the previous exe as a backup until the new one is in place, so the exe you start is never missing or
-half-written; on a drive that can't do that (FAT32, some network drives) FrameMedic changes nothing and
-offers *Save to Downloads* instead. An update only ever replaces the version this copy started as (read from
-the installed exe's own version information), and never installs an older version unless you chose it (About >
-Install another version). Updating by hand uses a short wizard:
+Installed copies update by running the new installer quietly. A portable copy never replaces itself: its update
+is downloaded and checked like any other, then saved to your Downloads folder (never over a file that's there),
+and you close FrameMedic and use the new exe in place of `FrameMedic-Portable.exe`. Automatic install only
+tells a portable copy that an update is ready. An installed copy is never updated to an older version unless
+you chose it (About > Install another version). Updating by hand uses a short wizard:
 
 1. shows what's new
-2. downloads the new exe from this repository's releases
+2. downloads the installer (or, for a portable copy, the new exe) from this repository's releases
 3. verifies it against the published SHA-256
-4. swaps it in place and restarts
+4. runs the installer, which updates FrameMedic and restarts it (a portable copy saves the new exe to
+   Downloads instead)
 
 Settings, results and the scheduled task are kept. After an update, *What's new* lists the changes
 since the version you had.
@@ -238,10 +238,10 @@ for example on a GitHub issue. Nothing is sent anywhere, and no other program is
   media titles, your Windows user and computer names, email and IP addresses are replaced by placeholders such
   as `<folder 3>` or `<server 1>`. The same thing always gets the same placeholder, so the log still reads in
   order. Drive letters, file types, FrameMedic's messages, versions and settings values are kept; ports, exact
-  run times, drive models and the deletion log are left out. Have a look before you share it: a name
+  run times and drive models are left out. Have a look before you share it: a name
   FrameMedic didn't recognise could still be there.
-- **Complete**: the logs as written, including your file names and server addresses, plus the deletion log.
-  Only for someone you trust.
+- **Complete**: the log as written, including your file names and server addresses. Only for someone you
+  trust. (The deletion log isn't included in either: it stays on this PC.)
 
 API keys and tokens are removed from both; if FrameMedic can't read your saved keys (to remove them), nothing
 is exported. Only the activity log this version writes (`activity.log`) is included, not one an earlier
