@@ -183,6 +183,9 @@ stay on the list until fixed.
 - **Run-time edge cases:**
   - a foreign file named exactly like FrameMedic's numbered temporary copy
   - the time limit of the second CPU decode not covering a stalled share
+- **Old imports:** databases imported with a pre-release older than 0.2.0-beta.7 may not be fully marked
+  as imports (only betas could do that). Imported items can't authorize automatic deletion, and deleting
+  them always needs explicit consent.
 - **Setup and tools:**
   - exclusion between the installer, the uninstaller and a starting run
   - falling back to another tool when a configured one disappears

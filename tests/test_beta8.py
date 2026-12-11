@@ -60,14 +60,27 @@ class TestBrakeAside(unittest.TestCase):
                 fh.write("old brake\nsignature: a\n")
             shown = engine.brake_text()
             real = engine._write_accepted
+            import threading
+            scans = []
 
             def meanwhile(data):
-                with open(paths.brake_file(), "w", encoding="utf-8") as fh:   # a scan sets a new brake now
-                    fh.write("new brake\nsignature: b\n")
+                # a scan sets a new brake right now: it waits for the release to finish, then writes
+                t = threading.Thread(target=engine.set_brake, args=("new brake\nsignature: b\n",))
+                t.start()
+                scans.append(t)
                 real(data)
             with mock.patch.object(engine, "_write_accepted", meanwhile):
                 self.assertTrue(engine.release_brake(reviewed=shown))
+            scans[0].join(20)
             self.assertIn("new brake", engine.brake_text())
+
+    def test_an_interrupted_release_never_hides_the_brake(self):
+        home = tempfile.mkdtemp(prefix="fm-brk3-")
+        with mock.patch.dict(os.environ, {"FRAMEMEDIC_HOME": home}):
+            engine.set_brake("a brake\nsignature: a\n")
+            with mock.patch.object(engine, "_write_accepted", side_effect=OSError("disk full")):
+                self.assertFalse(engine.release_brake(reviewed=engine.brake_text()))
+            self.assertIn("a brake", engine.brake_text())         # still on, never renamed away
 
 
 class TestImportedRestore(_Rules):
@@ -86,7 +99,7 @@ class TestSidecars(unittest.TestCase):
     def test_only_the_note_for_that_item(self):
         q = os.path.join(tempfile.mkdtemp(), "x.mkv")
         with open(q + ".json", "w", encoding="utf-8") as fh:
-            json.dump({"original_path": r"D:\TV\other.mkv", "quarantined": "2026"}, fh)
+            json.dump({"original_path": r"D:\TV\other.mkv", "reason": "bad", "quarantined": "2026"}, fh)
         engine._remove_sidecar(q, r"D:\TV\x.mkv")
         self.assertTrue(os.path.exists(q + ".json"))
         engine._remove_sidecar(q, r"D:\TV\other.mkv")
@@ -110,3 +123,45 @@ class TestMixedUpdateFolders(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestImportedEvidence(_Rules):
+    def test_a_purged_row_never_authorizes_deleting_a_superseded_original(self):
+        self.confirm(CORRUPT)
+        self.plan()
+        a = self.con.execute("SELECT * FROM actions").fetchone()
+        new = a["path"].replace(".mkv", " new.mkv")
+        with open(new, "wb") as fh:
+            fh.write(b"y" * 2000)
+        st = os.stat(new)
+        self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
+                         "VALUES(?,?,?,?,?,'ok','ok',9,'ok')", (key_of(new), new, self.lib, st.st_size, st.st_mtime))
+        self.con.execute("UPDATE actions SET status='superseded', item_key='c1:100'")
+        self.con.execute("INSERT INTO actions(pkey, path, item_key, status, new_path, verified_at, verified_size, "
+                         "verified_mtime, verified_qid, service, item_ids, created, updated) "
+                         "VALUES('z', 'z', 'c1:100', 'purged', ?, ?, ?, ?, ?, 'c1', '[100]', 0, 0)",
+                         (new, time.time() - 60 * 86400, st.st_size, st.st_mtime, quick_id(new)))
+        self.con.commit()
+        self.arr.listed = new
+        engine.follow_up_actions(self.con, self.ctx)
+        self.assertTrue(os.path.exists(a["quarantine_path"]))
+
+    def test_imported_items_always_need_your_go_ahead(self):
+        self.confirm(CORRUPT)
+        self.plan()
+        self.con.execute("UPDATE actions SET imported=1")
+        self.con.commit()
+        a = self.con.execute("SELECT * FROM actions").fetchone()
+        self.assertIn("imported", engine.deletion_risk(self.con, a))
+
+
+class TestRestoreNote(_Rules):
+    def test_restore_leaves_a_foreign_note(self):
+        self.confirm(CORRUPT)
+        self.plan()
+        a = self.con.execute("SELECT * FROM actions").fetchone()
+        with open(a["quarantine_path"] + ".json", "w", encoding="utf-8") as fh:
+            json.dump({"something": "else"}, fh)
+        self.arr.rescan = lambda pid: None
+        engine.restore_action(self.con, self.ctx, a["id"])
+        self.assertTrue(os.path.exists(a["quarantine_path"] + ".json"))
