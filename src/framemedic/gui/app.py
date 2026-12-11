@@ -969,7 +969,13 @@ class MainWindow(QMainWindow):
             engine.log.info("automatic update to %s waits: a scan is starting", info["version"])
             return
         engine.log.info("installing FrameMedic %s automatically", info["version"])
-        updater.record_auto_attempt(info["version"])          # an unfinished install waits a day before retrying
+        try:
+            updater.record_auto_attempt(info["version"])      # an unfinished install waits a day before retrying
+        except OSError as e:
+            engine.log.warning("automatic update to %s not installed: couldn't record the attempt (%s)",
+                               info["version"], e)
+            lock.__exit__(None, None, None)
+            return
         try:
             if mode == "setup":
                 lock.__exit__(None, None, None)      # the installer waits for FrameMedic itself

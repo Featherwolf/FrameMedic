@@ -114,5 +114,20 @@ class TestOnlyACheckMadeHereVerifies(_Home):
         self.assertIn("(imported IS NULL OR (imported=2 AND user_override='replace'))", src)
 
 
+class TestNoLockNoWrite(_Home):
+    def test_a_lock_that_cant_be_taken_stops_the_write(self):
+        updater._save_state(skipped="1.0.0")
+        with mock.patch.object(updater._StateFileLock, "__enter__", side_effect=OSError("locked")):
+            with self.assertRaises(OSError):
+                updater.skip_version("99.0.0")
+            self.assertFalse(updater._update_state(lambda st: st.update(latest={"version": "98"})))
+            with self.assertRaises(OSError):
+                updater.record_auto_attempt("99.0.0")
+        st = updater.load_state()
+        self.assertEqual(st.get("skipped"), "1.0.0")
+        self.assertNotIn("latest", st)
+        self.assertNotIn("auto_failed", st)
+
+
 if __name__ == "__main__":
     unittest.main()
