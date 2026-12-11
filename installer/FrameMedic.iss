@@ -196,7 +196,6 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Dest: String;
   Installed, Ours: Int64;
-  ResultCode: Integer;
   Refuse: Boolean;
 begin
   Result := '';
@@ -228,10 +227,7 @@ begin
     Result := 'A newer FrameMedic is already installed in ' + ExpandConstant('{app}') + ', so FrameMedic ' +
       '{#AppVersion} wasn''t installed and nothing was changed. To go back to an older version, use About > ' +
       'Install another version in FrameMedic, which makes it safe first.';
-    Log(Result);
-    { an in-app update that found a newer FrameMedic already there: start that one again }
-    if RestartAfterUpdate then
-      ExecAsOriginalUser(Dest, '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+    Log(Result);           { nothing is started: start FrameMedic yourself }
   end;
 end;
 

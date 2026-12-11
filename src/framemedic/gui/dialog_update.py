@@ -214,6 +214,22 @@ class UpdateDialog(QDialog):
             self._error(f"The download didn't pass its checks, so nothing was changed: {e}")
             return
         undo = None
+        if self.kind != "setup":
+            # a portable copy: the checked download is only saved; nothing here changes (no settings, no keys)
+            try:
+                dest = self._save_copy()
+            except (OSError, updater.UpdateError) as e:
+                self._error(f"The download didn't pass its checks, so it wasn't saved: {e}")
+                return
+            open_path(os.path.dirname(dest))
+            older = self.chosen and not updater.is_newer(self.info["version"])
+            self.title.setText("Saved to Downloads")
+            self.text.setText(f"FrameMedic {self.info['version']} is saved as {os.path.basename(dest)}. Close "
+                              "FrameMedic, then use it in place of FrameMedic-Portable.exe." +
+                              (" It's an older version: set Settings > Replacement to Report only before you start "
+                               "it (older versions don't know the newer safety rules)." if older else ""))
+            self._set_buttons(("Close", self.accept, True))
+            return
         if self.chosen and not updater.is_newer(self.info["version"]):
             # going back: older versions don't know scan-only connections, plain folders or the newer rules
             # for deleting quarantined files, so they start in Report only (they respect it), and the
@@ -257,15 +273,4 @@ class UpdateDialog(QDialog):
             self.quit_requested.emit()
             self.accept()
             return
-        try:                                     # a portable copy: the checked download is saved for you to use
-            dest = self._save_copy()
-        except (OSError, updater.UpdateError) as e:
-            if undo:
-                undo()
-            self._error(f"The download didn't pass its checks, so it wasn't saved and nothing was changed: {e}")
-            return
-        open_path(os.path.dirname(dest))
-        self.title.setText("Saved to Downloads")
-        self.text.setText(f"FrameMedic {self.info['version']} is saved as {os.path.basename(dest)}. Close "
-                          "FrameMedic, then use it in place of FrameMedic-Portable.exe.")
-        self._set_buttons(("Close", self.accept, True))
+        self._error("This copy isn't an installation, so there's no installer to run.")

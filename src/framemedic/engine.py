@@ -1185,7 +1185,7 @@ def _in_library(ctx, p) -> bool:
 
 def _shares_key(text: str) -> bool:
     from .clients import shares_saved_key
-    return shares_saved_key(text)
+    return shares_saved_key(text, strict=True)      # a path from a reply, to be stored: short values count too
 
 
 def _root_no(cfg, root) -> int:
@@ -1222,10 +1222,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             log.info("action %d: %s names a new file that isn't in your library folders yet; waiting", a["id"],
                      arr.name)
             continue
-        if p:                                 # its canonical path, as your inventory has it if it's listed there
-            p = os.path.normpath(os.path.abspath(p))
-            row = con.execute("SELECT path FROM files WHERE pkey=?", (key_of(p),)).fetchone()
-            p = row[0] if row and row[0] else p
+        if p:                                 # the path as named (never swapped for an inventory spelling)
+            p = os.path.normpath(p)
         if p:
             con.execute("UPDATE actions SET status='replaced', new_path=?, arrived_at=?, arrival_seq=?, updated=? "
                         "WHERE id=?", (p, now(), store.next_seq(con), now(), a["id"]))
@@ -1236,7 +1234,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             con.execute("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL WHERE pkey=?",
                         (key_of(p),))
             out["replaced"] += 1
-            log.info("action %d: replacement arrived (%s)", a["id"], os.path.basename(p))
+            log.info("action %d: replacement arrived", a["id"])
         elif now() - a["created"] > 3600 * rc["replacement_timeout_hours"]:
             con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
                         (f"no replacement downloaded within {rc['replacement_timeout_hours']}h", now(), a["id"]))
@@ -1281,7 +1279,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
             # the re-check queued when it arrived is used up by this check (one you asked for later is kept)
             con.execute("UPDATE files SET queued=NULL, queued_at=NULL WHERE pkey=? AND queued='recheck' AND "
                         "queued_at <= ?", (key_of(a["new_path"]), (a["arrived_at"] or 0) + 5))
-            log.info("action %d: the new copy passed its check (%s)", a["id"], os.path.basename(a["new_path"] or ""))
+            log.info("action %d: the new copy passed its check", a["id"])
         elif a["status"] == "replaced" and f and \
                 max(f["probe_at"] or 0, f["deep_at"] or 0, f["hash_at"] or 0) >= arrived and f["verdict"] == "corrupt":
             # never replace again automatically: both copies failing (often the same way) usually means the
@@ -1431,7 +1429,8 @@ def _still_its_file(ctx, a, path: str) -> bool:
         cur = arr.current_file(a["parent_id"], json.loads(a["item_ids"] or "[]"))
     except Exception:                 # noqa: BLE001 - any doubt means "not confirmed"
         return False
-    return bool(cur) and key_of(cur) == key_of(path)
+    # exactly the same path (not just the same letters in another case: a case-sensitive folder can hold both)
+    return bool(cur) and os.path.normpath(cur) == os.path.normpath(path)
 
 
 def _write_note(con, aid: int, q: str, note: dict) -> None:
