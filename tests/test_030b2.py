@@ -302,6 +302,13 @@ class TestReleaseSiteAndName(unittest.TestCase):
                     "ftp://x.example/", "javascript:alert(1)", "https://x.example:0/", "", None):
             self.assertIsNone(clients.release_site(url), url)
 
+    def test_the_site_comes_from_your_list(self):
+        self.assertEqual(clients.configured_site("https://www.indexer.example/", ["indexer.example"]),
+                         "https://indexer.example/")
+        self.assertIsNone(clients.configured_site("https://evil.example/", ["https://indexer.example"]))
+        self.assertIsNone(clients.configured_site("https://notindexer.example/", ["indexer.example"]))
+        self.assertIsNone(clients.configured_site(None, ["indexer.example"]))
+
     def test_release_name(self):
         pk = "0123456789abcdef0123456789abcdef"
         self.assertEqual(clients.release_title("Show.S01E01.1080p.WEB.h264-GRP"), "Show.S01E01.1080p.WEB.h264-GRP")

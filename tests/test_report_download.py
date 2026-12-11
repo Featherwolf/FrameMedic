@@ -127,7 +127,7 @@ class TestReportButton(unittest.TestCase):
         sm.select(page.acts.model().index(1, 0), QItemSelectionModel.Select | QItemSelectionModel.Rows)
         self.assertFalse(page.report_btn.isEnabled())         # one at a time
 
-    def test_copies_the_name_and_opens_only_the_site(self):
+    def test_opens_only_a_site_from_your_list(self):
         from framemedic import settings, store
         from framemedic.gui import page_replacements as pr
         from PySide6.QtGui import QGuiApplication
@@ -140,21 +140,23 @@ class TestReportButton(unittest.TestCase):
         def fake_choose(parent, title, text, options, **kw):
             seen.update(text=text, options=options)
             return None
-        rel = {"title": "Rel.Name-GRP", "indexer": "Idx", "site": "https://indexer.example/"}
+        rel = {"title": "Rel.Name-GRP", "indexer": "Idx", "site": "https://www.indexer.example/"}
         with mock.patch.object(pr, "choose", fake_choose):
-            page._show_release(rel)
-        self.assertEqual(seen["options"], ["Allow indexer.example, copy name and open", "Copy release name"])
-        self.assertIn("hasn't opened https://indexer.example/ before", seen["text"])
-        opened = []
-        with mock.patch.object(pr, "choose", lambda *a, **k: 0), \
-                mock.patch("PySide6.QtGui.QDesktopServices.openUrl", side_effect=lambda u: opened.append(u.toString())):
-            page._show_release(rel)
-        self.assertEqual(opened, ["https://indexer.example/"])
-        self.assertEqual(QGuiApplication.clipboard().text(), "Rel.Name-GRP")
-        self.assertEqual(settings.load()["report"]["sites"], ["https://indexer.example/"])   # the exact site
+            page._show_release(rel)                                   # not in your list: copy only
+        self.assertEqual(seen["options"], ["Copy release name"])
+        self.assertIn("Settings > Replacement", seen["text"])
+        s = settings.load()
+        s["report"]["sites"] = ["https://indexer.example"]
+        settings.save(s)
         with mock.patch.object(pr, "choose", fake_choose):
             page._show_release(rel)
         self.assertEqual(seen["options"], ["Copy name and open indexer.example", "Copy release name"])
+        opened = []
+        with mock.patch.object(pr, "choose", lambda *a, **k: 0), \
+                mock.patch("PySide6.QtGui.QDesktopServices.openUrl", side_effect=lambda u: opened.append(u.toString())):
+            page._show_release({**rel, "site": "https://www.indexer.example/"})
+        self.assertEqual(opened, ["https://indexer.example/"])            # the address from your list
+        self.assertEqual(QGuiApplication.clipboard().text(), "Rel.Name-GRP")
         with mock.patch.object(pr, "choose", fake_choose):
             page._show_release({"title": "Rel.Name-GRP", "indexer": "Idx", "site": None})
         self.assertEqual(seen["options"], ["Copy release name"])

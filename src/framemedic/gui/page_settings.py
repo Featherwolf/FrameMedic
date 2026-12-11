@@ -48,6 +48,9 @@ SPEC = {
         ("replace", "without_arr", "combo", "Broken files in folders without Sonarr/Radarr",
          "They can't be replaced. Held files are never deleted.",
          [("report", "Report only"), ("quarantine", "Hold in quarantine")]),
+        ("report", "sites", "lines", "Your indexer and tracker sites",
+         "One per line, e.g. https://indexer.example. Report broken download opens a site only if it's listed here.",
+         None),
     ],
     "Silent corruption (checksums)": [
         ("fingerprint", "enabled", "bool", "Keep a checksum of every file that passed its checks",
