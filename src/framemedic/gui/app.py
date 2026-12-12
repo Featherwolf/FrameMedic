@@ -822,9 +822,9 @@ class MainWindow(QMainWindow):
                 nxt = active_hours.next_start(dt.datetime.now(), sch["start_at"])
                 days = (nxt.date() - dt.date.today()).days
                 day = "today" if days == 0 else "tomorrow" if days == 1 else nxt.strftime("%a")
-                rows.append(("item", f"Next run {day} {nxt:%H:%M}", "unknown", "Automatic runs are on", 0))
+                rows.append(("item", f"Next scan {day} {nxt:%H:%M}", "unknown", "Automatic scans are on", 0))
             else:
-                rows.append(("item", "Automatic runs off", "unknown", "Turn them on in Settings > Schedule", 0))
+                rows.append(("item", "Automatic scans off", "unknown", "Turn them on in Settings > Schedule", 0))
 
         s = settings_mod.load()
         demo = getattr(self, "_demo", False)
@@ -876,7 +876,7 @@ class MainWindow(QMainWindow):
         except Exception:
             ds = []
         if not ds:
-            rows.append(("item", "Not checked yet", "note", "Checked at the start of each run", 0))
+            rows.append(("item", "Not checked yet", "note", "Checked at the start of each scan", 0))
         for d in ds:
             level = {"failing": "bad", "warning": "warn"}.get(d["status"], "ok")
             name = f"{d['disk']} \u00b7 {d['model']}" if d.get("model") else d["disk"]

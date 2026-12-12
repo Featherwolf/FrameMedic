@@ -215,6 +215,10 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
             add("problem", f"Can't reach {r['name']}: {r['problem']}.", "connections")
     # --- drives
     drives = summary.get("drives") or []
+
+    def reading(d) -> str:
+        """The finding without the readings appended in brackets ("[14.6 TB, 38 C, ...; smartctl]")."""
+        return re.sub(r"\s*\[[^\[\]]*\]\s*$", "", str(d.get("detail") or "")).strip().rstrip(".") or "see Drives"
     for d in drives:
         if d["status"] == "failing":
             sm = s.get("smart", {})
@@ -223,10 +227,11 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
                       else "replacements carry on (drive checks are switched off in Settings > Integrity)"
                       if not sm.get("enabled", True)
                       else "replacements carry on (pausing them is switched off in Settings > Replacement)")
-            add("problem", f"Drive {d['model'] or d['disk']} reports it's failing: {d['detail']}. Back it up; "
+            add("problem", f"Drive {d['model'] or d['disk']} reports it's failing ({reading(d)}). Back it up; "
                            f"{paused}.", "drives")
         elif d["status"] == "warning":
-            add("warning", f"Drive {d['model'] or d['disk']}: {d['detail']}.", "drives")
+            add("warning", f"Drive {d['model'] or d['disk']} needs watching: {reading(d)}. Back up what's on it.",
+                "drives")
     if ctx.tools.get("smartctl") and not is_admin() and drives and any("Windows]" in (d["detail"] or "") for d in drives):
         add_tip("smart_basic", "Some disks only have basic health data. Start FrameMedic as administrator once in a while "
                    "for full SMART readings.", "drives")
