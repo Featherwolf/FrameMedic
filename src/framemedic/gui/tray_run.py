@@ -56,26 +56,34 @@ def run_with_tray(ctx, run_fn):
         return run_fn()
     from . import icon
     bridge = _Bridge()
+    who = "Nightly run" if getattr(ctx, "started_by", "") == "task" else "Run"     # (run with options)
     tray = QSystemTrayIcon(icon.app_icon())
-    tray.setToolTip(f"{APP_NAME}: nightly run starting")
+    tray.setToolTip(f"{APP_NAME}: {who.lower()} starting")
     menu = QMenu()
-    status = menu.addAction("Nightly run: starting")      # what it's doing now
+    status = menu.addAction(f"{who}: starting")      # what it's doing now
     status.setEnabled(False)
     menu.addAction("Open FrameMedic", open_window)
     menu.addSeparator()
     stop = menu.addAction("Stop this run (progress is saved)")
 
+    def show_stopping():
+        """The menu says what a press does now: stopping already (asked here or from the window) → Stop now."""
+        if ctx.stop_now.is_set():
+            stop.setEnabled(False)
+            stop.setText("Stopping now...")
+            tray.setToolTip(f"{APP_NAME}: stopping now")
+        elif ctx.cancel.is_set():
+            stop.setText("Stop now (abandon the checks in progress)")
+            tray.setToolTip(f"{APP_NAME}: stopping after the checks in progress")
+
     def do_stop():
         """First after the checks in progress; a second time, abandoning those too (checked next time)."""
         if not ctx.cancel.is_set():
             ctx.cancel.set()
-            stop.setText("Stop now (abandon the checks in progress)")
-            tray.setToolTip(f"{APP_NAME}: stopping after the checks in progress")
         else:
+            ctx.cancel.set()
             ctx.stop_now.set()
-            stop.setEnabled(False)
-            stop.setText("Stopping now...")
-            tray.setToolTip(f"{APP_NAME}: stopping now")
+        show_stopping()
     stop.triggered.connect(do_stop)
     tray.setContextMenu(menu)
     tray.activated.connect(lambda reason: open_window() if reason in (QSystemTrayIcon.Trigger,
@@ -90,9 +98,11 @@ def run_with_tray(ctx, run_fn):
 
     def show_progress(ph, d, t, cur):
         text = describe(ph, d, t, cur)
-        status.setText(f"Nightly run: {text}"[:80])
-        if not ctx.cancel.is_set():
-            tray.setToolTip(f"{APP_NAME}: nightly run\n{text}"[:127])
+        status.setText(f"{who}: {text}"[:80])
+        if ctx.cancel.is_set():
+            show_stopping()
+        else:
+            tray.setToolTip(f"{APP_NAME}: {who.lower()}\n{text}"[:127])
     bridge.progress.connect(show_progress)
     ctx.progress = lambda ph, d, t, cur="": bridge.progress.emit(ph, d, t, cur)
     out: dict = {}

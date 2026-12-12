@@ -117,9 +117,9 @@ class MainWindow(QMainWindow):
         self.run_menu.setFixedWidth(34)
         self.stop_btn = QPushButton("Stop")
         self.stop_btn.setObjectName("danger")
-        self.stop_btn.clicked.connect(self.stop_any)      # any run: this window's or the nightly one
+        self.stop_btn.clicked.connect(lambda: self.stop_any())   # any run: this window's or the nightly one
         self.stop_btn.hide()
-        self._stop_state = 0            # 0, or asked to stop: 1 after the checks in progress, 2 now
+        self._stop_state = 0            # how far a stop has gone at the last look (see stop_level)
         self._run_seen = False          # a run (here or elsewhere) at the last look
         rb = QHBoxLayout()
         rb.setContentsMargins(12, 0, 12, 0)
@@ -160,7 +160,7 @@ class MainWindow(QMainWindow):
         d.fix_task = lambda: self.fix_task()
         d.dismiss_tip = self.dismiss_tip
         d.on_refresh_request = lambda: self.stack.currentIndex() == 0 and self.refresh_current()
-        d.run_panel.stop_clicked.connect(self.stop_any)
+        d.run_panel.stop_clicked.connect(lambda: self.stop_any())
         for k in ("files", "replacements", "connections", "settings"):
             self.pages[k].changed.connect(self.settings_changed)
         self.pages["connections"].changed.connect(self.check_connections)
@@ -359,11 +359,10 @@ class MainWindow(QMainWindow):
             self.phase.setText("A scan is already running.")
             return
         if engine.run_active():
-            info(self, "Scan running", "The nightly run is going right now, so another scan can't start on top "
-                                       "of it. Stop it with Stop (in the sidebar, on the Dashboard or in the "
-                                       "notification-area menu), or wait for it to finish.")
+            info(self, "Scan running", "Another run is going right now (usually the nightly run), so a scan can't "
+                                       "start on top of it. Stop it first (Stop in the sidebar, on the Dashboard "
+                                       "or in the notification-area menu), or wait for it to finish.")
             return
-        self._stop_state = 0
         self.worker = ScanWorker(report_only=report_only, sample=sample, respect_hours=respect_hours,
                                  quick_only=quick_only, only=only)
         self._run_text = {"quick": "Quick checks", "deep": "Deep checks", "checksums": "Checksums"}.get(
@@ -378,93 +377,117 @@ class MainWindow(QMainWindow):
         self.phase.setText("Starting...")
         self.refresh_timer.start()
         self.worker.start()
-        self._sync_stop_controls(True)
+        self.poll_run()
         QTimer.singleShot(300, self.poll_run)
+
+    def stop_level(self, mine: bool, other: bool, snap: dict | None) -> int:
+        """How far a stop has gone, worked out from what's true now (never remembered, so a new run starts
+        at 0): 0 not asked to stop, 1 stopping after the checks in progress (asked to, or out of time), 2
+        abandoning those too."""
+        if mine:
+            lvl = self.worker.stop_level()
+            if snap and snap.get("stop_now"):
+                lvl = 2
+            elif snap and snap.get("stopping"):
+                lvl = max(lvl, 1)
+            return lvl
+        if not other:
+            return 0
+        if (snap and snap.get("stop_now")) or engine.stop_now_requested():
+            return 2
+        if (snap and snap.get("stopping")) or engine.stop_requested():
+            return 1
+        return 0
 
     def stop_scan(self):
         """Stop this window's scan: first after the checks in progress, a second time now."""
-        if not (self.worker and self.worker.isRunning()):
-            return
-        if self._stop_state == 0:
-            self.worker.cancel()
-            self._stop_state = 1
-            self.phase.setText("Stopping after the checks in progress (progress is saved)...")
-        elif self._stop_state == 1:
-            self.worker.stop_now()
-            self._stop_state = 2
-            self.phase.setText("Stopping now...")
-        self.poll_run()
+        self.stop_any()
 
-    def stop_any(self):
+    def stop_any(self, now_too_allowed: bool = True, quiet: bool = False) -> bool:
         """Stop whatever run is going: this window's scan, or one in another process (the nightly task, a
-        command line). The first press lets the checks in progress finish; the second abandons them."""
-        if self.worker and self.worker.isRunning():
-            self.stop_scan()
-            return
-        if not engine.run_active():
+        command line). The first press lets the checks in progress finish; the second abandons them. True
+        when a run is stopping (now or already); False when no run is going or the request couldn't be
+        made."""
+        mine, other, snap = self.run_state()
+        if not (mine or other):
             self.poll_run()
-            return
-        if self._stop_state >= 2:
-            return
-        now_too = self._stop_state == 1
-        if not engine.request_stop(now_too=now_too):
-            error(self, "Stop", "Couldn't ask the run to stop (its stop request couldn't be saved in FrameMedic's "
-                                "data folder).")
-            return
-        self._stop_state += 1
-        self.phase.setText("Asked the run to stop now; the checks in progress are abandoned." if now_too else
-                           "Asked the run to stop after the checks in progress (progress is saved).")
+            return False
+        lvl = self.stop_level(mine, other, snap)
+        if lvl >= 2 or (lvl == 1 and not now_too_allowed):
+            self.poll_run()
+            return True
+        now_too = lvl == 1
+        if mine:
+            (self.worker.stop_now if now_too else self.worker.cancel)()
+        elif not engine.request_stop(now_too=now_too):
+            if not quiet:
+                error(self, "Stop", "Couldn't ask the run to stop (its stop request couldn't be saved in "
+                                    "FrameMedic's data folder).")
+            return False
+        self.phase.setText("Stopping now: the checks in progress are abandoned." if now_too else
+                           "Stopping after the checks in progress (progress is saved)...")
         self.poll_run()
+        return True
 
-    def stop_for_update(self):
-        """Stop the run so an update can install (after the checks in progress)."""
-        if self._stop_state == 0:
-            self.stop_any()
+    def stop_for_update(self) -> bool:
+        """Ask the run to stop (after the checks in progress) so an update can install. Safe to ask again: a
+        run already stopping is left as it is. False if no run is going or it couldn't be asked."""
+        return self.stop_any(now_too_allowed=False, quiet=True)
 
     def run_state(self) -> tuple[bool, bool, dict | None]:
-        """(this window's scan, a run in another process, the run's live details or None)."""
-        from .. import live as live_mod
+        """(this window's scan, a run in another process, that run's live details or None). The details count
+        only if they come from the process that's running: this one for the window's own scan, another live
+        one otherwise (a file left by a run that crashed is ignored). The run lock held by this window for
+        a restore, Ready to delete or an install isn't a run."""
+        from .. import live as live_mod, proc
         mine = bool(self.worker and self.worker.isRunning())
         try:
-            other = False if mine else engine.run_active()
+            other = False if mine else (engine.run_active() and not engine.lock_held_here())
         except Exception:
             other = False
         snap = live_mod.read() if (mine or other) else None
-        if snap is not None and snap.get("state") != "running":
-            snap = None
+        if snap is not None:
+            pid = snap.get("pid")
+            ours = isinstance(pid, int) and pid == os.getpid()
+            if snap.get("state") != "running" or (ours if other else not ours) or \
+                    (other and not proc.pid_alive(pid)):
+                snap = None
         return mine, other, snap
 
     def poll_run(self):
         """Every couple of seconds: the Dashboard's run panel, Stop in the sidebar, the tray menu."""
         try:
             mine, other, snap = self.run_state()
+            # a run in another process with no details yet: shown once it's still there a poll later (a
+            # scheduled start outside active hours takes the lock for a moment and ends)
+            self._bare_polls = (getattr(self, "_bare_polls", 0) + 1) if (other and snap is None) else 0
+            show = mine or (other and (snap is not None or self._bare_polls >= 2))
+            self._stop_state = self.stop_level(mine, other, snap) if show else 0
+            self._run_snap = snap
+            self._run_mine = mine
+            changed, self._run_seen = show != self._run_seen, show
+            self.pages["dashboard"].run_panel.show_run(snap, show, self._stop_state, mine=mine)
+            self._sync_stop_controls(show, mine)
+            if changed:
+                self.update_glance()
+                if not show and self.stack.currentIndex() == 0:
+                    self.refresh_current()           # a run just ended: its results
+            elif show and not mine:
+                self.update_glance(force=False)
         except Exception as e:                        # never let this take the window down
             engine.log.info("run status: %s", e)
-            return
-        running = mine or other
-        if not running:
-            self._stop_state = 0
-        elif snap and snap.get("stopping") and self._stop_state == 0:
-            self._stop_state = 1                      # asked to stop elsewhere (the tray of the nightly run)
-        self._run_snap = snap
-        self.pages["dashboard"].run_panel.show_run(snap, running, self._stop_state)
-        self._sync_stop_controls(running, mine)
-        if running != self._run_seen:
-            self._run_seen = running
-            self.update_glance()
-            if not running and not mine and self.stack.currentIndex() == 0:
-                self.refresh_current()               # the nightly run just ended: its results
-        elif running and not mine:
-            self.update_glance(force=False)
+
+    def _who(self, mine: bool) -> str:
+        from .run_panel import who_of
+        return "the scan" if mine else who_of(getattr(self, "_run_snap", None))
 
     def _sync_stop_controls(self, running: bool, mine: bool | None = None):
         mine = bool(self.worker and self.worker.isRunning()) if mine is None else mine
-        st = min(self._stop_state, 2)
+        st = min(self._stop_state, 2) if running else 0
         self.stop_btn.setVisible(running)
         self.stop_btn.setText(("Stop", "Stop now", "Stopping...")[st])
         self.stop_btn.setEnabled(st < 2)
-        who = "the scan" if mine else "the nightly run"
-        self.stop_btn.setToolTip((f"Stop {who} after the checks in progress finish (progress is saved)",
+        self.stop_btn.setToolTip((f"Stop {self._who(mine)} after the checks in progress finish (progress is saved)",
                                   "Abandon the checks in progress too; those files are checked next time",
                                   "Stopping")[st])
         self.run_btn.setEnabled(not running)
@@ -488,7 +511,6 @@ class MainWindow(QMainWindow):
         self.current.setText(current)
 
     def _end_scan(self):
-        self._stop_state = 0
         QTimer.singleShot(0, self.poll_run)
         self.refresh_timer.stop()
         self.run_btn.setEnabled(True)
@@ -749,7 +771,7 @@ class MainWindow(QMainWindow):
         mine = bool(self.worker and self.worker.isRunning())
         if mine:
             rows.append(("item", self._run_text or "Scanning", "busy", "A scan is running", 0))
-        elif engine.run_active():
+        elif getattr(self, "_run_seen", False):
             from .run_panel import short_text
             snap = getattr(self, "_run_snap", None)
             rows.append(("item", short_text(snap, compact=True) if snap else "Run in progress", "busy",
@@ -1143,38 +1165,38 @@ class MainWindow(QMainWindow):
         self.tray.show()
 
     def _update_tray(self, text: str | None = None):
+        """The tray menu and tooltip, from the last look at the run (poll_run). Its Run now / Stop item
+        remembers what it offered, so a click does that, whatever changed since."""
         if not getattr(self, "tray", None):
             return
-        from .run_panel import short_text
+        from .run_panel import short_text, title_of
         mine = bool(self.worker and self.worker.isRunning())
-        background = not mine and engine.run_active()
-        running = mine or background
+        running = mine or getattr(self, "_run_seen", False)
+        st = min(self._stop_state, 2) if running else 0
         if not running:
-            self._stop_state = 0
-        st = min(self._stop_state, 2)
-        who = "the scan" if mine else "the nightly run"
-        self.tray_run.setText(("Run now" if not running else
-                               (f"Stop {who} (progress is saved)", "Stop now (abandon the checks in progress)",
-                                "Stopping...")[st]))
-        self.tray_run.setEnabled(not running or st < 2)
+            self.tray_run.setText("Run now")
+            self._tray_action = "run"
+        else:
+            self.tray_run.setText((f"Stop {self._who(mine)} (progress is saved)",
+                                   "Stop now (abandon the checks in progress)", "Stopping...")[st])
+            self._tray_action = "stop" if st < 2 else ""
+        self.tray_run.setEnabled(bool(self._tray_action))
         self.tray_quick.setEnabled(not running)
-        if not mine:
-            self.run_btn.setEnabled(not background)
-            self.run_menu.setEnabled(not background)
-            self.stop_btn.setVisible(background)
         snap = getattr(self, "_run_snap", None)
-        detail = short_text(snap) if running and (snap or background) else ""
-        self.tray_status.setText(("Scan: " if mine else "Nightly run: ") + detail if detail else "")
+        detail = short_text(snap) if running and (snap or not mine) else ""
+        label = "Scan" if mine else title_of(snap)
+        self.tray_status.setText(f"{label}: {detail}" if detail else "")
         self.tray_status.setVisible(bool(detail))
         if text is None:
-            text = ("scanning" if mine else "nightly run") + (f", {detail}" if detail else "") if running else "idle"
+            text = (label.lower() + (f", {detail}" if detail else "")) if running else "idle"
         self.tray.setToolTip(f"{APP_NAME}: {text}"[:127])
 
     def _tray_run_or_stop(self):
-        if (self.worker and self.worker.isRunning()) or engine.run_active():
-            self.stop_any()
-        else:
-            self.start_scan(respect_hours=False)
+        act = getattr(self, "_tray_action", "run")
+        if act == "stop":
+            self.stop_any()                  # (does nothing if the run has ended meanwhile)
+        elif act == "run":
+            self.start_scan(respect_hours=False)      # (refuses if a run has started meanwhile)
 
     def show_window(self):
         self.showNormal()

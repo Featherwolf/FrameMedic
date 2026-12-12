@@ -1,14 +1,16 @@
 """What a run is doing right now, for the window. A run keeps a small file up to date in the data folder
 (state/progress.json): its stages, the step it's on and how far along that is, the files being checked at
 this moment and what it has found so far. The window reads it, so the nightly run (another process) shows as
-fully as a scan started from the window.
+fully as a scan started from the window. The file is removed when the run ends.
 
 Only ever best effort: a run never fails or waits because this file couldn't be written, and the window
-trusts it only while a run really holds the run lock (a file left by a run that crashed is ignored)."""
+trusts it only while the process that wrote it holds the run lock (a file left by a run that crashed is
+ignored)."""
 from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 
 from . import paths
@@ -27,14 +29,15 @@ def path() -> str:
     return os.path.join(paths.sub("state"), FILE)
 
 
-def plan(kinds: set | None, mode: str) -> list[str]:
-    """The stages a run goes through, in order, for the checks it runs (None: all of them)."""
+def plan(kinds: set | None, mode: str, sums: bool = True) -> list[str]:
+    """The stages a run goes through, in order, for the checks it runs (None: all of them). sums: checksums
+    are switched on."""
     st = ["prep", "new"]
     if kinds is None or "probe" in kinds:
         st.append("quick")
     if kinds is None or "deep" in kinds:
         st.append("deep")
-    if kinds is None or kinds & {"hash", "verify"}:
+    if sums and (kinds is None or kinds & {"hash", "verify"}):
         st.append("sums")
     st.append("replace" if mode == "replace" else "finish")
     return st
@@ -42,24 +45,36 @@ def plan(kinds: set | None, mode: str) -> list[str]:
 
 class Live:
     """The running run's side of the file. Every method is safe to call at any rate: writes are spaced out
-    (at least MIN_GAP apart, except at a change of stage or a stop) and never raise."""
+    (at least MIN_GAP apart, except at a change of stage or a stop) and never raise. A small thread writes
+    a heartbeat while the run is busy with something that reports nothing (a pause while a media server is
+    transcoding, replacements, the drive check), so the window can tell the run is alive."""
 
-    MIN_GAP = 1.0           # seconds between ordinary writes
+    MIN_GAP = 1.0           # seconds between ordinary writes (failed ones too)
     HEARTBEAT = 10.0        # a write at least this often while the run is alive, even with nothing new
 
     def __init__(self, *, run_id, by: str, kind: str, sample, mode: str, until, until_kind, stages: list[str],
-                 stats: dict, started: float | None = None):
+                 stats: dict, started: float | None = None, beat: bool = True):
         t = time.time() if started is None else started
         self.stats = stats
         self.outcomes: list = []
         self._last = 0.0
         self._dirty = False         # something changed that a spaced-out write skipped
+        self._lock = threading.Lock()
+        self._done = threading.Event()
+        self._path = path()         # (fixed for the run: never another data folder's)
         self.d = {"v": VERSION, "state": "running", "pid": os.getpid(), "run_id": run_id, "started": t,
                   "updated": t, "by": by, "kind": kind, "sample": sample, "mode": mode, "until": until,
                   "until_kind": until_kind, "stages": list(stages), "stage": stages[0] if stages else "",
                   "step": {"label": "Starting", "detail": "", "done": 0, "total": 0, "since": t},
-                  "active": [], "note": "", "stopping": False, "status": "", "counts": {}}
+                  "active": [], "note": "", "stopping": False, "stop_now": False, "status": "", "counts": {},
+                  "_phase": ""}
         self.write(force=True)
+        if beat:
+            threading.Thread(target=self._beat, name="framemedic-progress", daemon=True).start()
+
+    def _beat(self):
+        while not self._done.wait(self.MIN_GAP):
+            self.heartbeat()
 
     # ---- what the run tells it
     def stage(self, key: str) -> None:
@@ -70,7 +85,8 @@ class Live:
     def step(self, label: str, done: int = 0, total: int = 0, detail: str = "") -> None:
         self.d["step"] = {"label": label, "detail": detail, "done": int(done or 0), "total": int(total or 0),
                           "since": time.time()}
-        self.d["note"] = "" if not self.d["stopping"] else self.d["note"]
+        if not self.d["stopping"]:
+            self.d["note"] = ""
         self.write(force=True)
 
     def tick(self, done: int, total: int | None = None, detail: str | None = None) -> None:
@@ -96,39 +112,65 @@ class Live:
             self.d["note"] = text
             self.write(force=True)
 
-    def stopping(self, text: str) -> None:
-        first = not self.d["stopping"]
+    def stopping(self, text: str, now: bool = False) -> None:
+        """The run is stopping (asked to, or out of time): text says what it's finishing; now: the checks in
+        progress are being abandoned."""
+        changed = not self.d["stopping"] or (now and not self.d["stop_now"])
         self.d["stopping"] = True
+        self.d["stop_now"] = self.d["stop_now"] or now
         self.d["note"] = text
-        self.write(force=first)
+        self.write(force=changed)
+
+    def stop_seen(self, reason: str) -> None:
+        """The run noticed it has to stop (reason: "user", "hours" or "time"), perhaps before any check started."""
+        if not self.d["stopping"]:
+            self.stopping({"user": "Stop requested", "hours": "Active hours have ended",
+                           "time": "Time limit reached"}.get(reason, "Stopping"))
+
+    def checks_over(self) -> None:
+        """No check is in progress any more: what a stop was waiting for is done."""
+        self.d["active"] = []
+        if self.d["stopping"]:
+            self.d["note"] = ""
+        self.write(force=True)
 
     def progress(self, phase: str, done: int, total: int, current: str = "") -> None:
         """Everything the run reports through ctx.progress."""
         if phase == "paused":
             self.note(current or "Paused")
         elif phase == "stopping":
-            self.stopping(current or "Stopping")
+            self.stopping(current or "Stopping", now=self.d["stop_now"])
         elif phase == "done":
             pass
         elif phase in STEP_NAMES:
-            if phase == self.d.get("_phase") and self.d["step"]["label"] == STEP_NAMES[phase]:
+            name = STEP_NAMES[phase]
+            if phase == "replace" and self.d["stage"] == "finish":
+                name = STAGE_LABELS["finish"]      # Report only: replacements are planned, not made
+            if phase == self.d["_phase"] and self.d["step"]["label"] == name:
                 self.tick(done, total, current)
             else:
                 self.d["_phase"] = phase
-                self.step(STEP_NAMES[phase], done, total, current)
+                self.step(name, done, total, current)
         else:                                   # a check: run_checks has already started its step
             self.tick(done, total)
 
     def heartbeat(self) -> None:
-        """Called often by the run: writes what a spaced-out write skipped, and now and then even with nothing
-        new (so the window can tell the run is alive)."""
+        """Writes what a spaced-out write skipped, and now and then even with nothing new."""
         gap = time.time() - self._last
         if (self._dirty and gap >= self.MIN_GAP) or gap >= self.HEARTBEAT:
             self.write(force=True)
 
     def finish(self, status: str) -> None:
+        """The run has ended: the file says so, then goes (an older version, or a copy left behind, would
+        otherwise keep it)."""
+        self._done.set()
         self.d.update(state="finished", status=status, active=[])
-        self.write(force=True)
+        self.write(force=True, final=True)
+        try:
+            with self._lock:
+                os.remove(self._path)
+        except OSError:
+            pass                            # (being read right now: it says "finished", which is ignored)
 
     @property
     def finished(self) -> bool:
@@ -138,7 +180,7 @@ class Live:
     def _counts(self) -> dict:
         st = self.stats or {}
         try:
-            replaced = sum(1 for o in self.outcomes if isinstance(o, dict) and o.get("outcome") == "replaced")
+            replaced = sum(1 for o in list(self.outcomes) if isinstance(o, dict) and o.get("outcome") == "replaced")
         except TypeError:
             replaced = 0
         return {"probed": int(st.get("probed") or 0), "deep": int(st.get("deep_checked") or 0),
@@ -146,32 +188,37 @@ class Live:
                 "new_corrupt": len(st.get("new_corrupt") or []), "new_suspect": len(st.get("new_suspect") or []),
                 "replaced": replaced}
 
-    def write(self, force: bool = False) -> bool:
+    def write(self, force: bool = False, final: bool = False) -> bool:
         t = time.time()
         if not force and t - self._last < self.MIN_GAP:
             self._dirty = True
             return False
-        try:
-            self.d["updated"] = t
-            self.d["counts"] = self._counts()
-            data = json.dumps({k: v for k, v in self.d.items() if not k.startswith("_")})
-            dest = path()
-            tmp = dest + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(data)
-            for i in range(5):             # the window may be reading it at that very moment
+        if not final and self.finished:
+            return False
+        with self._lock:
+            self._last = t                  # failed attempts are spaced out too: a run never waits on this
+            self._dirty = True
+            try:
+                self.d["updated"] = t
+                self.d["counts"] = self._counts()
+                data = json.dumps({k: v for k, v in dict(self.d).items() if not k.startswith("_")})
+                dest = self._path
+                tmp = dest + ".tmp"
+                try:
+                    os.remove(tmp)          # a leftover (or anything else put there): never written through
+                except FileNotFoundError:
+                    pass
+                with open(tmp, "x", encoding="utf-8") as f:
+                    f.write(data)
                 try:
                     os.replace(tmp, dest)
-                    break
-                except PermissionError:
-                    if i == 4:
-                        return False
+                except PermissionError:     # the window may be reading it at that very moment
                     time.sleep(0.01)
-            self._last = t
-            self._dirty = False
-            return True
-        except Exception:
-            return False
+                    os.replace(tmp, dest)
+                self._dirty = False
+                return True
+            except Exception:
+                return False
 
 
 class _Null:
@@ -187,7 +234,7 @@ NULL = _Null()
 
 def read() -> dict | None:
     """The file as the last run left it, or None if there's none or it can't be read. Whether that run is still
-    going is for the caller to confirm (engine.run_active)."""
+    going is for the caller to confirm (engine.run_active, and the file's pid)."""
     try:
         with open(path(), encoding="utf-8") as f:
             d = json.load(f)

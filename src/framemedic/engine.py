@@ -379,11 +379,12 @@ class Budget:
             self.ctx.cancel.set()
         if self.ctx.cancel.is_set():
             self.reason = self.reason or "user"
-            return True
-        if self.deadline is not None and now() >= self.deadline:
+        elif self.deadline is not None and now() >= self.deadline:
             self.reason = self.reason or self.kind
-            return True
-        return False
+        else:
+            return False
+        (getattr(self.ctx, "live", None) or live_mod.NULL).stop_seen(self.reason)
+        return True
 
     def wait_if_plex_busy(self) -> bool:
         """False if time ran out (or Stop) while waiting for a media server (Plex, Jellyfin, Emby) to
@@ -743,6 +744,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     if not ctx.stop_now.is_set() and stop_now_requested():
                         log.info("stop now requested from the FrameMedic window or tray")
                         ctx.stop_now.set()
+                    if ctx.stop_now.is_set():
+                        live.stopping(f"Abandoning {len(running)} check(s) in progress", now=True)
                     if not proc.ABORT.is_set() and (now() - stop_since >= grace or ctx.stop_now.is_set()):
                         log.info("abandoning %d check(s) still in progress; those files stay unchecked", len(running))
                         proc.ABORT.set()
@@ -803,7 +806,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     record.save(stats, force=True)   # new findings and the run's count of them, saved together
                 con.commit()        # saved before waiting again: the window is never kept waiting by a run
             con.commit()
-            live.active([])
+            live.checks_over()
             if stats["stopped_early"]:
                 log.info({"user": "stopped by user", "hours": "end of FrameMedic active hours reached",
                           "time": "time limit reached"}.get(budget.reason, "stopping") + "; progress saved")
@@ -2678,9 +2681,13 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
 class RunLock:
     """Only one run at a time; the OS releases it if the process dies."""
 
+    held_here = 0               # how many this process holds right now (see lock_held_here)
+    _count_lock = threading.Lock()
+
     def __init__(self, wait: float = 0.0):
         self.f = open(os.path.join(paths.sub("state"), "run.lock"), "a+")
         self.wait = wait        # a real run retries briefly: the window may be checking the lock right then
+        self._held = False
 
     def __enter__(self):
         import msvcrt
@@ -2689,6 +2696,9 @@ class RunLock:
             try:
                 self.f.seek(0)
                 msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+                with RunLock._count_lock:
+                    RunLock.held_here += 1
+                self._held = True
                 return self
             except OSError:
                 if time.time() >= until:
@@ -2704,6 +2714,10 @@ class RunLock:
         except OSError:
             pass
         self.f.close()
+        if self._held:
+            self._held = False
+            with RunLock._count_lock:
+                RunLock.held_here -= 1
 
 
 def request_stop(now_too: bool = False) -> bool:
@@ -2741,6 +2755,11 @@ def clear_stop_request(older_than: float | None = None) -> None:
         os.remove(p)
     except OSError:
         pass
+
+
+def lock_held_here() -> bool:
+    """Does this process hold the run lock (its own run, or a restore, Ready to delete or an install)?"""
+    return RunLock.held_here > 0
 
 
 def run_active() -> bool:
@@ -2794,7 +2813,8 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                                  kind="sample" if sample is not None else ("quick" if quick_only else (only or "full")),
                                  sample=sample, mode=mode, until=budget.deadline,
                                  until_kind=budget.kind if budget.deadline is not None else None,
-                                 stages=live_mod.plan(kinds, mode), stats=stats, started=rec.t0)
+                                 stages=live_mod.plan(kinds, mode, ctx.cfg.get("fingerprint", {}).get("enabled", True)),
+                                 stats=stats, started=rec.t0)
             ctx.live = live
             outer_progress = ctx.progress
 

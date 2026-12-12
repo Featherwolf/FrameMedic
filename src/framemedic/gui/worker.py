@@ -22,12 +22,19 @@ class ScanWorker(QThread):
         self.quick_only = quick_only
         self.only = only
         self.ctx = None
+        self._cancel_asked = False        # Stop pressed (kept for a Stop pressed before the run has its context)
+        self._stop_now_asked = False
 
     def run(self):
         try:
-            self.ctx = engine.Context(settings_mod.load())
-            self.ctx.started_by = "window"
-            self.ctx.progress = lambda ph, d, t, cur="": self.progress.emit(ph, d, t, cur)
+            ctx = engine.Context(settings_mod.load())
+            ctx.started_by = "window"
+            ctx.progress = lambda ph, d, t, cur="": self.progress.emit(ph, d, t, cur)
+            self.ctx = ctx
+            if self._cancel_asked:
+                ctx.cancel.set()
+            if self._stop_now_asked:
+                ctx.stop_now.set()
             st = engine.run(self.ctx, report_only=self.report_only, minutes=self.minutes,
                             sample=self.sample, respect_hours=self.respect_hours, quick_only=self.quick_only,
                             only=self.only)
@@ -40,14 +47,20 @@ class ScanWorker(QThread):
 
     def cancel(self):
         """Stop starting new checks; let the ones in progress finish."""
+        self._cancel_asked = True
         if self.ctx:
             self.ctx.cancel.set()
 
     def stop_now(self):
         """Also abandon checks in progress (their files stay unchecked)."""
+        self._cancel_asked = self._stop_now_asked = True
         if self.ctx:
             self.ctx.cancel.set()
             self.ctx.stop_now.set()
+
+    def stop_level(self) -> int:
+        """0 not asked to stop, 1 asked to stop after the checks in progress, 2 asked to stop now."""
+        return 2 if self._stop_now_asked else 1 if self._cancel_asked else 0
 
 
 class Job(QThread):

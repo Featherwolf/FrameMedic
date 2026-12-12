@@ -219,6 +219,30 @@ def claim_window() -> "WindowInstance | None":
     return WindowInstance(h)
 
 
+def pid_alive(pid) -> bool:
+    """Is a process with this ID running? False when it has certainly ended or the ID isn't usable; True when
+    Windows can't say (access denied)."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = ctypes.c_void_p
+    h = k32.OpenProcess(0x1000, False, pid)              # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ctypes.get_last_error() != 87             # 87: no such process
+    code = ctypes.c_ulong()
+    ok = k32.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))
+    k32.CloseHandle(ctypes.c_void_p(h))
+    return not ok or code.value == 259                   # STILL_ACTIVE
+
+
 def interactive_desktop() -> bool:
     """True when this process can show things on the user's desktop (a normal log-on session). False for a
     task that runs while nobody is logged in: creating windows there must be avoided."""
