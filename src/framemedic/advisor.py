@@ -1,6 +1,8 @@
 """Setup check: things that are wrong with the setup, or could be better, in plain words.
 
-Each finding is {"level": "problem" | "warning" | "tip", "text": ..., "page": <page to fix it> | None}.
+Each finding is {"level": "problem" | "warning" | "tip", "text": ..., "page": <page to fix it> | None}. A page is a
+sidebar page ("connections", "drives", "logs", "about"), "settings:<section title>" for the Settings section where
+the cause is set, "settings:tools", or "fix:task" / "fix:task-create" (the scheduled task is set up again).
 Everything here is local and quick (no network calls); the scheduled-task lookup is cached."""
 from __future__ import annotations
 
@@ -108,9 +110,10 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
         missing = [lib.get("local") or lib.get("path") for lib in libs
                    if (lib.get("local") or lib.get("path")) and not os.path.isdir(lib.get("local") or lib.get("path"))]
         if missing:
-            what = "folder isn't" if len(missing) == 1 else f"{len(missing)} library folders aren't"
-            add("problem", f"{c['name']}: library {what} reachable from this PC ({', '.join(missing)}). Drive offline, or "
-                           "a different path on this PC?", "connections")
+            what = "its library folder" if len(missing) == 1 else f"{len(missing)} of its library folders"
+            add("problem", f"{c['name']}: {what} can't be reached from this PC ({', '.join(missing)}). Is the drive "
+                           "offline, or is the folder at another path on this PC? Set it under Connections.",
+                "connections")
     old = [] if demo else credstore.unconfirmed(s)
     if old:
         add("problem", "Confirm the addresses of keys saved by an older version (" +
@@ -133,23 +136,25 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     # --- schedule
     sch = s["schedule"]
     if not sch.get("enabled"):
-        add_tip("schedule_off", "Automatic runs are off. Turn on 'Run automatically every day' in Settings.", "settings")
+        add_tip("schedule_off", "Automatic scans are off. Turn on 'Run automatically every day' in Settings > Schedule.",
+                "settings:FrameMedic active hours")
     elif check_task:
         st = _task_status()
         if not st.get("installed") and not st.get("error"):
-            add("problem", "Automatic runs are on, but the Windows scheduled task is missing.", "fix:task")
+            add("problem", "Automatic scans are on, but their Windows scheduled task is missing.", "fix:task-create")
         elif st.get("installed"):
             other = scheduler.runs_other_copy(st)
             if other:
-                gone = "" if os.path.exists(other) else " (that file no longer exists, so automatic runs fail)"
+                gone = "" if os.path.exists(other) else " (that file no longer exists, so automatic scans fail)"
                 add("problem" if gone else "warning",
                     f"The scheduled task starts a different copy of FrameMedic: {other}{gone}.", "fix:task")
     if sch.get("enabled") and sch.get("run_when_logged_off"):
         shares = [r for r in s_roots(s) if r.startswith("\\\\")]
         if shares:
-            add("warning", "Runs while nobody is logged in usually can't reach network shares that need your "
-                           f"sign-in ({shares[0]}). Those folders are skipped then; turn off 'Also run when "
-                           "nobody is logged in' or make the share available to the task.", "settings")
+            add("warning", "Scans while nobody is logged in usually can't reach network shares that need your "
+                           f"sign-in ({shares[0]}), so those folders are skipped then. Turn off 'Also run when "
+                           "nobody is logged in', or make the share available to the task.",
+                "settings:FrameMedic active hours")
     tools = _task_cache.get("tools") if check_task else None
     if tools:
         for name, r in tools.items():
@@ -162,22 +167,24 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
                            "the same folder in Settings > App > Tools.", "settings:tools")
     mins = active_hours.window_minutes(sch["start_at"], sch.get("end_at"))
     if mins is not None and mins < 60:
-        add("warning", f"Active hours are only {mins} minutes a day; large libraries will take a long time.", "settings")
+        add("warning", f"Active hours are only {mins} minutes a day, so a large library takes a long time to check.",
+            "settings:FrameMedic active hours")
     runs = summary.get("runs") or []
     if sch.get("enabled") and runs:
         last = runs[-1]["started"] or 0
         if time.time() - last > 2.5 * 86400:
-            add("warning", f"No run since {dt.datetime.fromtimestamp(last):%Y-%m-%d}. Is the PC off at the start time? See "
-                           "the Activity log.", "logs")
+            add("warning", f"No scan since {dt.datetime.fromtimestamp(last):%Y-%m-%d}. Is the PC off at the start time? "
+                           "The Activity log shows what happened.", "logs")
     # --- pace
     nights = estimate_nights(summary, s)
     if nights and nights > 30:
         unit = "nights" if mins else "days of continuous running"
-        add_tip("slow_backlog", f"Deep checks need about {nights:.0f} more {unit}. Check more files at once, widen active hours "
-                   "or turn on GPU decoding to speed up.", "settings")
+        add_tip("slow_backlog", f"Deep checks need about {nights:.0f} more {unit}. To go faster, check more files at once "
+                   "or decode on the GPU (Settings > Schedule > Speed and load), or widen active hours.",
+                "settings:Speed and load")
     if not s["checks"].get("hwaccel"):
-        add_tip("gpu_off", "GPU decoding is off. Turning it on makes HD/4K checks several times faster and leaves the "
-                   "CPU free for your media server.", "settings")
+        add_tip("gpu_off", "Video is decoded on the CPU. Decoding on the GPU makes HD and 4K checks several times faster "
+                   "and leaves the CPU free for your media server.", "settings:Speed and load")
     try:
         from . import updater
         msg = updater.auto_failure_notice()
@@ -186,20 +193,21 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     if msg:
         add("warning", msg, "about")
     if not s["replace"].get("brake_enabled", True):
-        add("warning", "The safety brake is off: in Auto-replace, replacement carries on even if a run finds "
-            "unusually many problems, and findings made while it's off aren't counted later. Turn it back on in "
-            "Settings > Replacement.", "settings")
+        add("warning", "The safety brake is off, so Auto-replace carries on even when a scan finds unusually many "
+            "problems (and what it finds meanwhile isn't counted when you turn it back on).", "settings:Safety brake")
     # --- replacement mode
     corrupt = (summary.get("counts") or {}).get("corrupt", 0)
     if s["mode"] != "replace" and corrupt and conns:
-        add_tip("report_mode", f"{corrupt} corrupt file(s) are waiting. Switch Mode to Auto-replace to have them replaced.", "settings")
+        add_tip("report_mode", f"{corrupt:,} corrupt file{'s are' if corrupt != 1 else ' is'} waiting. Switch Mode to "
+                "Auto-replace to have {'them' if corrupt != 1 else 'it'} replaced.", "settings:Mode")
     # --- optional features
     if not any(s.get(k, {}).get("enabled") for k in ("plex", "jellyfin", "emby")):
         add_tip("plex_off", "Connect Plex, Jellyfin or Emby to check the files it couldn't read first, and to pause "
                             "while it's transcoding.",
             "connections")
     if not s["fingerprint"].get("enabled"):
-        add_tip("checksums_off", "Checksums are off, so silent corruption (bitrot) can't be detected.", "settings")
+        add_tip("checksums_off", "Checksums are off, so silent corruption (bitrot) can't be detected.",
+                "settings:Silent corruption (checksums)")
     # --- reachability (checked in the background; see health.py)
     if not demo:
         from . import health
@@ -209,8 +217,14 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     drives = summary.get("drives") or []
     for d in drives:
         if d["status"] == "failing":
+            sm = s.get("smart", {})
+            paused = ("replacements and automatic deletions are paused meanwhile"
+                      if sm.get("enabled", True) and sm.get("pause_replacements_if_failing", True)
+                      else "replacements carry on (drive checks are switched off in Settings > Integrity)"
+                      if not sm.get("enabled", True)
+                      else "replacements carry on (pausing them is switched off in Settings > Replacement)")
             add("problem", f"Drive {d['model'] or d['disk']} reports it's failing: {d['detail']}. Back it up; "
-                           "replacements are paused.", "drives")
+                           f"{paused}.", "drives")
         elif d["status"] == "warning":
             add("warning", f"Drive {d['model'] or d['disk']}: {d['detail']}.", "drives")
     if ctx.tools.get("smartctl") and not is_admin() and drives and any("Windows]" in (d["detail"] or "") for d in drives):

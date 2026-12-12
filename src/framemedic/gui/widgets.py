@@ -347,3 +347,15 @@ def info(parent, title: str, text: str):
 
 def error(parent, title: str, text: str):
     QMessageBox.critical(parent, title, text)
+
+
+def error_with_action(parent, title: str, text: str, action: str) -> bool:
+    """An error with a button that goes where it's fixed (e.g. "Open Tools"); True if that was pressed."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Critical)
+    box.setWindowTitle(title)
+    box.setText(text)
+    go = box.addButton(action, QMessageBox.AcceptRole)
+    box.addButton("Close", QMessageBox.RejectRole)
+    box.exec()
+    return box.clickedButton() is go

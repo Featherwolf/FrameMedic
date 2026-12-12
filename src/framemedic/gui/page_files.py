@@ -228,6 +228,26 @@ class FilesPage(QWidget):
         self.btns["recheck"].setToolTip("" if can["recheck"] or not n else "Already queued for the next run")
         self.btns["replace"].setToolTip("" if can["replace"] or not n else "Already queued or being replaced")
 
+    def show_view(self, view: str):
+        """Show the files a notice is about: "bitrot" (silent corruption), "corrupt", or "search:<text>" (flagged
+        files whose path or problem contains it)."""
+        names = [n for n, _ in FILTERS]
+        if view == "corrupt":
+            idx, text = names.index("Corrupt"), ""
+        elif view == "bitrot":
+            idx, text = names.index("Flagged (corrupt + suspect)"), "bitrot"
+        elif view.startswith("search:"):
+            idx, text = names.index("Flagged (corrupt + suspect)"), view[len("search:"):]
+        else:
+            return
+        self.filter.blockSignals(True)
+        self.filter.setCurrentIndex(idx)
+        self.filter.blockSignals(False)
+        self.search.blockSignals(True)
+        self.search.setText(text)
+        self.search.blockSignals(False)
+        self.reload()
+
     def reload(self):
         con = self.get_con()
         verdicts = FILTERS[self.filter.currentIndex()][1]
@@ -240,8 +260,9 @@ class FilesPage(QWidget):
                 params += list(verdicts)
         q = self.search.text().strip()
         if q:
-            where.append("(path LIKE ? OR probe_detail LIKE ? OR deep_detail LIKE ? OR plex_flag LIKE ?)")
-            params += [f"%{q}%"] * 4
+            where.append("(path LIKE ? OR probe_detail LIKE ? OR deep_detail LIKE ? OR plex_flag LIKE ? "
+                         "OR hash_detail LIKE ?)")
+            params += [f"%{q}%"] * 5
         sql = "SELECT * FROM files" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY mtime DESC LIMIT 50000"
         open_acts = {a["pkey"]: a["status"] for a in con.execute(
             "SELECT pkey, status FROM actions WHERE status IN ('pending','in_progress','replaced','needs_attention') "

@@ -11,6 +11,20 @@
   any scan, the scheduled one included: the first press lets the checks in progress finish (progress is
   saved), a second press (*Stop now*) abandons them too (those files are checked next time). The
   notification-area menu and the sidebar show the scan's progress too.
+- **A shorter safety-brake notice.** Two sentences: since when replacements and automatic deletions are
+  paused and why, then what to do, with the kind of error on a line of its own (brakes set by earlier
+  versions read the same way). A brake for many files failing the same way no longer assumes a checking
+  problem: it can just as well be a damaged batch of files. Beside *Release brake*, **Show the files** opens
+  the files it's about and **Brake settings** opens Settings > Replacement at the safety brake. *Release
+  brake* releases only the brake you were shown: one that came on since stays on.
+- **Clearer warnings, with buttons that go to the cause.** Notices and error messages were checked for
+  accuracy and reworded where needed: a failing drive's notice says whether replacements really pause (it
+  said so even with that pause switched off), several unreachable library folders read properly, and a
+  missing scheduled task offers *Set it up*. A notice whose cause is a setting opens Settings at that
+  setting, not just the Settings page; the silent-corruption notice has *Show them*; a scan that can't start
+  (FFmpeg or library folders missing) offers to open Tools or Connections. The smartctl notice appears only
+  while drive checks are on, as a warning (Windows' basic disk health still works without it), with a
+  button to the drive settings.
 - **Update and a running scan.** If a scan is running when you press *Install and restart*, FrameMedic
   offers to stop it (after the checks in progress) and installs as soon as it has stopped, instead of only
   asking you to stop it first.
