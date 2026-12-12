@@ -1,7 +1,6 @@
 # Builds FrameMedic from this repository on every version tag (v*): the portable FrameMedic-Portable.exe
 # and the FrameMedic-Setup.exe installer. FrameMedic.exe (the same file as the portable one) is attached
-# too, so versions before 0.3.0 can still find their update. Both are signed through SignPath once the SignPath secret and
-# variables are set (see docs/SIGNING.md); then the GitHub release is published.
+# too, so versions before 0.3.0 can still find their update. Then the GitHub release is published.
 name: Release
 
 on:
@@ -15,8 +14,6 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    env:
-      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
 
@@ -39,31 +36,6 @@ jobs:
           FRAMEMEDIC_TEST_VAULT: "1"      # a throwaway runner: the Credential Manager test can run here
         run: ./build.ps1
 
-      - name: Upload unsigned app
-        id: upload-app
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
-        with:
-          name: FrameMedic-app-unsigned
-          path: dist/FrameMedic.exe
-          if-no-files-found: error
-
-      - name: Sign the app with SignPath
-        if: env.HAS_SIGNPATH == 'true' && startsWith(github.ref, 'refs/tags/v')
-        uses: signpath/github-action-submit-signing-request@ced31329c0317e779dad2eec2a7c3bb46ea1343e  # v1
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'FrameMedic' }}
-          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
-          github-artifact-id: ${{ steps.upload-app.outputs.artifact-id }}
-          wait-for-completion: true
-          output-artifact-directory: signed-app
-
-      - name: Use the signed app
-        if: env.HAS_SIGNPATH == 'true' && startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        run: Copy-Item signed-app/FrameMedic.exe dist/FrameMedic.exe -Force
-
       - name: Install Inno Setup
         shell: pwsh
         run: |
@@ -74,31 +46,6 @@ jobs:
       - name: Build the installer (contains the app built above)
         shell: pwsh
         run: ./build.ps1 -InstallerOnly
-
-      - name: Upload unsigned installer
-        id: upload-setup
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6
-        with:
-          name: FrameMedic-setup-unsigned
-          path: dist/FrameMedic-Setup.exe
-          if-no-files-found: error
-
-      - name: Sign the installer with SignPath
-        if: env.HAS_SIGNPATH == 'true' && startsWith(github.ref, 'refs/tags/v')
-        uses: signpath/github-action-submit-signing-request@ced31329c0317e779dad2eec2a7c3bb46ea1343e  # v1
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'FrameMedic' }}
-          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
-          github-artifact-id: ${{ steps.upload-setup.outputs.artifact-id }}
-          wait-for-completion: true
-          output-artifact-directory: signed-setup
-
-      - name: Use the signed installer
-        if: env.HAS_SIGNPATH == 'true' && startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        run: Copy-Item signed-setup/FrameMedic-Setup.exe dist/FrameMedic-Setup.exe -Force
 
       - name: Name the portable download
         shell: pwsh
