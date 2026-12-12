@@ -21,3 +21,16 @@ Only the latest release gets fixes.
 - Updates are downloaded only from this repository's GitHub releases and are checked against the
   published SHA-256 checksum before anything is replaced.
 - Files are never deleted directly: bad files are moved to a quarantine folder first.
+
+## Privacy
+
+FrameMedic doesn't send any information to other networked systems unless you configure or request
+it:
+
+- It connects only to the Sonarr, Radarr and Plex servers you add under Connections, to read
+  library information and to request replacements.
+- It checks GitHub (`api.github.com` and `github.com`) for new FrameMedic releases, and downloads
+  one only when you choose to install it. The check runs at most once a day when the app starts, and
+  you can turn it off in Settings > Updates.
+
+No telemetry, usage data or personal data is collected or sent.

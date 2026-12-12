@@ -188,7 +188,7 @@ dashboard shows how many nights are left. GPU decoding and longer active hours s
 <details>
 <summary><b>Why does Windows warn when I run it?</b></summary>
 
-Releases aren't code-signed yet (free signing through the SignPath Foundation is being set up).
+Releases aren't code-signed.
 Choose *More info > Run anyway*, or compare the download with its published `.sha256`. Every release
 is built from this repository by GitHub Actions.
 </details>
