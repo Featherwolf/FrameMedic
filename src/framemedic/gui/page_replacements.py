@@ -33,6 +33,19 @@ REPLACEMENT_STATE = {"pending": "not downloaded yet", "replaced": "downloaded, w
                      "held": "none (held)", "failed": "failed"}
 
 
+IMPORTED_PAUSE = ("From an imported database: this file isn't replaced automatically while this is unfinished. "
+                  "Files > Replace on next run goes ahead.")
+
+
+def note_text(a) -> str:
+    """The Note column: why it's waiting or kept (when known), else its note; imported history says what it does."""
+    keys = a.keys() if hasattr(a, "keys") else a
+    get = (lambda k: a[k] if k in keys else None)
+    if get("imported") and get("status") == "needs_attention":
+        return IMPORTED_PAUSE
+    return get("wait_reason") or get("note") or ""
+
+
 class ReplacementsPage(QWidget):
     changed = Signal()
 
@@ -182,7 +195,7 @@ class ReplacementsPage(QWidget):
             i = self.acts.rowCount()
             self.acts.insertRow(i)
             vals = [str(a["id"]), a["label"] or os.path.basename(a["path"] or ""), STATUS_TEXT.get(a["status"], a["status"]),
-                    fmt_ts(a["created"]), (a["reason"] or "")[:200], a["note"] or ""]
+                    fmt_ts(a["created"]), (a["reason"] or "")[:200], note_text(a)]
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 it.setToolTip(v if j != 1 else (a["path"] or ""))
@@ -202,6 +215,8 @@ class ReplacementsPage(QWidget):
             tick.setData(Qt.UserRole, x["id"])
             self.q.setItem(i, 0, tick)
             state = "deleting soon" if x.get("delete_requested") else REPLACEMENT_STATE.get(x["status"], x["status"])
+            if x.get("wait_reason") and not x.get("delete_requested"):
+                state += ". " + x["wait_reason"]
             for j, v in enumerate([str(x["id"]), x["label"] or os.path.basename(x["path"]), state, fmt_ts(x["created"]),
                                    human_size(x["size"]), x["quarantine_path"]], start=1):
                 it = QTableWidgetItem(v)
