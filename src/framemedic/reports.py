@@ -9,6 +9,7 @@ import json
 import os
 import time
 import re
+import sqlite3
 
 from . import APP_NAME, __version__, paths, smart
 from .util import compact, fmt_ts, human_size, now
@@ -48,6 +49,13 @@ def _risky_next(con) -> int:
     _risky_cache.clear()
     _risky_cache[ck] = (now_t, n)
     return n
+
+
+# replacements Sonarr/Radarr couldn't confirm since a given time (only this database's own, in a status the reason
+# belongs to)
+WAIT_STATUSES = ("replaced", "superseded", "verified", "needs_attention")
+CONFIRM_STUCK_SQL = ("SELECT COUNT(*) FROM actions WHERE wait_kind='confirm' AND wait_since < ? AND imported IS NULL "
+                     f"AND status IN {WAIT_STATUSES}")
 
 
 def summary(con, ctx=None) -> dict:
@@ -101,6 +109,10 @@ def summary(con, ctx=None) -> dict:
                                        "AND verdict IN ('ok','pending')").fetchone()[0],
     }
     acts = {s: n for s, n in con.execute("SELECT status, COUNT(*) FROM actions GROUP BY 1")}
+    try:
+        stuck = con.execute(CONFIRM_STUCK_SQL, (now() - 86400,)).fetchone()[0]
+    except sqlite3.OperationalError:       # (a database without the columns)
+        stuck = 0
     attention = [dict(a) for a in con.execute(
         "SELECT * FROM actions WHERE status='needs_attention' OR (strike>=2 AND status IN ('pending','replaced')) "
         "ORDER BY created DESC")]
@@ -123,6 +135,7 @@ def summary(con, ctx=None) -> dict:
             "hashed": hashed, "bitrot": bitrot, "junk": junk,
             "deep": deep, "libraries": libraries, "runs": runs, "actions": acts, "attention": attention,
             "in_progress": in_progress, "quarantine_count": qcount, "quarantine_bytes": qsize,
+            "confirm_stuck": stuck,
             "drives": smart.latest(con)}
 
 

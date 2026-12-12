@@ -80,6 +80,7 @@ class MainWindow(QMainWindow):
         sl.addLayout(box)
         self.findings: list[dict] = []
         self.lib_status: dict[str, bool] = {}     # library folder -> reachable (checked in the background)
+        self.quarantine_held = False               # a library folder holds the quarantine folder (background)
         self._run_text = ""
         self._glance_at = 0.0
         sup = QPushButton("\u2665  Support FrameMedic")
@@ -747,7 +748,7 @@ class MainWindow(QMainWindow):
             out.setdefault(page, []).append(why)
         if not settings_mod.library_roots(s):
             flag("connections", "No library folders yet")
-        if settings_mod.libraries_holding_quarantine(s):
+        if self.quarantine_held:            # (worked out in the background: it reads the folders)
             flag("settings", "The quarantine folder is inside a library folder")
         for r in health.failing(s, self.health):
             flag("connections", f"Can't reach {r['name']}")
@@ -761,8 +762,8 @@ class MainWindow(QMainWindow):
             if n:
                 flag("replacements", f"{n} replacement(s) need attention")
             import time as _time
-            n = con.execute("SELECT COUNT(*) FROM actions WHERE wait_kind='confirm' AND wait_since < ?",
-                            (_time.time() - 86400,)).fetchone()[0]
+            from ..reports import CONFIRM_STUCK_SQL
+            n = con.execute(CONFIRM_STUCK_SQL, (_time.time() - 86400,)).fetchone()[0]
             if n:
                 flag("replacements", f"Sonarr/Radarr couldn't confirm {n} replacement(s) for over a day")
             from ..reports import BITROT_SQL
@@ -910,16 +911,19 @@ class MainWindow(QMainWindow):
             if not advisor.task_cache_fresh():
                 advisor._task_status()
             libs = {os.path.normpath(p): os.path.isdir(p) for p in settings_mod.library_roots(s)}
-            return advisor.findings(s, ctx, summary, check_task=True), libs
+            held = bool(settings_mod.libraries_holding_quarantine(s))
+            return advisor.findings(s, ctx, summary, check_task=True), libs, held
         run_job(self, work, key="findings", on_done=self._set_findings,
                 on_fail=lambda e: engine.log.info("setup check: %s", e))
 
     def _set_findings(self, result):
         """The Setup check's results show as dashboard notices (problems, warnings, tips); the library
         reachability it measured feeds the sidebar."""
-        found, libs = result if isinstance(result, tuple) else (result, None)
-        if libs is not None and libs != self.lib_status:
-            self.lib_status = libs
+        found, libs, *rest = result if isinstance(result, tuple) else (result, None)
+        held = rest[0] if rest else None
+        if (libs is not None and libs != self.lib_status) or (held is not None and held != self.quarantine_held):
+            self.lib_status = libs if libs is not None else self.lib_status
+            self.quarantine_held = held if held is not None else self.quarantine_held
             self.update_glance()
         if [(f["level"], f["text"]) for f in found] == [(f["level"], f["text"]) for f in self.findings]:
             return

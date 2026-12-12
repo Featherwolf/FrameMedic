@@ -61,6 +61,13 @@ _MIGRATIONS = {
 
 SCHEMA_VERSION = 16         # the last one-off repair below
 
+# a wait reason (actions.wait_*) belongs to the status it was given in: any change of status clears it (also when an
+# earlier version, after going back, changes the status)
+TRIGGERS = {"actions_wait_clear": (
+    "CREATE TRIGGER IF NOT EXISTS actions_wait_clear AFTER UPDATE OF status ON actions "
+    "WHEN NEW.status IS NOT OLD.status AND NEW.wait_kind IS NOT NULL BEGIN "
+    "UPDATE actions SET wait_kind=NULL, wait_reason=NULL, wait_since=NULL WHERE id=NEW.id; END")}
+
 
 def _up_to_date(con) -> bool:
     """True when every table, index and column exists and every repair is done: opening then needs no write
@@ -72,6 +79,8 @@ def _up_to_date(con) -> bool:
         have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
         if any(name not in have for name, _ in cols):
             return False
+    if any(n not in names for n in TRIGGERS):
+        return False
     return con.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION
 
 
@@ -90,6 +99,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         for name, typ in cols:
             if name not in have:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {typ}")
+    for sql in TRIGGERS.values():          # after the columns they use
+        con.execute(sql)
     if con.execute("PRAGMA user_version").fetchone()[0] < 1:
         _repair_v1(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 2:

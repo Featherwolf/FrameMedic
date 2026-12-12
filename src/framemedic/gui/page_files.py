@@ -273,7 +273,7 @@ class FilesPage(QWidget):
         open_acts = {a["pkey"]: ("imported_pause" if a["imported"] and a["status"] == "needs_attention"
                                  else a["status"]) for a in con.execute(
             "SELECT pkey, status, imported FROM actions WHERE status IN ('pending','in_progress','replaced',"
-            "'needs_attention') ORDER BY id")}
+            "'needs_attention') ORDER BY imported IS NULL, id")}     # (this PC's own last: they win)
         rows = []
         for r in con.execute(sql, params):
             rows.append({"pkey": r["pkey"], "verdict": r["verdict"], "path": r["path"], "size": r["size"],

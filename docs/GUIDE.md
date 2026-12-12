@@ -34,7 +34,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
     Report only found is counted too, before Auto-replace acts on it. Both thresholds are in Settings >
     Replacement > Safety brake (the brake's notice on the Dashboard has a **Brake settings** button that goes
     there), where you can also switch the brake off (not recommended; the dashboard says so while it's off).
-  - A database you import is history only: its results never count as the check a replacement needs.
+  - A database you import is history only: its results never count as the check a replacement needs. A file it
+    lists as mid-replacement isn't replaced automatically (Files says so); *Replace on next run* goes ahead.
 - **No half-measures.** If a run stops (end of active hours, Stop, crash or reboot):
   - a file is only recorded as checked if its check finished
   - a replacement is always completed or rolled back; if Sonarr/Radarr's answer was lost, FrameMedic
