@@ -109,8 +109,8 @@ that on. [How a file is judged →](docs/GUIDE.md#how-a-file-is-judged)
 - **Quarantine, not delete.** Bad files are moved aside first. Restore them with one click.
 - **The new copy is verified.** The original is deleted only after the new copy arrives, passes its
   own check, and waits out a quarantine period (14 days by default).
-- **Brakes.** Daily limits, a stop if one night finds too much, and a stop if many files fail the
-  same way.
+- **Brakes.** Daily limits, and a pause if one night finds too much or many files fail the same
+  way.
 - **Logged.** Every permanent deletion goes in a deletion log.
 - **Crash-safe.** A run that stops part-way never leaves a replacement half-done.
 

@@ -26,7 +26,7 @@ def section(version: str) -> str:
     return (f"{body}\n\n**Install:** download `FrameMedic-Setup.exe` below (per-user install, no admin needed). "
             "Prefer a portable app? Download `FrameMedic-Portable.exe` instead (`FrameMedic.exe` is the same file, "
             "kept so older versions can update). FrameMedic updates itself from About > "
-            "Check for updates. Requires FFmpeg and smartmontools; see the README. Verify downloads with the "
+            "Check for updates. Requires FFmpeg (smartmontools for full drive health); see the README. Verify downloads with the "
             "`.sha256` files.\n")
 
 

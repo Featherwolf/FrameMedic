@@ -69,7 +69,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   and each drive: green is fine, yellow needs a look, red is a problem, grey is not checked yet. Point at
   a bubble for its name and details, or press the arrow to see the full list, with each connection's
   library folders.
-- **Run what you need.** Run now offers a full run, quick checks only, deep checks only, checksums
+- **Run what you need.** Run now offers a full scan, quick checks only, deep checks only, checksums
   only, or a sample of random files.
 - **Act on many files at once.** Tick files on the Files page; a *Scheduled* column shows what's
   queued for them, and nothing can be queued twice.
