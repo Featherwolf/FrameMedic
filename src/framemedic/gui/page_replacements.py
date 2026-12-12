@@ -42,9 +42,19 @@ def _get(a, k):
 
 
 def wait_shown(a) -> bool:
-    """Its wait reason is this database's own and belongs to its status (WAIT_STATUSES)."""
+    """Its wait reason is this database's own, belongs to its status (WAIT_STATUSES) and isn't overtaken by
+    your Ready to delete."""
     from ..reports import WAIT_STATUSES
-    return bool(_get(a, "wait_reason")) and not _get(a, "imported") and _get(a, "status") in WAIT_STATUSES
+    return bool(_get(a, "wait_reason")) and not _get(a, "imported") and _get(a, "status") in WAIT_STATUSES \
+        and not _get(a, "delete_requested")
+
+
+def status_text(a) -> str:
+    """The Status column (a replacement that passed its check but can't be confirmed isn't "waiting for its
+    check")."""
+    if _get(a, "status") == "replaced" and wait_shown(a) and _get(a, "wait_kind") == "confirm":
+        return "Downloaded"
+    return STATUS_TEXT.get(_get(a, "status"), _get(a, "status"))
 
 
 def note_text(a) -> str:
@@ -202,7 +212,7 @@ class ReplacementsPage(QWidget):
         for a in rows:
             i = self.acts.rowCount()
             self.acts.insertRow(i)
-            vals = [str(a["id"]), a["label"] or os.path.basename(a["path"] or ""), STATUS_TEXT.get(a["status"], a["status"]),
+            vals = [str(a["id"]), a["label"] or os.path.basename(a["path"] or ""), status_text(a),
                     fmt_ts(a["created"]), (a["reason"] or "")[:200], note_text(a)]
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(v)
@@ -224,7 +234,7 @@ class ReplacementsPage(QWidget):
             self.q.setItem(i, 0, tick)
             state = "deleting soon" if x.get("delete_requested") else REPLACEMENT_STATE.get(x["status"], x["status"])
             if wait_shown(x) and not x.get("delete_requested"):
-                state += ". " + x["wait_reason"]
+                state = ("downloaded" if x["status"] == "replaced" else state) + ". " + x["wait_reason"]
             for j, v in enumerate([str(x["id"]), x["label"] or os.path.basename(x["path"]), state, fmt_ts(x["created"]),
                                    human_size(x["size"]), x["quarantine_path"]], start=1):
                 it = QTableWidgetItem(v)

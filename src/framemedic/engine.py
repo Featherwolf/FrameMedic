@@ -155,6 +155,13 @@ def walk_roots(cfg: dict, junk: list | None = None, failed: list | None = None):
                 try:
                     if e.is_dir(follow_symlinks=False):
                         n = os.path.normcase(os.path.normpath(e.path))
+                        if real_q and (e.is_symlink() or getattr(e, "is_junction", lambda: False)()):
+                            # a junction: the quarantine folder may be reached through it under another name
+                            rj = settings_mod._real(e.path)
+                            if any(settings_mod._inside(rj, q) for q in real_q):
+                                continue
+                            skip |= {os.path.normcase(os.path.normpath(os.path.join(e.path, os.path.relpath(q, rj))))
+                                     for q in real_q if settings_mod._inside(q, rj)}
                         if e.name.lower() != qname and n not in skip and n not in other_roots:
                             stack.append(e.path)
                     elif os.path.splitext(e.name)[1].lower() in exts and \
@@ -1355,14 +1362,17 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         if not f or f["verdict"] in ("ok", "ignored"):
             con.execute("UPDATE actions SET status='resolved', updated=? WHERE id=?", (now(), a["id"]))
     if not purge:
+        _drop_unasked(con)
         con.commit()
         return out
     if brake_message() or signature_brake(con, ctx):
         log.info("safety brake is on: no quarantined files are deleted until it's released")
+        _drop_unasked(con)
         con.commit()
         return out
     if _failing_drive(con, ctx):
         log.info("a drive reports failing: no quarantined files are deleted until it doesn't")
+        _drop_unasked(con)
         con.commit()
         return out
     cutoff = now() - 86400 * rc["quarantine_days"]
@@ -1389,11 +1399,14 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                                       "delete).")
             continue
         if not ok:
+            if a["status"] == "verified":
+                _set_wait(con, a, None)               # (in its quarantine period: nothing to explain)
             continue
         why = []
         if not _still_its_file(ctx, good, good["new_path"], why):          # asked first: it can take a moment
             log.info("action %d: not deleting the original: Sonarr/Radarr can't confirm its replacement", a["id"])
-            _set_wait(con, a, "confirm", f"Kept: {_why_not(why)}.")
+            hint = "; if that's expected, use Ready to delete" if "reports" in _why_not(why) else ""
+            _set_wait(con, a, "confirm", f"Kept: {_why_not(why)}{hint}.")
             continue
         _set_wait(con, a, None)
         # from here to the deletion the replacement is held: nothing can change, move or replace it meanwhile
@@ -1408,6 +1421,13 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
     return out
 
 
+def _drop_unasked(con) -> None:
+    """Deletions aren't being considered this time (Report only, the brake, a failing drive): an earlier
+    reason why an original is kept is no longer current."""
+    con.execute("UPDATE actions SET wait_kind=NULL, wait_reason=NULL, wait_since=NULL WHERE wait_kind IS NOT NULL "
+                "AND status IN ('verified','superseded')")
+
+
 def _superseded_kept_why(con, a, cutoff: float) -> str:
     """Why the original of a replacement that was bad too is still in quarantine (display only; the decision
     is follow_up_actions')."""
@@ -1418,11 +1438,9 @@ def _superseded_kept_why(con, a, cutoff: float) -> str:
     ver = [r for r in later if r["status"] == "verified" and r["verified_at"] is not None]
     if any(r["verified_at"] >= cutoff for r in ver):
         return "Kept until the later replacement's quarantine period ends."
-    if ver:
-        return "Kept: the later replacement has changed since its check."
-    if any(r["status"] == "purged" for r in later):
+    if any(r["status"] == "purged" for r in later) and not ver:
         return "Kept: deleting it is your call (Ready to delete)."
-    return "Kept: no later replacement has passed its check."
+    return "Kept: no later replacement is confirmed good right now."
 
 
 def _rebind_later_check(con, a) -> bool:
@@ -1544,8 +1562,8 @@ def _set_wait(con, a, kind: str | None, reason: str | None = None) -> None:
     held = con.in_transaction
     if kind and reason:
         con.execute("UPDATE actions SET wait_kind=?, wait_reason=?, wait_since=CASE WHEN wait_kind=? AND "
-                    "wait_since IS NOT NULL THEN wait_since ELSE ? END WHERE id=?",
-                    (kind, reason, kind, now(), a["id"]))
+                    "wait_since IS NOT NULL THEN wait_since ELSE ? END WHERE id=? AND status=?",
+                    (kind, reason, kind, now(), a["id"], a["status"]))
     else:
         con.execute("UPDATE actions SET wait_kind=NULL, wait_reason=NULL, wait_since=NULL WHERE id=?", (a["id"],))
     if not held:

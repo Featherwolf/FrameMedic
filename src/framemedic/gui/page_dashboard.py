@@ -225,7 +225,7 @@ class DashboardPage(QWidget):
     NOTICE_ORDER = {"err": 0, "warn": 1, "update": 2, "info": 3, "tip": 4}
     PAGE_BUTTONS = {"connections": "Open Connections", "settings": "Open Settings", "drives": "Open Drives",
                     "logs": "Open Activity log", "settings:tools": "Open Tools", "fix:task": "Point it here",
-                    "fix:task-create": "Set it up", "about": "Open About"}
+                    "fix:task-create": "Set it up", "about": "Open About", "replacements": "Open Replacements"}
 
     @classmethod
     def page_button(cls, page: str | None) -> str:

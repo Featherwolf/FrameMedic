@@ -911,8 +911,8 @@ class MainWindow(QMainWindow):
             if not advisor.task_cache_fresh():
                 advisor._task_status()
             libs = {os.path.normpath(p): os.path.isdir(p) for p in settings_mod.library_roots(s)}
-            held = bool(settings_mod.libraries_holding_quarantine(s))
-            return advisor.findings(s, ctx, summary, check_task=True), libs, held
+            held = settings_mod.libraries_holding_quarantine(s)          # (reads the folders: worked out once)
+            return advisor.findings(s, ctx, summary, check_task=True, held_libs=held), libs, bool(held)
         run_job(self, work, key="findings", on_done=self._set_findings,
                 on_fail=lambda e: engine.log.info("setup check: %s", e))
 
@@ -921,10 +921,12 @@ class MainWindow(QMainWindow):
         reachability it measured feeds the sidebar."""
         found, libs, *rest = result if isinstance(result, tuple) else (result, None)
         held = rest[0] if rest else None
-        if (libs is not None and libs != self.lib_status) or (held is not None and held != self.quarantine_held):
-            self.lib_status = libs if libs is not None else self.lib_status
-            self.quarantine_held = held if held is not None else self.quarantine_held
+        if libs is not None and libs != self.lib_status:
+            self.lib_status = libs
             self.update_glance()
+        if held is not None and held != self.quarantine_held:
+            self.quarantine_held = held
+            self._apply_badges()
         if [(f["level"], f["text"]) for f in found] == [(f["level"], f["text"]) for f in self.findings]:
             return
         self.findings = found
@@ -957,6 +959,10 @@ class MainWindow(QMainWindow):
             i = self.stack.currentIndex()
             if i < len(PAGES) and PAGES[i][0] in ("dashboard", "replacements", "drives"):
                 self.refresh_current()
+        self._apply_badges()
+
+    def _apply_badges(self):
+        from .widgets import ERROR_ROLE
         try:
             errs = self.page_errors()
         except Exception as e:  # badges must never take the window down
