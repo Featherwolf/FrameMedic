@@ -57,9 +57,11 @@ def brake_files_target(text: str) -> str:
 
 
 def brake_banner_tip(text: str) -> str:
-    """The kind of error in full (the notice shortens a long one)."""
+    """The kind of error in full (the notice shortens a long one), as rich text with everything escaped: Qt
+    would otherwise guess, and the text comes from ffmpeg's output."""
+    import html
     e = engine.brake_view(text)["error"]
-    return f"Kind of error (numbers shown as #): {e}" if e else ""
+    return f"<p>Kind of error (numbers shown as #): {html.escape(e)}</p>" if e else ""
 
 
 class DashboardPage(QWidget):
@@ -309,26 +311,26 @@ class DashboardPage(QWidget):
         if r.get("deep_left"):
             left.append(f"{r['deep_left']:,} waiting for a deep check")
         left_txt = (" Still to do: " + " and ".join(left) + ".") if left else ""
-        done = f"{r['probed']:,} quick and {r['deep']:,} deep checks done in that run"
+        done = f"{r['probed']:,} quick and {r['deep']:,} deep checks done in that scan"
         if st == "paused":
             when = fmt_ts(r["resume_at"]) if r.get("resume_at") else "the next run"
-            return banner(f"The last run paused at {fmt_ts(r['ended'])} when active hours ended ({done})."
+            return banner(f"The last scan paused at {fmt_ts(r['ended'])} when active hours ended ({done})."
                           f"{left_txt} It resumes at {when}.", "info")
         if st == "interrupted":
             when = f"at {fmt_ts(nxt.timestamp())}" if nxt else "the next time you press Run now"
-            return banner(f"The last run was interrupted around {fmt_ts(r['ended'])} (app closed or PC restarted). "
+            return banner(f"The last scan was interrupted around {fmt_ts(r['ended'])} (app closed or PC restarted). "
                           f"Progress is saved; it carries on {when}."
                           f"{left_txt}", "warn")
         if st == "stopped":
             when = f"at {fmt_ts(nxt.timestamp())}" if nxt else "the next time you press Run now"
-            return banner(f"You stopped the last run at {fmt_ts(r['ended'])} ({done}). It carries on {when}."
+            return banner(f"You stopped the last scan at {fmt_ts(r['ended'])} ({done}). It carries on {when}."
                           f"{left_txt}", "info")
         if st == "running" and not engine.run_active():
             st = "interrupted"
             r = {**r, "ended": r.get("updated")}
         if st == "interrupted":
             when = f"at {fmt_ts(nxt.timestamp())}" if nxt else "the next time you press Run now"
-            return banner(f"The last run was interrupted around {fmt_ts(r['ended'])} (app closed or PC restarted). "
+            return banner(f"The last scan was interrupted around {fmt_ts(r['ended'])} (app closed or PC restarted). "
                           f"Progress is saved; it carries on {when}."
                           f"{left_txt}", "warn")
         return None             # a run in progress: the run panel below shows it
@@ -404,8 +406,9 @@ class DashboardPage(QWidget):
             h.addWidget(bl, 1)
             self.brake_shown = b            # what Release brake releases: never a newer brake you haven't seen
             show = QPushButton("Show the files")
-            show.setToolTip("The files it's about, on the Files page")
             target = brake_files_target(b)
+            show.setToolTip("The files flagged for this kind of error, on the Files page"
+                            if target.startswith("files:search:") else "The corrupt files, on the Files page")
             show.clicked.connect(lambda _=False, t=target: self.navigate.emit(t))
             rel = QPushButton("Release brake")
             rel.clicked.connect(lambda: self.on_release_brake and self.on_release_brake())
@@ -500,4 +503,4 @@ class DashboardPage(QWidget):
                      for k, v in n.items() if v]
             self.drive_lbl.setText(f"{len(drives)} disks, checked {fmt_ts(drives[0]['at'])}<br>" + "&nbsp;&nbsp; ".join(items))
         else:
-            self.drive_lbl.setText("No drive check yet. Runs check drive health first, or use Drives > Check now.")
+            self.drive_lbl.setText("No drive check yet. Each scan checks drive health first, or use Drives > Check now.")

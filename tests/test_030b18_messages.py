@@ -66,6 +66,16 @@ class TestSetupCheck(_HomeCase):
         s["smart"]["enabled"] = False
         self.assertIn("replacements carry on (drive checks are switched off", text())
 
+    def test_report_mode_tip_reads_as_text(self):
+        s = settings.load()
+        s["mode"] = "report"
+        for n, want in ((3, "3 corrupt files are waiting. Switch Mode to Auto-replace to have them replaced."),
+                        (1, "1 corrupt file is waiting. Switch Mode to Auto-replace to have it replaced.")):
+            texts = [f["text"] for f in self._found(s, {"counts": {"corrupt": n}, "runs": [], "drives": []},
+                                                    check_task=False)]
+            self.assertIn(want, texts)
+            self.assertFalse(any("{" in t or "}" in t for t in texts))     # no code left in any finding
+
     def test_drive_notices_leave_out_the_raw_readings(self):
         s = settings.load()
         s["smart"]["enabled"] = True
@@ -207,8 +217,50 @@ class TestButtonsGoToTheCause(unittest.TestCase):
             self.assertEqual([r["path"] for r in fp.model.rows], ["C:\\x\\b.mkv"])
             w.go_to("files:corrupt")
             self.assertEqual((fp.filter.currentText(), fp.search.text()), ("Corrupt", ""))
+            loads = []
+            real = fp.reload
+            fp.reload = lambda: (loads.append(1), real())[1]
+            w.go_to("dashboard")
+            loads.clear()
+            w.go_to("files:bitrot")                    # from another page: loaded once
+            self.assertEqual(len(loads), 1)
+            loads.clear()
+            w.go_to("files:corrupt")                   # already open: loaded once
+            self.assertEqual(len(loads), 1)
+            self.assertEqual(fp.filter.currentText(), "Corrupt")
         finally:
             self._done(w)
+
+    def test_release_brake_releases_only_the_brake_that_was_shown(self):
+        w = self._window()
+        try:
+            engine.set_brake("2026-12-12 11:40 Safety brake: 49 new corrupt files in one run (more than 25). "
+                             "Check your drives, then release the brake.\n")
+            w.go_to("dashboard")
+            w.refresh_current()                        # the notice shows brake A
+            newer = ("2026-12-12 11:41 Safety brake: 5 files flagged only for the same error message: a damaged "
+                     "batch or a checking problem. Look at a few of them, then release the brake.\n"
+                     "signature: newer kind\n")
+            engine.set_brake(newer)                    # brake B comes on before you click
+            with mock.patch.object(self.gapp, "confirm", return_value=True), mock.patch.object(self.gapp, "info"):
+                w.release_brake()
+            self.assertEqual(engine.brake_text(), newer)              # still on: you hadn't seen it
+            self.assertNotIn("newer kind", engine.brake_acknowledged())
+            w.refresh_current()                        # now it's shown: released
+            with mock.patch.object(self.gapp, "confirm", return_value=True), mock.patch.object(self.gapp, "info"):
+                w.release_brake()
+            self.assertEqual(engine.brake_message(), "")
+            self.assertIn("newer kind", engine.brake_acknowledged())
+        finally:
+            engine.release_brake()
+            self._done(w)
+
+    def test_the_brake_tooltip_is_never_markup(self):
+        from framemedic.gui.page_dashboard import brake_banner_tip
+        tip = brake_banner_tip("2026-12-12 11:40 Safety brake: 5 files flagged only for the same error message.\n"
+                               "signature: <a href='x'>click</a> & more\n")
+        self.assertIn("&lt;a href=&#x27;x&#x27;&gt;click&lt;/a&gt; &amp; more", tip)
+        self.assertTrue(tip.startswith("<p>"))
 
     def test_a_scan_that_cant_start_offers_to_go_there(self):
         w = self._window()
@@ -219,6 +271,12 @@ class TestButtonsGoToTheCause(unittest.TestCase):
                 w.on_fail("ffmpeg and ffprobe weren't found.")
             self.assertEqual(ask.call_args[0][3], "Open Tools")
             go.assert_called_once_with("settings:tools")
+            w.hide()                                   # closed to the notification area, started from the tray
+            w.worker = mock.Mock(fail_page="connections", isRunning=mock.Mock(return_value=False))
+            with mock.patch.object(self.gapp, "error_with_action", return_value=True), \
+                    mock.patch.object(w, "show_window") as shown, mock.patch.object(w, "go_to"):
+                w.on_fail("No library folders yet.")
+            shown.assert_called_once()                 # the page it opens is on screen
             w.worker = mock.Mock(fail_page=None, isRunning=mock.Mock(return_value=False))
             with mock.patch.object(self.gapp, "error") as err, mock.patch.object(w, "go_to") as go:
                 w.on_fail("something else")

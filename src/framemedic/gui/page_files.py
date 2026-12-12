@@ -228,14 +228,14 @@ class FilesPage(QWidget):
         self.btns["recheck"].setToolTip("" if can["recheck"] or not n else "Already queued for the next run")
         self.btns["replace"].setToolTip("" if can["replace"] or not n else "Already queued or being replaced")
 
-    def show_view(self, view: str):
+    def show_view(self, view: str, load: bool = True):
         """Show the files a notice is about: "bitrot" (silent corruption), "corrupt", or "search:<text>" (flagged
         files whose path or problem contains it)."""
         names = [n for n, _ in FILTERS]
         if view == "corrupt":
             idx, text = names.index("Corrupt"), ""
         elif view == "bitrot":
-            idx, text = names.index("Flagged (corrupt + suspect)"), "bitrot"
+            idx, text = names.index("Everything"), "silent corruption (bitrot)"     # (the checksum note's words)
         elif view.startswith("search:"):
             idx, text = names.index("Flagged (corrupt + suspect)"), view[len("search:"):]
         else:
@@ -246,7 +246,8 @@ class FilesPage(QWidget):
         self.search.blockSignals(True)
         self.search.setText(text)
         self.search.blockSignals(False)
-        self.reload()
+        if load:
+            self.reload()
 
     def reload(self):
         con = self.get_con()
