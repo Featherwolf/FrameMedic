@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+**Fixed**
+- A library folder that holds the quarantine folder is scanned again (without the quarantine folder), and the
+  Dashboard asks you to move the quarantine folder out of it.
+
 ## 0.3.0
 
 **After updating, confirm your saved keys once:** Connections > *Confirm addresses* (or

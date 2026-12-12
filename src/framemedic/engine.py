@@ -169,11 +169,17 @@ def sync_inventory(con, ctx: Context) -> dict:
     t0 = now()
     offline = []
     for root in cfg["general"]["roots"]:
-        why = settings_mod.folder_overlap({"connections": [], "folders": [], "replace": cfg["replace"]}, root)
+        q_cfg = {"connections": [], "folders": [], "replace": cfg["replace"]}
+        why = settings_mod.library_problem(q_cfg, root)
         if why:
             offline.append(root)
             log.warning("library folder %d isn't scanned: %s", _root_no(cfg, root), why)
             continue
+        if settings_mod.holds_quarantine(q_cfg, root):
+            # scanned without the quarantine folder (walk_roots leaves it out); the Dashboard asks to move it
+            log.warning("library folder %d holds the quarantine folder: it's scanned without it, but Sonarr/Radarr "
+                        "can see what's quarantined there; choose a quarantine folder outside every library",
+                        _root_no(cfg, root))
         try:
             with os.scandir(root) as it:
                 empty = not any(True for _ in it)
