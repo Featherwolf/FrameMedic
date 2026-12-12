@@ -66,6 +66,18 @@ class TestSetupCheck(_HomeCase):
         s["smart"]["enabled"] = False
         self.assertIn("replacements carry on (drive checks are switched off", text())
 
+    def test_drive_notices_leave_out_the_raw_readings(self):
+        s = settings.load()
+        s["smart"]["enabled"] = True
+        drives = [{"status": "warning", "model": "Disk W", "disk": "Disk 2",
+                   "detail": "8 reallocated sectors [14.6 TB, 38 C, 22,871 h on; smartctl]"},
+                  {"status": "failing", "model": "Disk F", "disk": "Disk 3", "detail": "SMART FAILED [4 TB; smartctl]"}]
+        texts = [f["text"] for f in self._found(s, {"counts": {}, "runs": [], "drives": drives}, check_task=False)
+                 if "Disk " in f["text"]]
+        self.assertIn("Drive Disk W needs watching: 8 reallocated sectors. Back up what's on it.", texts)
+        self.assertTrue(any(t.startswith("Drive Disk F reports it's failing (SMART FAILED). Back it up;") for t in texts))
+        self.assertFalse(any("[" in t for t in texts))
+
     def test_findings_name_the_settings_section_where_the_cause_is_set(self):
         s = settings.load()
         s["checks"]["hwaccel"] = ""
