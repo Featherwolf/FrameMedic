@@ -207,7 +207,10 @@ class TestRunWritesIt(_HomeCase):
                 until = time.time() + 6
                 while time.time() < until:             # the run's loop records the files being checked
                     d = live.read() or {}
-                    if any(a["path"] == path for a in d.get("active") or []):
+                    # the check reads the held file by Windows' own path for it, which can be spelled differently
+                    # (a short 8.3 folder name, as on the build machine): compare the files, not the spelling
+                    if any(os.path.exists(a["path"]) and os.path.samefile(a["path"], path)
+                           for a in d.get("active") or []):
                         seen.update(d)
                         break
                     time.sleep(0.1)
