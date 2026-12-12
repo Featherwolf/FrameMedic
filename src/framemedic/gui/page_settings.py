@@ -257,6 +257,7 @@ class SettingsPage(QWidget):
 
         # --- where quarantined files go
         g = Section("Quarantine")
+        self.sections["Quarantine"] = g
         self.q_drive = QRadioButton("A folder at the top of each library's drive")
         self.q_folder = QRadioButton("One folder I choose")
         self.q_group = QButtonGroup(self)

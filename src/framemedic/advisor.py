@@ -114,6 +114,9 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
             add("problem", f"{c['name']}: {what} can't be reached from this PC ({', '.join(missing)}). Is the drive "
                            "offline, or is the folder at another path on this PC (set under Connections)?",
                 "connections")
+    for root in settings_mod.libraries_holding_quarantine(s):
+        add("problem", f"The quarantine folder is inside the library folder {root}, where Sonarr/Radarr can see "
+                       "what's quarantined. Choose a quarantine folder outside every library.", "settings:Quarantine")
     old = [] if demo else credstore.unconfirmed(s)
     if old:
         add("problem", "Confirm the addresses of keys saved by an older version (" +

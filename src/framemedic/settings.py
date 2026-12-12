@@ -343,6 +343,32 @@ def folder_overlap(s: dict, path: str, skip_conn: str | None = None) -> str | No
         d = parent
 
 
+def holds_quarantine(s: dict, path: str) -> bool:
+    """The chosen quarantine folder is inside this folder (not the folder itself). Such a library folder is
+    scanned without the quarantine folder, but Sonarr/Radarr can see what's quarantined there."""
+    rc = s["replace"]
+    if rc.get("quarantine_location") != "folder" or not rc.get("quarantine_folder"):
+        return False
+    q, p = _real(rc["quarantine_folder"]), _real(path)
+    return q != p and _inside(q, p)
+
+
+def library_problem(s: dict, path: str) -> str | None:
+    """Why a library folder can't be scanned at all, or None: it is, or is inside, a quarantine folder. One that
+    only holds the quarantine folder is scanned without it (see holds_quarantine)."""
+    rc = s["replace"]
+    if rc.get("quarantine_location") == "folder" and rc.get("quarantine_folder") and \
+            _inside(_real(path), _real(rc["quarantine_folder"])):
+        return "It's inside the quarantine folder."
+    return folder_overlap({"connections": [], "folders": [], "replace": {**rc, "quarantine_location": "drive"}},
+                          path)
+
+
+def libraries_holding_quarantine(s: dict) -> list[str]:
+    """The library folders the chosen quarantine folder is inside of."""
+    return [r for r in library_roots(s) if holds_quarantine(s, r)]
+
+
 def in_quarantine(s: dict, path: str) -> bool:
     """Is this path inside a FrameMedic quarantine folder (a drive's, the chosen one, or any marked one)?"""
     rc = s["replace"]

@@ -747,6 +747,8 @@ class MainWindow(QMainWindow):
             out.setdefault(page, []).append(why)
         if not settings_mod.library_roots(s):
             flag("connections", "No library folders yet")
+        if settings_mod.libraries_holding_quarantine(s):
+            flag("settings", "The quarantine folder is inside a library folder")
         for r in health.failing(s, self.health):
             flag("connections", f"Can't reach {r['name']}")
             if r["kind"] not in ("plex", "jellyfin", "emby"):        # media servers don't replace anything
