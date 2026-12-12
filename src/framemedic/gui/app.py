@@ -760,6 +760,11 @@ class MainWindow(QMainWindow):
             n = con.execute("SELECT COUNT(*) FROM actions WHERE status='needs_attention'").fetchone()[0]
             if n:
                 flag("replacements", f"{n} replacement(s) need attention")
+            import time as _time
+            n = con.execute("SELECT COUNT(*) FROM actions WHERE wait_kind='confirm' AND wait_since < ?",
+                            (_time.time() - 86400,)).fetchone()[0]
+            if n:
+                flag("replacements", f"Sonarr/Radarr couldn't confirm {n} replacement(s) for over a day")
             from ..reports import BITROT_SQL
             bit = con.execute(BITROT_SQL).fetchone()[0]
             if bit:

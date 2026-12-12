@@ -44,7 +44,9 @@ _MIGRATIONS = {
     "actions": [("arrival_seq", "INTEGER"), ("verified_proof", "TEXT"), ("verified_seq", "INTEGER"), ("stage", "TEXT"), ("arrived_at", "REAL"), ("verified_at", "REAL"), ("delete_requested", "REAL"),
                 ("verified_size", "INTEGER"), ("verified_mtime", "REAL"), ("delete_risk_ok", "INTEGER"),
                 ("verified_qid", "TEXT"), ("quarantine_qid", "TEXT"), ("auto_attempt", "REAL"), ("delete_qid", "TEXT"),
-                ("imported", "INTEGER"), ("note_hash", "TEXT")],
+                ("imported", "INTEGER"), ("note_hash", "TEXT"),
+                # why it's waiting, or its original is kept (shown on the Replacements page; 0.3.1 on)
+                ("wait_reason", "TEXT"), ("wait_kind", "TEXT"), ("wait_since", "REAL")],
     "junk": [("file_id", "TEXT")],
     "files": [("hash", "TEXT"), ("hash_at", "REAL"), ("hash_status", "TEXT"), ("hash_detail", "TEXT"),
               ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT"),
@@ -285,7 +287,7 @@ def _repair_v16(con) -> None:
 
 # never copied from another database: they record what was done on this PC
 LOCAL_ONLY = {"local_deep_at", "local_deep_qid", "local_deep_seq", "local_deep_proof", "arrival_seq",
-              "verified_proof", "verified_seq"}
+              "verified_proof", "verified_seq", "wait_reason", "wait_kind", "wait_since"}
 
 
 def check_proof(seq, qid, status) -> str:

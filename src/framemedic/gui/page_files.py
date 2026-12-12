@@ -25,8 +25,11 @@ def scheduled_text(r: dict) -> str:
     """What's lined up for this file, so it's clear a request was taken (and isn't made twice)."""
     a = r.get("action")
     if a:
+        if a == "imported_pause" and r.get("override") == "replace":
+            return "Replace queued"                  # (you asked: the imported pause doesn't hold it back)
         return {"pending": "Replacing", "replaced": "Checking new copy", "in_progress": "Replacing",
-                "needs_attention": "Needs attention", "failed": "Replace failed"}.get(a, "Replacing")
+                "needs_attention": "Needs attention", "failed": "Replace failed",
+                "imported_pause": "Paused (imported history)"}.get(a, "Replacing")
     if r.get("queued") == "recheck":
         return "Check queued"
     if r.get("queued") == "rechecking":
@@ -43,7 +46,9 @@ SCHEDULED_TIP = {"Check queued": "Will be checked again at the start of the next
                  "Replace queued": "Will be replaced on the next run (Auto-replace mode)",
                  "Replacing": "Sonarr/Radarr are getting a new copy",
                  "Checking new copy": "The new copy arrived; it's checked on the next run",
-                 "Marked fine": "You marked this file as fine; it won't be replaced"}
+                 "Marked fine": "You marked this file as fine; it won't be replaced",
+                 "Paused (imported history)": "An imported database lists an unfinished replacement of this file, so "
+                                              "it isn't replaced automatically. Replace on next run goes ahead."}
 
 
 class FilesModel(QAbstractTableModel):
@@ -265,9 +270,10 @@ class FilesPage(QWidget):
                          "OR hash_detail LIKE ?)")
             params += [f"%{q}%"] * 5
         sql = "SELECT * FROM files" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY mtime DESC LIMIT 50000"
-        open_acts = {a["pkey"]: a["status"] for a in con.execute(
-            "SELECT pkey, status FROM actions WHERE status IN ('pending','in_progress','replaced','needs_attention') "
-            "ORDER BY id")}
+        open_acts = {a["pkey"]: ("imported_pause" if a["imported"] and a["status"] == "needs_attention"
+                                 else a["status"]) for a in con.execute(
+            "SELECT pkey, status, imported FROM actions WHERE status IN ('pending','in_progress','replaced',"
+            "'needs_attention') ORDER BY id")}
         rows = []
         for r in con.execute(sql, params):
             rows.append({"pkey": r["pkey"], "verdict": r["verdict"], "path": r["path"], "size": r["size"],
