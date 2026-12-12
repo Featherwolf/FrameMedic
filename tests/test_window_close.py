@@ -120,7 +120,7 @@ class TestWindowClose(unittest.TestCase):
         self.addCleanup(self._done, w)                  # even if an assertion fails
         w.update_glance()
         lines = w.side_status.lines()
-        self.assertEqual(lines[0], "Run")
+        self.assertEqual(lines[0], "Scan")
         i = lines.index("Connections")
         self.assertEqual(lines[i + 1:i + 6], ["Sonarr", r"D:\TV", r"E:\Kids", "Radarr", r"D:\Movies"])
         self.assertEqual(lines[i + 6], "Drives")

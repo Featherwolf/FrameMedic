@@ -45,7 +45,7 @@ def cmd_run(a):
     from .proc import hold_app_mutex
     hold_app_mutex()
     ctx = _ctx()
-    # what the scheduled task starts (`run` as it is) shows as the nightly run; anything else as a command line
+    # what the scheduled task starts (`run` as it is) shows as the scheduled scan; anything else as a manual one
     ctx.started_by = "task" if not (a.report_only or a.minutes or a.ignore_hours or a.quick or a.sample is not None
                                     or a.only != "full") else "command"
     from .proc import lower_own_priority
@@ -155,7 +155,12 @@ def cmd_recheck(a):
 
 
 def cmd_unbrake(a):
-    if not engine.brake_message():
+    try:
+        on = bool(engine.brake_message())
+    except OSError as e:
+        print(f"couldn't read the safety brake ({e.strerror or e}); try again")
+        return
+    if not on:
         print("the safety brake is not set")
     elif engine.release_brake():
         print("safety brake released")

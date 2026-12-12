@@ -107,8 +107,8 @@ SPEC = {
          "until you've looked and released it. Recommended.", None),
         ("replace", "abort_if_new_corrupt_over", "int", "New corrupt files in one run", "More usually means a drive problem. Replacements pause until you release the brake.", (1, 100000)),
         ("replace", "brake_same_message_files", "int", "Files failing the same way",
-         "This many files flagged only for the same kind of error message is more likely a checking problem than "
-         "damage.", (2, 100000)),
+         "This many files flagged only for the same kind of error message: a damaged batch, or a checking problem. "
+         "Replacements pause until you've looked at a few and released the brake.", (2, 100000)),
         ("smart", "pause_replacements_if_failing", "bool", "Pause replacements while a disk reports failing", "A failing disk can make good files look corrupt.", None),
     ],
     "Report broken download": [
@@ -119,7 +119,7 @@ SPEC = {
     # --- Integrity: the library and the drives over time
     "Silent corruption (checksums)": CHECKSUMS,
     "Drive health": [
-        ("smart", "enabled", "bool", "Check drive health at the start of each run", "Uses smartctl, or Windows' own disk health without it.", None),
+        ("smart", "enabled", "bool", "Check drive health at the start of each scan", "Uses smartctl, or Windows' own disk health without it.", None),
     ],
     "Junk & leftovers": JUNK,
     # --- App: the window, updates and tools
@@ -283,8 +283,8 @@ class SettingsPage(QWidget):
         # --- Tools
         g = Section("Tools")
         self.tools_group = g
-        note = QLabel("Required: <a href='https://ffmpeg.org/download.html'>FFmpeg</a> and "
-                      "<a href='https://www.smartmontools.org/wiki/Download'>smartmontools</a>. "
+        note = QLabel("Required: <a href='https://ffmpeg.org/download.html'>FFmpeg</a>. For full drive health "
+                      "readings: <a href='https://www.smartmontools.org/wiki/Download'>smartmontools</a>. "
                       "Leave a box empty to find it automatically.")
         note.setWordWrap(True)
         note.setObjectName("muted")
@@ -555,7 +555,9 @@ class SettingsPage(QWidget):
                     lines.append(f"<span style='color:{ok}'>\u2713</span> Using {r['path']} ({where})"
                                  + (f"<br>{r['version']}" if r["version"] else ""))
                 else:
-                    lines.append(f"<span style='color:{bad}'>\u2717 Not found: required.</span> Install it, or "
+                    need = ("required" if name in ("ffmpeg", "ffprobe") else
+                            "needed for full drive health readings (Windows' basic disk health works without it)")
+                    lines.append(f"<span style='color:{bad}'>\u2717 Not found: {need}.</span> Install it, or "
                                  "enter where it is.")
                 st.setTextFormat(Qt.RichText)
                 st.setText("<br>".join(lines))
@@ -679,7 +681,7 @@ class SettingsPage(QWidget):
         s = self.collect()
         if s["thresholds"]["deep_errors_suspect"] > s["thresholds"]["deep_errors_corrupt"]:
             error(self, "Settings", "'Decode errors that mean suspect' can't be more than 'Decode errors that mean "
-                                    "corrupt' (Settings > Checks > Tolerances). Nothing was saved.")
+                                    "corrupt' (Settings > Checks > Tolerances (advanced)). Nothing was saved.")
             return
         if s["replace"]["quarantine_location"] == "folder":
             why = settings_mod.quarantine_folder_problem(s, s["replace"]["quarantine_folder"])

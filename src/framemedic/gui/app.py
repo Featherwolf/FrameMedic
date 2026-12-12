@@ -97,7 +97,7 @@ class MainWindow(QMainWindow):
         m = QMenu(self.run_btn)
         m.addSection("What to run now")
         for label, only, tip in (
-                ("Full run", "full", "Quick checks, deep checks and checksums, then replacements"),
+                ("Full scan", "full", "Quick checks, deep checks and checksums, then replacements"),
                 ("Quick checks only", "quick", "Does each file open, with video and a real length? Fast."),
                 ("Deep checks only", "deep", "Decode samples of files already quick-checked"),
                 ("Checksums only", "checksums", "Take and re-verify checksums (silent corruption)")):
@@ -106,9 +106,9 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("Sample: 200 random files (report only)",
                     lambda: self.start_scan(True, sample=200, respect_hours=False))
-        m.addAction("Full run, report only (no replacements)",
+        m.addAction("Full scan, report only (no replacements)",
                     lambda: self.start_scan(report_only=True, respect_hours=False))
-        m.addAction("Full run, stopping at the end of active hours", lambda: self.start_scan(respect_hours=True))
+        m.addAction("Full scan, stopping at the end of active hours", lambda: self.start_scan(respect_hours=True))
         m.setToolTipsVisible(True)
         self.run_btn.clicked.connect(self.run_clicked)
         self.run_menu = QPushButton("")
@@ -237,13 +237,16 @@ class MainWindow(QMainWindow):
         if page == "about":                                   # the last item, after the pages
             self.nav.setCurrentRow(self.nav.count() - 1)
             return
+        was = self.stack.currentWidget()
+        if page == "files" and section:
+            self.pages["files"].show_view(section, load=False)   # (loads once, when the page opens)
         self.nav.setCurrentRow([p[0] for p in PAGES].index(page))
         if page == "settings" and section == "tools":
             QTimer.singleShot(50, self.pages["settings"].focus_tools)
         elif page == "settings" and section:
             QTimer.singleShot(50, lambda: self.pages["settings"].focus_section(section))
-        elif page == "files" and section:
-            self.pages["files"].show_view(section)
+        elif page == "files" and section and was is self.pages["files"]:
+            self.pages["files"].reload()             # (it was open already: opening it didn't reload it)
 
     def ctx(self):
         if self._ctx is None:
@@ -570,10 +573,11 @@ class MainWindow(QMainWindow):
     def on_fail(self, msg):
         page = getattr(self.worker, "fail_page", None)
         self._end_scan()
-        self.phase.setText("The scan couldn't start" if page else "The scan failed")
+        self.phase.setText("The scan couldn't go ahead" if page else "The scan failed")
         label = {"settings:tools": "Open Tools", "connections": "Open Connections"}.get(page)
         if label:
             if error_with_action(self, "Scan", msg, label):
+                self.show_window()           # (it may be in the notification area: the tray's Run now)
                 self.go_to(page)
         else:
             error(self, "Scan", msg)
@@ -582,7 +586,7 @@ class MainWindow(QMainWindow):
         # the brake the notice showed: if a newer one has come on since, releasing is refused (it stays on)
         shown = self.pages["dashboard"].brake_shown or engine.brake_text()
         if confirm(self, "Release the safety brake", "Release the brake and let replacements and automatic "
-                                                      "deletions resume on the next run? Only do this once you've "
+                                                      "deletions resume on the next scan? Only do this once you've "
                                                       "checked the drives and the flagged files.", "Release"):
             if not engine.release_brake(reviewed=shown) and engine.brake_message():
                 info(self, "Safety brake", "The brake changed while you were deciding (a newer one was set), so it "
@@ -805,7 +809,7 @@ class MainWindow(QMainWindow):
         if not force and _t.monotonic() - self._glance_at < 2:
             return
         self._glance_at = _t.monotonic()
-        rows: list[tuple] = [("header", "Run")]
+        rows: list[tuple] = [("header", "Scan")]
         mine = bool(self.worker and self.worker.isRunning())
         if mine:
             rows.append(("item", self._run_text or "Scanning", "busy", "A scan is running", 0))

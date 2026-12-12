@@ -246,7 +246,7 @@ class UpdateDialog(QDialog):
         self.title.setText("Stopping the scan")
         self.text.setText("Waiting for the checks in progress to finish (the scan's progress is saved). FrameMedic "
                           f"{self.info['version']} installs as soon as the scan has stopped. If you choose "
-                          "Don't install, the scan still stops; it carries on with the next run.")
+                          "Don't install, the scan still stops; it carries on with the next scan.")
         self.stack.setCurrentIndex(2)
         self.bar.setRange(0, 0)
         self._set_buttons(("Don't install", self.reject, False))

@@ -73,10 +73,16 @@ class TestBrakeView(_Home):
         self.assertTrue(engine.release_brake(reviewed=text))
 
     def test_a_new_same_error_brake_is_still_released_and_accepted(self):
-        text = (f"{dt.datetime.now():%Y-%m-%d %H:%M} Safety brake: 5 files flagged only for the same error message, "
-                f"more likely a checking problem than damage. Look at a few of them, then release the brake.\n"
-                f"signature: {SIG}\n")
-        engine.set_brake(text)
+        # the brake as signature_brake writes it, from files flagged only for the same kind of error
+        con = mock.Mock()
+        detail = "12 decode errors e.g. [matroska,webm @ 0x1] Element at 0x2 ending at 0x3 exceeds containing master element ending at 0x4"
+        con.execute.return_value.fetchall.return_value = [{"pkey": str(i), "deep_detail": detail} for i in range(5)]
+        s = settings.load()
+        ctx = mock.Mock(cfg={"replace": {**s["replace"], "brake_enabled": True, "brake_same_message_files": 3}})
+        self.assertTrue(engine.signature_brake(con, ctx))
+        text = engine.brake_text()
+        self.assertIn("signature: " + SIG, text)
+        self.assertNotIn("more likely a checking problem", text)
         v = engine.brake_view(engine.brake_text())
         self.assertEqual((v["error"], v["kind"]), (SIG, "same"))
         self.assertTrue(engine.release_brake(reviewed=engine.brake_text()))

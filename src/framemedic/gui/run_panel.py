@@ -19,7 +19,7 @@ from .widgets import Card
 
 STALE_AFTER = 120          # seconds without news from the run before the panel says so
 
-KIND = {"full": "Full run", "quick": "Quick checks only", "deep": "Deep checks only", "checksums": "Checksums only"}
+KIND = {"full": "Full scan", "quick": "Quick checks only", "deep": "Deep checks only", "checksums": "Checksums only"}
 WHO = {"task": "Scheduled scan", "window": "Manual scan", "command": "Manual scan"}   # by who started it
 
 
@@ -130,7 +130,7 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0, m
     now = time.time() if now is None else now
     if not snap:
         return {"title": WHO["window"] if mine else "Scan in progress",
-                "sub": "Starting..." if mine else "Details aren't available for this run (it may have been "
+                "sub": "Starting..." if mine else "Details aren't available for this scan (it may have been "
                                                   "started by another version of FrameMedic).",
                 "right": "", "stages": [], "step_text": "Starting" if mine else "Working", "step_frac": None,
                 "overall_text": "", "overall_frac": None,
@@ -206,7 +206,7 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0, m
         activity = detail if detail and detail != label and total else ""
     if stale:
         activity = (activity + "  ·  " if activity else "") + \
-            f"no update from the run since {_clock(snap['updated'])}"
+            f"no update from the scan since {_clock(snap['updated'])}"
 
     c = snap.get("counts") or {}
     found = [_n(_num(c.get("probed")), "quick check"), _n(_num(c.get("deep")), "deep check")]
@@ -219,7 +219,7 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0, m
     return {"title": WHO.get(snap.get("by"), "Scan in progress"), "sub": sub, "right": right, "stages": strip,
             "step_text": step_text, "step_frac": step_frac, "overall_text": overall_text,
             "overall_frac": overall_frac, "activity": activity, "activity_tip": tip,
-            "counts": "So far in this run: " + "  ·  ".join(found), "stale": stale}
+            "counts": "So far in this scan: " + "  ·  ".join(found), "stale": stale}
 
 
 class ElidedLabel(QLabel):

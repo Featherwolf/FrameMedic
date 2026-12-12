@@ -185,8 +185,9 @@ def sync_inventory(con, ctx: Context) -> dict:
                         "Connections lists them in order)", _root_no(cfg, root),
                         "not reachable" if empty is None else "empty")
     if offline and len(offline) == len(cfg["general"]["roots"]):
-        raise SetupError(f"None of the {len(offline)} library folders can be reached. Are the drives online, and are "
-                         "the folders still at the paths set under Connections?", "connections")
+        what = "The library folder can't" if len(offline) == 1 else f"None of the {len(offline)} library folders can"
+        raise SetupError(f"{what} be reached. Are the drives online, and are the folders still at the paths set under "
+                         "Connections?", "connections")
     if offline:
         cfg = {**cfg, "general": {**cfg["general"],
                                   "roots": {r: c for r, c in cfg["general"]["roots"].items() if r not in offline}}}
@@ -2249,8 +2250,8 @@ def signature(detail: str | None) -> str:
 
 def signature_brake(con, ctx: Context) -> str:
     """Before anything is replaced: if enough files (3 by default) are flagged only for error messages and the
-    messages are the same kind, that's far more likely a checking problem than damage. Put on the safety brake
-    (once per kind of message: releasing the brake accepts that kind)."""
+    messages are the same kind, that can be a checking problem as well as a damaged batch of files, so a person
+    looks first. Put on the safety brake (once per kind of message: releasing the brake accepts that kind)."""
     if not brake_on(ctx):
         return ""
     need = max(2, int(ctx.cfg["replace"].get("brake_same_message_files", 3) or 3))
@@ -2835,7 +2836,8 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
     sched = ctx.cfg["schedule"]
     proc.ABORT.clear()
     if proc.setup_running():
-        raise SetupError("FrameMedic is being installed or updated; the run will start next time.")
+        raise SetupError("FrameMedic is being installed or updated: try again once that's done (the scheduled scan "
+                         "starts as usual).")
     with RunLock(wait=5):
         clear_stop_request(older_than=now())    # one from before this run held the lock is stale; a later one stops it
         con = store.connect()

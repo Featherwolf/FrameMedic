@@ -112,7 +112,7 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
         if missing:
             what = "its library folder" if len(missing) == 1 else f"{len(missing)} of its library folders"
             add("problem", f"{c['name']}: {what} can't be reached from this PC ({', '.join(missing)}). Is the drive "
-                           "offline, or is the folder at another path on this PC? Set it under Connections.",
+                           "offline, or is the folder at another path on this PC (set under Connections)?",
                 "connections")
     old = [] if demo else credstore.unconfirmed(s)
     if old:
@@ -199,7 +199,7 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
     corrupt = (summary.get("counts") or {}).get("corrupt", 0)
     if s["mode"] != "replace" and corrupt and conns:
         add_tip("report_mode", f"{corrupt:,} corrupt file{'s are' if corrupt != 1 else ' is'} waiting. Switch Mode to "
-                "Auto-replace to have {'them' if corrupt != 1 else 'it'} replaced.", "settings:Mode")
+                f"Auto-replace to have {'them' if corrupt != 1 else 'it'} replaced.", "settings:Mode")
     # --- optional features
     if not any(s.get(k, {}).get("enabled") for k in ("plex", "jellyfin", "emby")):
         add_tip("plex_off", "Connect Plex, Jellyfin or Emby to check the files it couldn't read first, and to pause "
