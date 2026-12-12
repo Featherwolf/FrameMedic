@@ -243,6 +243,24 @@ def pid_alive(pid) -> bool:
     return not ok or code.value == 259                   # STILL_ACTIVE
 
 
+def process_started(pid) -> float | None:
+    """When the process with this ID started (seconds since 1970), or None if Windows can't say."""
+    if os.name != "nt" or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = ctypes.c_void_p
+    h = k32.OpenProcess(0x1000, False, pid)              # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        ft = [ctypes.c_ulonglong() for _ in range(4)]    # creation, exit, kernel, user (FILETIME)
+        if not k32.GetProcessTimes(ctypes.c_void_p(h), *[ctypes.byref(x) for x in ft]):
+            return None
+        return ft[0].value / 1e7 - 11644473600            # 100-ns ticks since 1601 -> Unix time
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(h))
+
+
 def interactive_desktop() -> bool:
     """True when this process can show things on the user's desktop (a normal log-on session). False for a
     task that runs while nobody is logged in: creating windows there must be avoided."""

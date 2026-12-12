@@ -221,8 +221,9 @@ class UpdateDialog(QDialog):
     def _scan_in_the_way(self):
         self.title.setText("A scan is running")
         self.stack.setCurrentIndex(0)
-        msg = ("A scan is running (the nightly run, or one started here), so FrameMedic can't be updated right "
-               "now. Stopping it is safe: its progress is saved and it carries on with the next run.")
+        msg = ("A scan is running (the nightly run, one started here or from a command line), so FrameMedic can't "
+               "be updated right now. Stopping it is safe: its progress is saved and it carries on with the next "
+               "run.")
         if self.stop_scan is None:
             self.text.setText(msg + " Stop it, then install.")
             self._set_buttons(("Close", self.reject, True))
@@ -240,8 +241,8 @@ class UpdateDialog(QDialog):
             self._error(f"Couldn't stop the scan: {e}")
             return
         if asked is False and self.scan_running():
-            self._error("Couldn't ask the scan to stop, so nothing was installed. Stop it with Stop in the sidebar, "
-                        "then install.")
+            self._error("Couldn't ask the scan to stop, so nothing was installed. If a scan is running, stop it "
+                        "with Stop, then install.")
             return
         self.title.setText("Stopping the scan")
         self.text.setText("Waiting for the checks in progress to finish (the scan's progress is saved). FrameMedic "
@@ -261,13 +262,17 @@ class UpdateDialog(QDialog):
         if self.scan_running():
             if self._waited >= 60 * self.STOP_WAIT_MINUTES:
                 self._stop_waiting(close=False)
-                self._error(f"The scan hasn't stopped after {self.STOP_WAIT_MINUTES} minutes, so nothing was "
-                            "installed. Try again once it has.")
+                self._error(f"The scan hasn't stopped after {self.STOP_WAIT_MINUTES} minutes (it's still "
+                            "stopping), so nothing was installed. Try again once it has.")
                 return
             try:
-                self.stop_scan()        # a run that started meanwhile is asked too (one already stopping isn't)
+                asked = self.stop_scan()    # a run that started meanwhile is asked too (one stopping isn't)
             except Exception:
-                pass
+                asked = None
+            if asked is False and self.scan_running():
+                self._stop_waiting(close=False)
+                self._error("Couldn't ask the scan to stop, so nothing was installed. If a scan is running, stop it "
+                            "with Stop, then install.")
             return
         self._stop_waiting(close=False)
         if not self._try_install():     # another scan started in that moment
