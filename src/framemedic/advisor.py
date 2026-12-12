@@ -71,7 +71,8 @@ def s_roots(s: dict) -> list[str]:
     return list(settings_mod.library_roots(s))
 
 
-def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]:
+def findings(s: dict, ctx, summary: dict, check_task: bool = True, held_libs: list | None = None) -> list[dict]:
+    """held_libs: settings.libraries_holding_quarantine(s), when already worked out."""
     out: list[dict] = []
 
     def add(level, text, page=None):
@@ -114,9 +115,11 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
             add("problem", f"{c['name']}: {what} can't be reached from this PC ({', '.join(missing)}). Is the drive "
                            "offline, or is the folder at another path on this PC (set under Connections)?",
                 "connections")
-    for root in settings_mod.libraries_holding_quarantine(s):
-        add("problem", f"The quarantine folder is inside the library folder {root}, so nothing there is replaced. "
-                       "Choose one outside every library.", "settings:Quarantine")
+    held = settings_mod.libraries_holding_quarantine(s) if held_libs is None else held_libs
+    if held:
+        where = f"the library folder {held[0]}" if len(held) == 1 else "the library folders " + ", ".join(held)
+        add("problem", f"The quarantine folder is inside {where}, so nothing there is replaced. Choose one "
+                       "outside every library.", "settings:Quarantine")
     if summary.get("confirm_stuck"):
         add("warning", f"Sonarr/Radarr couldn't confirm {summary['confirm_stuck']} replacement(s) for over a day; "
                        "the Replacements page says why.", "replacements")

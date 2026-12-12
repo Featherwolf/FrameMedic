@@ -57,6 +57,23 @@ class TestQuarantineInsideALibrary(_HomeCase):
         self.assertFalse(any(p.lower().endswith("held.mkv") for p in paths))
         con.close()
 
+    @unittest.skipUnless(os.name == "nt", "junctions are Windows'")
+    def test_nor_through_a_junction_inside_the_library(self):
+        import _winapi
+        sub = os.path.join(self.lib, "Sub")
+        q = os.path.join(sub, "Quar")
+        self._held(q)                                    # (not marked yet)
+        self._choose_quarantine(q)
+        for name, target in (("J", sub), ("JQ", q)):     # to a folder above it, and straight to it
+            link = os.path.join(self.lib, name)
+            _winapi.CreateJunction(target, link)
+            self.addCleanup(os.rmdir, link)
+        con = store.connect()
+        engine.sync_inventory(con, engine.Context(settings.load()))
+        paths = {r[0] for r in con.execute("SELECT path FROM files")}
+        self.assertFalse(any(p.lower().endswith("held.mkv") for p in paths), paths)
+        con.close()
+
     def test_nothing_in_it_is_replaced_until_the_quarantine_folder_is_moved(self):
         from test_replace_rules import Arr
         q = os.path.join(self.lib, "Quarantine")
@@ -196,6 +213,56 @@ class TestWhyItWaits(_HomeCase):
         self.assertEqual(con.execute(reports.CONFIRM_STUCK_SQL, (100,)).fetchone()[0], 0)
         con.close()
 
+    def test_a_reason_isn_t_kept_while_deletions_aren_t_considered(self):
+        con = store.connect()
+        aid = self._action(con, status="verified", quarantine_path=os.path.join(self.lib, "q.mkv"))
+        sup = self._action(con, pkey="k0", status="superseded", quarantine_path=os.path.join(self.lib, "q0.mkv"))
+        engine._set_wait(con, self._row(con, aid), "confirm", "Kept: x.")
+        engine._set_wait(con, self._row(con, sup), "kept", "Kept: y.")
+        engine.follow_up_actions(con, engine.Context(settings.load()), purge=False)      # (Report only)
+        self.assertIsNone(self._row(con, aid)["wait_reason"])
+        self.assertIsNone(self._row(con, sup)["wait_reason"])
+        self.assertFalse(con.in_transaction)
+        # in its quarantine period (e.g. the period was raised): nothing to explain
+        con.execute("UPDATE actions SET verified_at=? WHERE id=?", (engine.now(), aid))
+        con.commit()
+        engine._set_wait(con, self._row(con, aid), "confirm", "Kept: x.")
+        engine.follow_up_actions(con, engine.Context(settings.load()))
+        self.assertIsNone(self._row(con, aid)["wait_reason"])
+        con.close()
+
+    def test_never_onto_a_status_that_has_just_changed(self):
+        con = store.connect()
+        aid = self._action(con, status="verified")
+        seen = self._row(con, aid)
+        con.execute("UPDATE actions SET status='needs_attention' WHERE id=?", (aid,))    # (meanwhile, the window)
+        con.commit()
+        engine._set_wait(con, seen, "confirm", "Kept: x.")
+        self.assertIsNone(self._row(con, aid)["wait_reason"])
+        con.close()
+
+    def test_one_replacement_is_counted_once(self):
+        from framemedic import reports
+        con = store.connect()
+        old = self._action(con, status="superseded")
+        new = self._action(con, pkey="k2", status="verified")
+        for aid in (old, new):
+            engine._set_wait(con, self._row(con, aid), "confirm", "Kept: x.")
+        con.execute("UPDATE actions SET wait_since=1")
+        con.commit()
+        self.assertEqual(con.execute(reports.CONFIRM_STUCK_SQL, (100,)).fetchone()[0], 1)
+        con.close()
+
+    def test_the_notice_has_a_button_to_replacements(self):
+        try:
+            from framemedic.gui.page_dashboard import DashboardPage
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        self.assertEqual(DashboardPage.page_button("replacements"), "Open Replacements")
+        found = advisor.findings(settings.load(), engine.Context(settings.load()),
+                                 {"confirm_stuck": 2, "counts": {}, "files": 0}, check_task=False, held_libs=[])
+        self.assertIn("replacements", [f["page"] for f in found if "couldn't confirm 2" in f["text"]])
+
     def test_another_databases_reasons_never_count(self):
         from framemedic import reports
         con = store.connect()
@@ -212,7 +279,7 @@ class TestWhyItWaits(_HomeCase):
         engine.follow_up_actions(con, engine.Context(settings.load()))
         why = con.execute("SELECT wait_reason, wait_kind FROM actions WHERE id=?", (aid,)).fetchone()
         self.assertEqual(why["wait_kind"], "kept")
-        self.assertEqual(why["wait_reason"], "Kept: no later replacement has passed its check.")
+        self.assertEqual(why["wait_reason"], "Kept: no later replacement is confirmed good right now.")
         self.assertTrue(os.path.exists(q))                       # nothing deleted: display only
         later = self._action(con, pkey="k2", status="replaced", item_key="c1:1:1", created=2.0)
         self.assertGreater(later, aid)
@@ -252,6 +319,12 @@ class TestImportedPause(unittest.TestCase):
         self.assertEqual(note_text({"imported": None, "status": "replaced", "note": "n", "wait_reason": None}), "n")
         self.assertEqual(note_text({"imported": 1, "status": "verified", "note": "n", "wait_reason": "x"}), "n")
         self.assertEqual(note_text({"imported": None, "status": "restored", "note": "n", "wait_reason": "x"}), "n")
+        self.assertEqual(note_text({"imported": None, "status": "verified", "note": "n", "wait_reason": "x",
+                                    "delete_requested": 1}), "n")                # Ready to delete asked
+        from framemedic.gui.page_replacements import status_text
+        waiting = {"imported": None, "status": "replaced", "wait_kind": "confirm", "wait_reason": "Passed its check, but x."}
+        self.assertEqual(status_text(waiting), "Downloaded")
+        self.assertEqual(status_text({**waiting, "wait_reason": None}), "Downloaded, waiting for its check")
 
 
 if __name__ == "__main__":
