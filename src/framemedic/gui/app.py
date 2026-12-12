@@ -364,9 +364,9 @@ class MainWindow(QMainWindow):
                                "a moment.")
             return
         if engine.run_active():
-            info(self, "Scan running", "Another run is going right now (usually the nightly run), so a scan can't "
-                                       "start on top of it. Stop it first (Stop in the sidebar, on the Dashboard "
-                                       "or in the notification-area menu), or wait for it to finish.")
+            info(self, "Scan running", "Another scan is going right now (usually the scheduled scan), so a new one "
+                                       "can't start on top of it. Stop it first (Stop in the sidebar, on the "
+                                       "Dashboard or in the notification-area menu), or wait for it to finish.")
             return
         self.worker = ScanWorker(report_only=report_only, sample=sample, respect_hours=respect_hours,
                                  quick_only=quick_only, only=only)
@@ -431,7 +431,7 @@ class MainWindow(QMainWindow):
             (self.worker.stop_now if now_too else self.worker.cancel)()
         elif not engine.request_stop(now_too=now_too):
             if not quiet:
-                error(self, "Stop", "Couldn't ask the run to stop (its stop request couldn't be saved in "
+                error(self, "Stop", "Couldn't ask the scan to stop (its stop request couldn't be saved in "
                                     "FrameMedic's data folder).")
             return False
         self.phase.setText("Stopping now: the checks in progress are abandoned." if now_too else
@@ -503,7 +503,7 @@ class MainWindow(QMainWindow):
 
     def _who(self, mine: bool) -> str:
         from .run_panel import who_of
-        return "the scan" if mine else who_of(getattr(self, "_run_snap", None))
+        return "the manual scan" if mine else who_of(getattr(self, "_run_snap", None))
 
     def _sync_stop_controls(self, running: bool, mine: bool | None = None):
         mine = bool(self.worker and self.worker.isRunning()) if mine is None else mine
@@ -517,7 +517,7 @@ class MainWindow(QMainWindow):
                                   "Stopping")[st])
         self.run_btn.setEnabled(not running)
         self.run_menu.setEnabled(not running)
-        self.run_btn.setToolTip("A run is going; Stop it first" if running and not mine else "")
+        self.run_btn.setToolTip("A scan is going; stop it first" if running and not mine else "")
         self._update_tray()
 
     def on_progress(self, phase, done, total, current):
@@ -800,9 +800,9 @@ class MainWindow(QMainWindow):
             from .run_panel import short_text
             snap = getattr(self, "_run_snap", None)
             rows.append(("item", short_text(snap, compact=True, stopping=self._stop_state > 0) if snap
-                         else "Run in progress", "busy",
+                         else "Scan in progress", "busy",
                          (short_text(snap) + ". " if snap else "") +
-                         "A run started outside this window (usually the nightly task); see the Dashboard", 0))
+                         "A scan started outside this window (usually the scheduled scan); see the Dashboard", 0))
         else:
             sch = settings_mod.load()["schedule"]
             if sch.get("enabled"):
@@ -1210,11 +1210,11 @@ class MainWindow(QMainWindow):
         self.tray_quick.setEnabled(not running)
         snap = getattr(self, "_run_snap", None)
         detail = short_text(snap, stopping=st > 0) if running and (snap or not mine) else ""
-        label = "Scan" if mine else title_of(snap)
-        self.tray_status.setText(f"{label}: {detail}" if detail else "")
+        label = "Manual scan" if mine else title_of(snap) if snap else ""     # (no details: "Scan in progress")
+        self.tray_status.setText(f"{label}: {detail}" if label and detail else detail)
         self.tray_status.setVisible(bool(detail))
         if text is None:
-            text = (label.lower() + (f", {detail}" if detail else "")) if running else "idle"
+            text = ", ".join(x for x in (label.lower(), detail) if x) if running else "idle"
         self.tray.setToolTip(f"{APP_NAME}: {text}"[:127])
 
     def _tray_run_or_stop(self):

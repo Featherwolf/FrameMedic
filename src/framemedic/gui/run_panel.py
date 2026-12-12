@@ -20,7 +20,7 @@ from .widgets import Card
 STALE_AFTER = 120          # seconds without news from the run before the panel says so
 
 KIND = {"full": "Full run", "quick": "Quick checks only", "deep": "Deep checks only", "checksums": "Checksums only"}
-WHO = {"task": "Nightly run", "window": "Scan started here", "command": "Run started from a command line"}
+WHO = {"task": "Scheduled scan", "window": "Manual scan", "command": "Manual scan"}   # by who started it
 
 
 def fmt_dur(secs: float) -> str:
@@ -81,20 +81,23 @@ def _n(count: int, one: str, many: str | None = None) -> str:
 
 
 def title_of(snap: dict | None) -> str:
-    """What the run is called: "Nightly run", "Scan started here", "Run started from a command line"."""
-    return WHO.get((snap or {}).get("by"), "Run")
+    """What the run is called: "Scheduled scan" (the scheduled task) or "Manual scan" (from the window or a
+    command line)."""
+    return WHO.get((snap or {}).get("by"), "Scan")
 
 
 def who_of(snap: dict | None) -> str:
-    """For "Stop the nightly run": the run in another process, by who started it."""
-    return "the nightly run" if (snap or {}).get("by") == "task" else "the run"
+    """For "Stop the scheduled scan": the run in another process, by who started it ("the scan" when that isn't
+    known: no details, e.g. a scan started by another version)."""
+    return {"task": "the scheduled scan", "window": "the manual scan", "command": "the manual scan"}.get(
+        (snap or {}).get("by"), "the scan")
 
 
 def short_text(snap: dict | None, compact: bool = False, stopping: bool = False) -> str:
     """One line for the notification-area icon, e.g. "Deep check 213/35,620"; compact (the sidebar):
     "Deep check 0.6%"."""
     if not snap:
-        return "Run in progress"
+        return "Scan in progress"
     if snap.get("stopping") or stopping:
         return "Stopping"
     step = snap.get("step") or {}
@@ -126,7 +129,7 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0, m
     stop, 1 stopping after the checks in progress, 2 abandoning them. mine: the run is this window's scan."""
     now = time.time() if now is None else now
     if not snap:
-        return {"title": WHO["window"] if mine else "Run in progress",
+        return {"title": WHO["window"] if mine else "Scan in progress",
                 "sub": "Starting..." if mine else "Details aren't available for this run (it may have been "
                                                   "started by another version of FrameMedic).",
                 "right": "", "stages": [], "step_text": "Starting" if mine else "Working", "step_frac": None,
@@ -213,7 +216,7 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0, m
     found += [f"{_num(c.get('new_corrupt')):,} new corrupt", f"{_num(c.get('new_suspect')):,} new suspect"]
     if snap.get("mode") == "replace":
         found.append(f"{_num(c.get('replaced')):,} replaced")
-    return {"title": WHO.get(snap.get("by"), "Run in progress"), "sub": sub, "right": right, "stages": strip,
+    return {"title": WHO.get(snap.get("by"), "Scan in progress"), "sub": sub, "right": right, "stages": strip,
             "step_text": step_text, "step_frac": step_frac, "overall_text": overall_text,
             "overall_frac": overall_frac, "activity": activity, "activity_tip": tip,
             "counts": "So far in this run: " + "  ·  ".join(found), "stale": stale}

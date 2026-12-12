@@ -316,7 +316,7 @@ class TestDescribe(unittest.TestCase):
         from framemedic.gui.run_panel import describe
         now = time.time()
         v = describe(_snap(now=now), now)
-        self.assertEqual(v["title"], "Nightly run")
+        self.assertEqual(v["title"], "Scheduled scan")
         self.assertIn("Full run", v["sub"])
         self.assertIn("Auto-replace", v["sub"])
         self.assertIn("Running 1 h 00 min", v["right"])
@@ -368,14 +368,14 @@ class TestDescribe(unittest.TestCase):
         self.assertAlmostEqual(v["overall_frac"], 1.0)
         self.assertIn("59 min of 59 min", v["overall_text"])                    # never more than allowed
         v = describe(None, now)
-        self.assertEqual(v["title"], "Run in progress")
+        self.assertEqual(v["title"], "Scan in progress")
         self.assertIn("another version", v["sub"])
         v = describe(None, now, mine=True)
-        self.assertEqual((v["title"], v["sub"]), ("Scan started here", "Starting..."))
+        self.assertEqual((v["title"], v["sub"]), ("Manual scan", "Starting..."))
         self.assertEqual(short_text(_snap(now=now)), "Deep check 50/1,000")
         self.assertEqual(short_text(_snap(now=now), compact=True), "Deep check 5.0%")
         self.assertEqual(short_text(_snap(now=now, stopping=True)), "Stopping")
-        self.assertEqual(short_text(None), "Run in progress")
+        self.assertEqual(short_text(None), "Scan in progress")
 
     def test_times_say_which_day(self):
         import datetime as dt
@@ -384,6 +384,15 @@ class TestDescribe(unittest.TestCase):
         self.assertEqual(_clock(noon.timestamp()), "12:00")
         self.assertEqual(_clock((noon - dt.timedelta(days=1)).timestamp()), "12:00 yesterday")
         self.assertEqual(_clock((noon + dt.timedelta(days=1)).timestamp()), "12:00 tomorrow")
+
+    def test_runs_are_called_scheduled_or_manual(self):
+        from framemedic.gui.run_panel import describe, title_of, who_of
+        now = time.time()
+        self.assertEqual(describe(_snap(now=now, by="task"), now)["title"], "Scheduled scan")
+        self.assertEqual(describe(_snap(now=now, by="window"), now)["title"], "Manual scan")
+        self.assertEqual(describe(_snap(now=now, by="command"), now)["title"], "Manual scan")
+        self.assertEqual((title_of({"by": "task"}), who_of({"by": "task"})), ("Scheduled scan", "the scheduled scan"))
+        self.assertEqual((title_of({"by": "window"}), who_of({"by": "command"})), ("Manual scan", "the manual scan"))
 
     def test_garbled_values_never_break_it(self):
         from framemedic.gui.run_panel import describe
@@ -457,10 +466,10 @@ class TestWindowStopsAnyRun(unittest.TestCase):
                 mock.patch("framemedic.proc.pid_alive", return_value=True):
             w.poll_run()
             self.assertFalse(panel.isHidden())
-            self.assertEqual(panel.title.text(), "Nightly run")
+            self.assertEqual(panel.title.text(), "Scheduled scan")
             self.assertFalse(w.stop_btn.isHidden())
             self.assertFalse(w.run_btn.isEnabled())
-            self.assertEqual(w.tray_run.text(), "Stop the nightly run (progress is saved)")
+            self.assertEqual(w.tray_run.text(), "Stop the scheduled scan (progress is saved)")
             self.assertTrue(w.tray_status.isVisible())
             self.assertIn("Deep check 5/12", w.tray_status.text())
             self.assertIn("Deep check 42%", w.side_status.lines())
@@ -502,7 +511,7 @@ class TestWindowStopsAnyRun(unittest.TestCase):
             self.assertTrue(panel.isHidden())          # not on the first look: it may be ending at once
             w.poll_run()
             self.assertFalse(panel.isHidden())
-            self.assertEqual(panel.title.text(), "Run in progress")       # the leftover's details aren't used
+            self.assertEqual(panel.title.text(), "Scan in progress")      # the leftover's details aren't used
             self.assertNotIn("Nightly", panel.sub.full)
         self._done(w)
 

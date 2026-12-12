@@ -56,7 +56,7 @@ def run_with_tray(ctx, run_fn):
         return run_fn()
     from . import icon
     bridge = _Bridge()
-    who = "Nightly run" if getattr(ctx, "started_by", "") == "task" else "Run"     # (run with options)
+    who = "Scheduled scan" if getattr(ctx, "started_by", "") == "task" else "Manual scan"   # (run with options)
     tray = QSystemTrayIcon(icon.app_icon())
     tray.setToolTip(f"{APP_NAME}: {who.lower()} starting")
     menu = QMenu()
@@ -64,7 +64,7 @@ def run_with_tray(ctx, run_fn):
     status.setEnabled(False)
     menu.addAction("Open FrameMedic", open_window)
     menu.addSeparator()
-    stop = menu.addAction("Stop this run (progress is saved)")
+    stop = menu.addAction("Stop this scan (progress is saved)")
 
     def show_stopping():
         """The menu says what a press does now: stopping already (asked here or from the window) → Stop now."""
