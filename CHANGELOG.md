@@ -3,10 +3,10 @@
 ## 0.3.1
 
 **Fixed**
-- A library folder that holds the quarantine folder is scanned again (without the quarantine folder), and the
-  Dashboard asks you to move the quarantine folder out of it.
-- The Replacements page says why an item is waiting or its quarantined original is kept (for example,
-  Sonarr/Radarr can't confirm the replacement); the sidebar flags it after a day.
+- A library folder that holds the quarantine folder is scanned again (without the quarantine folder). Nothing in
+  it is replaced, and the Dashboard asks you to move the quarantine folder out of it.
+- The Replacements page says why an item is waiting or its quarantined original is kept; the sidebar flags a
+  replacement Sonarr/Radarr couldn't confirm for a day.
 - Files paused by imported history say so (*Replace on next run* goes ahead).
 
 ## 0.3.0

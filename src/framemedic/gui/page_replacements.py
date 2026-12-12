@@ -37,13 +37,21 @@ IMPORTED_PAUSE = ("From an imported database: this file isn't replaced automatic
                   "Files > Replace on next run goes ahead.")
 
 
+def _get(a, k):
+    return a[k] if k in (a.keys() if hasattr(a, "keys") else a) else None
+
+
+def wait_shown(a) -> bool:
+    """Its wait reason is this database's own and belongs to its status (WAIT_STATUSES)."""
+    from ..reports import WAIT_STATUSES
+    return bool(_get(a, "wait_reason")) and not _get(a, "imported") and _get(a, "status") in WAIT_STATUSES
+
+
 def note_text(a) -> str:
     """The Note column: why it's waiting or kept (when known), else its note; imported history says what it does."""
-    keys = a.keys() if hasattr(a, "keys") else a
-    get = (lambda k: a[k] if k in keys else None)
-    if get("imported") and get("status") == "needs_attention":
+    if _get(a, "imported") and _get(a, "status") == "needs_attention":
         return IMPORTED_PAUSE
-    return get("wait_reason") or get("note") or ""
+    return (_get(a, "wait_reason") if wait_shown(a) else None) or _get(a, "note") or ""
 
 
 class ReplacementsPage(QWidget):
@@ -215,7 +223,7 @@ class ReplacementsPage(QWidget):
             tick.setData(Qt.UserRole, x["id"])
             self.q.setItem(i, 0, tick)
             state = "deleting soon" if x.get("delete_requested") else REPLACEMENT_STATE.get(x["status"], x["status"])
-            if x.get("wait_reason") and not x.get("delete_requested"):
+            if wait_shown(x) and not x.get("delete_requested"):
                 state += ". " + x["wait_reason"]
             for j, v in enumerate([str(x["id"]), x["label"] or os.path.basename(x["path"]), state, fmt_ts(x["created"]),
                                    human_size(x["size"]), x["quarantine_path"]], start=1):

@@ -41,6 +41,45 @@ class TestQuarantineInsideALibrary(_HomeCase):
         self.assertFalse(any(p.lower().endswith("held.mkv") for p in paths))   # never what's quarantined
         con.close()
 
+    @unittest.skipUnless(os.name == "nt", "junctions are Windows'")
+    def test_its_quarantine_folder_is_never_scanned_however_it_is_written(self):
+        import _winapi
+        q = os.path.join(self.lib, "Quarantine")
+        self._held(q)                                    # (not marked yet: never used)
+        link = os.path.join(tempfile.mkdtemp(prefix="fm-j-"), "lib")
+        _winapi.CreateJunction(self.lib, link)
+        self.addCleanup(os.rmdir, link)                  # the junction only, never what it points at
+        self._choose_quarantine(os.path.join(link, "Quarantine"))      # chosen through the junction
+        con = store.connect()
+        engine.sync_inventory(con, engine.Context(settings.load()))
+        paths = {r[0] for r in con.execute("SELECT path FROM files")}
+        self.assertEqual(len(paths), len(self.files))
+        self.assertFalse(any(p.lower().endswith("held.mkv") for p in paths))
+        con.close()
+
+    def test_nothing_in_it_is_replaced_until_the_quarantine_folder_is_moved(self):
+        from test_replace_rules import Arr
+        q = os.path.join(self.lib, "Quarantine")
+        os.makedirs(q)
+        self._choose_quarantine(q)
+        ctx = engine.Context(settings.load())
+        con = store.connect()
+        engine.sync_inventory(con, ctx)
+        con.execute("UPDATE files SET probe_status='ok', probe_at=1, deep_status='corrupt', deep_at=1, "
+                    "deep_detail='decode errors'")
+        _testenv.mark_checked_here(con)
+        for r in con.execute("SELECT * FROM files").fetchall():
+            store.refresh_verdict(con, r["pkey"])
+        con.commit()
+        arr = Arr(self.files)
+        ctx.arrs = {"c1": arr}
+        out = engine.plan_replacements(con, ctx, act=True, limit=1)
+        self.assertTrue(out and all(o["outcome"] == "skipped" and "holds the quarantine folder" in o["note"]
+                                    for o in out), out)
+        self.assertEqual(arr.writes, [])
+        self.assertTrue(all(os.path.exists(f) for f in self.files))       # nothing moved
+        con.close()
+
     def test_a_library_that_is_the_quarantine_folder_is_still_skipped(self):
         s = self._choose_quarantine(self.lib)
         self.assertTrue(settings.folder_overlap(s, self.lib))
@@ -116,21 +155,52 @@ class TestWhyItWaits(_HomeCase):
             self.assertEqual(engine._confirm_its_file(ctx, a, p), want)
             self.assertEqual(engine._still_its_file(ctx, a, p), want is None)
         ctx = mock.Mock(arrs={})
-        self.assertIn("isn't connected", engine._confirm_its_file(ctx, a, p))
+        self.assertIn("connection can't be used", engine._confirm_its_file(ctx, a, p))
 
-    def test_a_reason_keeps_its_time_while_it_stays_the_same(self):
+    def _row(self, con, aid):
+        return con.execute("SELECT * FROM actions WHERE id=?", (aid,)).fetchone()
+
+    def test_a_reason_keeps_its_time_while_its_kind_stays_the_same(self):
         con = store.connect()
         aid = self._action(con)
-        engine._set_wait(con, aid, "confirm", "Waiting: x.")
-        first = con.execute("SELECT wait_since FROM actions WHERE id=?", (aid,)).fetchone()[0]
+        engine._set_wait(con, self._row(con, aid), "confirm", "Waiting: x.")
+        self.assertFalse(con.in_transaction)                     # written and committed: nothing held
+        first = self._row(con, aid)["wait_since"]
         with mock.patch.object(engine, "now", return_value=first + 100):
-            engine._set_wait(con, aid, "confirm", "Waiting: x.")
-            self.assertEqual(con.execute("SELECT wait_since FROM actions WHERE id=?", (aid,)).fetchone()[0], first)
-            engine._set_wait(con, aid, "confirm", "Waiting: y.")
-            self.assertEqual(con.execute("SELECT wait_since FROM actions WHERE id=?", (aid,)).fetchone()[0], first + 100)
-        engine._set_wait(con, aid, None)
-        row = con.execute("SELECT wait_reason, wait_kind, wait_since FROM actions WHERE id=?", (aid,)).fetchone()
-        self.assertEqual(tuple(row), (None, None, None))
+            engine._set_wait(con, self._row(con, aid), "confirm", "Waiting: x.")
+            self.assertFalse(con.in_transaction)                 # unchanged: nothing written
+            engine._set_wait(con, self._row(con, aid), "confirm", "Waiting: y.")   # other wording, same kind
+            self.assertEqual(self._row(con, aid)["wait_since"], first)
+            engine._set_wait(con, self._row(con, aid), "kept", "Kept: z.")
+            self.assertEqual(self._row(con, aid)["wait_since"], first + 100)
+        engine._set_wait(con, self._row(con, aid), None)
+        row = self._row(con, aid)
+        self.assertEqual((row["wait_reason"], row["wait_kind"], row["wait_since"]), (None, None, None))
+        engine._set_wait(con, row, None)
+        self.assertFalse(con.in_transaction)                     # nothing to clear: nothing written
+        con.close()
+
+    def test_any_change_of_status_clears_it(self):
+        from framemedic import reports
+        con = store.connect()
+        aid = self._action(con, status="verified")
+        engine._set_wait(con, self._row(con, aid), "confirm", "Kept: x.")
+        con.execute("UPDATE actions SET wait_since=1 WHERE id=?", (aid,))
+        con.commit()
+        self.assertEqual(con.execute(reports.CONFIRM_STUCK_SQL, (100,)).fetchone()[0], 1)
+        con.execute("UPDATE actions SET status='verified', note='n' WHERE id=?", (aid,))   # the same status: kept
+        self.assertEqual(self._row(con, aid)["wait_kind"], "confirm")
+        con.execute("UPDATE actions SET status='restored' WHERE id=?", (aid,))
+        con.commit()
+        self.assertIsNone(self._row(con, aid)["wait_reason"])
+        self.assertEqual(con.execute(reports.CONFIRM_STUCK_SQL, (100,)).fetchone()[0], 0)
+        con.close()
+
+    def test_another_databases_reasons_never_count(self):
+        from framemedic import reports
+        con = store.connect()
+        self._action(con, status="verified", imported=1, wait_kind="confirm", wait_reason="Kept: x.", wait_since=1)
+        self.assertEqual(con.execute(reports.CONFIRM_STUCK_SQL, (100,)).fetchone()[0], 0)
         con.close()
 
     def test_a_kept_original_says_why(self):
@@ -142,13 +212,22 @@ class TestWhyItWaits(_HomeCase):
         engine.follow_up_actions(con, engine.Context(settings.load()))
         why = con.execute("SELECT wait_reason, wait_kind FROM actions WHERE id=?", (aid,)).fetchone()
         self.assertEqual(why["wait_kind"], "kept")
-        self.assertIn("no later verified replacement", why["wait_reason"])
+        self.assertEqual(why["wait_reason"], "Kept: no later replacement has passed its check.")
         self.assertTrue(os.path.exists(q))                       # nothing deleted: display only
         later = self._action(con, pkey="k2", status="replaced", item_key="c1:1:1", created=2.0)
         self.assertGreater(later, aid)
         engine.follow_up_actions(con, engine.Context(settings.load()))
         why = con.execute("SELECT wait_reason FROM actions WHERE id=?", (aid,)).fetchone()[0]
         self.assertIn("Kept until a later replacement", why)
+        con.execute("UPDATE actions SET status='verified', verified_at=? WHERE id=?", (engine.now(), later))
+        con.commit()
+        engine.follow_up_actions(con, engine.Context(settings.load()))
+        self.assertEqual(self._row(con, aid)["wait_reason"], "Kept until the later replacement's quarantine period ends.")
+        multi = self._action(con, pkey="k3", status="superseded", quarantine_path=q, item_key="c1:1:9",
+                             item_ids="[9, 10]")
+        engine.follow_up_actions(con, engine.Context(settings.load()))
+        self.assertIn("several episodes", self._row(con, multi)["wait_reason"])
+        self.assertTrue(os.path.exists(q))
         con.close()
 
     def test_imported_reasons_are_never_copied(self):
@@ -171,6 +250,8 @@ class TestImportedPause(unittest.TestCase):
         self.assertEqual(note_text({"imported": None, "status": "replaced", "note": "n", "wait_reason": "Waiting: w."}),
                          "Waiting: w.")
         self.assertEqual(note_text({"imported": None, "status": "replaced", "note": "n", "wait_reason": None}), "n")
+        self.assertEqual(note_text({"imported": 1, "status": "verified", "note": "n", "wait_reason": "x"}), "n")
+        self.assertEqual(note_text({"imported": None, "status": "restored", "note": "n", "wait_reason": "x"}), "n")
 
 
 if __name__ == "__main__":

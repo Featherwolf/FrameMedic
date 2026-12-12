@@ -115,8 +115,11 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True) -> list[dict]
                            "offline, or is the folder at another path on this PC (set under Connections)?",
                 "connections")
     for root in settings_mod.libraries_holding_quarantine(s):
-        add("problem", f"The quarantine folder is inside the library folder {root}, where Sonarr/Radarr can see "
-                       "what's quarantined. Choose a quarantine folder outside every library.", "settings:Quarantine")
+        add("problem", f"The quarantine folder is inside the library folder {root}, so nothing there is replaced. "
+                       "Choose one outside every library.", "settings:Quarantine")
+    if summary.get("confirm_stuck"):
+        add("warning", f"Sonarr/Radarr couldn't confirm {summary['confirm_stuck']} replacement(s) for over a day; "
+                       "the Replacements page says why.", "replacements")
     old = [] if demo else credstore.unconfirmed(s)
     if old:
         add("problem", "Confirm the addresses of keys saved by an older version (" +

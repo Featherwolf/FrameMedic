@@ -131,8 +131,14 @@ def walk_roots(cfg: dict, junk: list | None = None, failed: list | None = None):
     qdirs = {os.path.normcase(os.path.normpath(q)) for q in quarantine_dirs(cfg)}
     roots = list(cfg["general"]["roots"])
     other_roots = {os.path.normcase(os.path.normpath(r)) for r in roots}
+    real_q = [settings_mod._real(q) for q in quarantine_dirs(cfg)]
     for root in roots:
         stack = [root]
+        skip = set(qdirs)
+        if real_q:                 # a quarantine folder inside this library, as written under it (links, short names)
+            rr = settings_mod._real(root)
+            skip |= {os.path.normcase(os.path.normpath(os.path.join(root, os.path.relpath(q, rr))))
+                     for q in real_q if q != rr and settings_mod._inside(q, rr)}
         while stack:
             d = stack.pop()
             try:
@@ -149,7 +155,7 @@ def walk_roots(cfg: dict, junk: list | None = None, failed: list | None = None):
                 try:
                     if e.is_dir(follow_symlinks=False):
                         n = os.path.normcase(os.path.normpath(e.path))
-                        if e.name.lower() != qname and n not in qdirs and n not in other_roots:
+                        if e.name.lower() != qname and n not in skip and n not in other_roots:
                             stack.append(e.path)
                     elif os.path.splitext(e.name)[1].lower() in exts and \
                             not any(s in e.name.lower() for s in skips):
@@ -177,9 +183,8 @@ def sync_inventory(con, ctx: Context) -> dict:
             continue
         if settings_mod.holds_quarantine(q_cfg, root):
             # scanned without the quarantine folder (walk_roots leaves it out); the Dashboard asks to move it
-            log.warning("library folder %d holds the quarantine folder: it's scanned without it, but Sonarr/Radarr "
-                        "can see what's quarantined there; choose a quarantine folder outside every library",
-                        _root_no(cfg, root))
+            log.warning("library folder %d holds the quarantine folder: it's scanned without it; choose a "
+                        "quarantine folder outside every library", _root_no(cfg, root))
         try:
             with os.scandir(root) as it:
                 empty = not any(True for _ in it)
@@ -1319,9 +1324,9 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         if f and checked_after and f["verdict"] == "ok" and not _still_its_file(ctx, a, a["new_path"], why):
             log.info("action %d: can't confirm with Sonarr/Radarr that %s is still its file; waiting", a["id"],
                      a["new_path"])
-            _set_wait(con, a["id"], "confirm", f"Waiting: {_why_not(why)}.")
+            if a["status"] != "superseded":           # (a superseded one's reason is about its original, below)
+                _set_wait(con, a, "confirm", f"Passed its check, but {_why_not(why)}.")
         elif f and checked_after and f["verdict"] == "ok":
-            _set_wait(con, a["id"], None)
             con.execute("UPDATE actions SET status='verified', verified_at=?, verified_size=?, verified_mtime=?, "
                         "verified_qid=?, verified_seq=?, verified_proof=?, updated=? WHERE id=?",
                         (now(), f["size"], f["mtime"], f["local_deep_qid"], f["local_deep_seq"],
@@ -1343,6 +1348,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                                        "replacement (Files > Replace on next run)", now(), a["id"]))
             log.warning("action %d: the new copy failed its check too%s - paused for review", a["id"],
                         " (same failure)" if same else "")
+        elif a["status"] != "superseded":
+            _set_wait(con, a, None)                   # (no longer waiting on Sonarr/Radarr)
     for a in con.execute("SELECT * FROM actions WHERE status='needs_attention' AND quarantine_path IS NULL").fetchall():
         f = con.execute("SELECT verdict FROM files WHERE pkey=?", (a["pkey"],)).fetchone()
         if not f or f["verdict"] in ("ok", "ignored"):
@@ -1362,6 +1369,10 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
     for a in con.execute("SELECT * FROM actions WHERE status IN ('verified','superseded') "
                          "AND quarantine_path IS NOT NULL AND imported IS NULL").fetchall():
         con.commit()             # never hold the database while asking Sonarr/Radarr
+        try:
+            multi = len(json.loads(a["item_ids"] or "[]")) > 1
+        except ValueError:
+            multi = False
         if a["status"] == "verified":
             ok = a["verified_at"] is not None and a["verified_at"] < cutoff
             good = a
@@ -1371,24 +1382,20 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
                 "AND verified_at IS NOT NULL AND verified_at<? AND imported IS NULL ORDER BY verified_at DESC",
                 (a["item_key"], a["id"], cutoff)).fetchall() if _fine_or_rebound(con, g)[0]), None)
             ok = good is not None
-            if not ok:
-                _set_wait(con, a["id"], "kept", _superseded_kept_why(con, a))
-        if not ok:
+            if not ok and not multi:
+                _set_wait(con, a, "kept", _superseded_kept_why(con, a, cutoff))
+        if multi and (ok or a["status"] == "superseded"):   # several episodes in one file: deleting it is your call
+            _set_wait(con, a, "kept", "Kept: it holds several episodes, so deleting it is your call (Ready to "
+                                      "delete).")
             continue
-        try:
-            multi = len(json.loads(a["item_ids"] or "[]")) > 1
-        except ValueError:
-            multi = False
-        if multi:                             # several episodes in one file: deleting it is your call
-            _set_wait(con, a["id"], "kept", "Kept: it holds several episodes, so deleting it is your call (Ready "
-                                            "to delete).")
+        if not ok:
             continue
         why = []
         if not _still_its_file(ctx, good, good["new_path"], why):          # asked first: it can take a moment
             log.info("action %d: not deleting the original: Sonarr/Radarr can't confirm its replacement", a["id"])
-            _set_wait(con, a["id"], "confirm", f"Kept: {_why_not(why)}.")
+            _set_wait(con, a, "confirm", f"Kept: {_why_not(why)}.")
             continue
-        _set_wait(con, a["id"], None)
+        _set_wait(con, a, None)
         # from here to the deletion the replacement is held: nothing can change, move or replace it meanwhile
         held = _hold_unchanged(good["new_path"]) if good["new_path"] else None
         try:
@@ -1401,15 +1408,21 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
     return out
 
 
-def _superseded_kept_why(con, a) -> str:
-    """Why the original of a replacement that was bad too is still in quarantine (display only)."""
-    later = con.execute("SELECT status, imported FROM actions WHERE item_key=? AND id>? AND imported IS NULL",
+def _superseded_kept_why(con, a, cutoff: float) -> str:
+    """Why the original of a replacement that was bad too is still in quarantine (display only; the decision
+    is follow_up_actions')."""
+    later = con.execute("SELECT status, verified_at FROM actions WHERE item_key=? AND id>? AND imported IS NULL",
                         (a["item_key"], a["id"])).fetchall()
-    if any(r["status"] in ("pending", "in_progress", "replaced", "verified") for r in later):
-        return ("Kept until a later replacement of this item has passed its check and its own quarantine period "
-                "has ended.")
-    return ("Kept: no later verified replacement to compare it with. Use Ready to delete if you no longer need "
-            "it.")
+    if any(r["status"] in ("pending", "in_progress", "replaced") for r in later):
+        return "Kept until a later replacement passes its check and its quarantine period ends."
+    ver = [r for r in later if r["status"] == "verified" and r["verified_at"] is not None]
+    if any(r["verified_at"] >= cutoff for r in ver):
+        return "Kept until the later replacement's quarantine period ends."
+    if ver:
+        return "Kept: the later replacement has changed since its check."
+    if any(r["status"] == "purged" for r in later):
+        return "Kept: deleting it is your call (Ready to delete)."
+    return "Kept: no later replacement has passed its check."
 
 
 def _rebind_later_check(con, a) -> bool:
@@ -1493,7 +1506,7 @@ def _confirm_its_file(ctx, a, path: str) -> str | None:
     is a check of the replacement); otherwise why not, in a few words (never a server's own text)."""
     arr = ctx.arrs.get(a["service"]) if a["service"] else None
     if not arr or not hasattr(arr, "current_file"):
-        return "Sonarr/Radarr isn't connected, so the replacement can't be confirmed"
+        return "its Sonarr/Radarr connection can't be used (see Connections)"
     name = getattr(arr, "name", None) if isinstance(getattr(arr, "name", None), str) else "Sonarr/Radarr"
     try:
         cur = arr.current_file(a["parent_id"], json.loads(a["item_ids"] or "[]"))
@@ -1519,17 +1532,24 @@ def _why_not(why: list) -> str:
     return why[0] if why else "Sonarr/Radarr couldn't confirm the replacement"
 
 
-def _set_wait(con, aid: int, kind: str | None, reason: str | None = None) -> None:
-    """Why this item is waiting, or its quarantined original is kept, for the Replacements page (kind
-    "confirm": Sonarr/Radarr can't confirm its replacement; "kept": why the original stays). None clears it.
-    Display only: no decision reads it. Its time is kept while the reason stays the same."""
+def _set_wait(con, a, kind: str | None, reason: str | None = None) -> None:
+    """Why the action `a` (its row) is waiting, or its quarantined original is kept, for the Replacements page
+    (kind "confirm": Sonarr/Radarr can't confirm its replacement; "kept": why the original stays). None clears
+    it. Display only: no decision reads it. Its time is kept while the kind stays the same; a change of status
+    clears it (store.TRIGGERS). Writes only when it changes, and never leaves the database held."""
+    have = (a["wait_kind"], a["wait_reason"]) if "wait_kind" in a.keys() else (None, None)
+    want = (kind, reason) if kind and reason else (None, None)
+    if want == have:
+        return
+    held = con.in_transaction
     if kind and reason:
-        con.execute("UPDATE actions SET wait_kind=?, wait_reason=?, wait_since=CASE WHEN wait_reason=? AND "
+        con.execute("UPDATE actions SET wait_kind=?, wait_reason=?, wait_since=CASE WHEN wait_kind=? AND "
                     "wait_since IS NOT NULL THEN wait_since ELSE ? END WHERE id=?",
-                    (kind, reason, reason, now(), aid))
+                    (kind, reason, kind, now(), a["id"]))
     else:
-        con.execute("UPDATE actions SET wait_kind=NULL, wait_reason=NULL, wait_since=NULL WHERE id=? AND "
-                    "wait_reason IS NOT NULL", (aid,))
+        con.execute("UPDATE actions SET wait_kind=NULL, wait_reason=NULL, wait_since=NULL WHERE id=?", (a["id"],))
+    if not held:
+        con.commit()
 
 
 def _write_note(con, aid: int, q: str, note: dict) -> None:
@@ -2038,6 +2058,8 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     cfg, rc = ctx.cfg, ctx.cfg["replace"]
     s = ctx.settings
     by_id = {c["id"]: c for c in s["connections"]}
+    # a library folder holding the quarantine folder: originals would go where Sonarr/Radarr can see them
+    held_libs = [settings_mod._real(r) for r in settings_mod.libraries_holding_quarantine(s)]
     limit = rc["max_per_run"] if limit is None else limit
     live = getattr(ctx, "live", None) or live_mod.NULL     # counts each replacement as it's made
     if act and brake_message():
@@ -2092,6 +2114,10 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             continue
         if settings_mod.in_quarantine(s, f["path"]):
             outcomes.append({**o, "outcome": "skipped", "note": "it's in a quarantine folder"})
+            continue
+        if held_libs and any(settings_mod._inside(settings_mod._real(f["path"]), r) for r in held_libs):
+            outcomes.append({**o, "outcome": "skipped", "note": "its library folder holds the quarantine folder; "
+                                                                 "move that out first"})
             continue
         if not _unchanged(f, o, outcomes):
             continue
