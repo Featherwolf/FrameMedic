@@ -1940,6 +1940,7 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     s = ctx.settings
     by_id = {c["id"]: c for c in s["connections"]}
     limit = rc["max_per_run"] if limit is None else limit
+    live = getattr(ctx, "live", None) or live_mod.NULL     # counts each replacement as it's made
     if act and brake_message():
         return [{"outcome": "braked", "note": "Automatic replacement is paused by the safety brake. "
                                               "Release it on the Dashboard once you've checked."}]
@@ -2005,6 +2006,8 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                     done += 1
                     today += f["user_override"] != "replace"
                 outcomes.append({**o, **res, "attempted": not res.get("not_attempted")})
+                if res.get("outcome") == "replaced":
+                    live.replaced_one()
             else:
                 outcomes.append({**o, "outcome": "reported",
                                  "note": "not replaced: no Sonarr/Radarr connection for this folder (report only)"})
@@ -2079,6 +2082,8 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             done += 1
             today += f["user_override"] != "replace"
         outcomes.append({**o, **res, "attempted": not res.get("not_attempted")})
+        if res.get("outcome") == "replaced":
+            live.replaced_one()
     return outcomes
 
 
@@ -2741,7 +2746,7 @@ def stop_now_requested() -> bool:
     try:
         with open(paths.stop_request_file(), encoding="utf-8") as f:
             return f.read(16).startswith("now")
-    except OSError:
+    except (OSError, ValueError):       # (not readable as text: a plain stop)
         return False
 
 

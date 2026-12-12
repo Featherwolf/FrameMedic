@@ -90,12 +90,12 @@ def who_of(snap: dict | None) -> str:
     return "the nightly run" if (snap or {}).get("by") == "task" else "the run"
 
 
-def short_text(snap: dict | None, compact: bool = False) -> str:
+def short_text(snap: dict | None, compact: bool = False, stopping: bool = False) -> str:
     """One line for the notification-area icon, e.g. "Deep check 213/35,620"; compact (the sidebar):
     "Deep check 0.6%"."""
     if not snap:
         return "Run in progress"
-    if snap.get("stopping"):
+    if snap.get("stopping") or stopping:
         return "Stopping"
     step = snap.get("step") or {}
     label = str(step.get("label") or "Working")
@@ -105,7 +105,7 @@ def short_text(snap: dict | None, compact: bool = False) -> str:
     return f"{label} {_pct(done, total)}%" if compact else f"{label} {done:,}/{total:,}"
 
 
-STOP_REASONS = ("Active hours have ended", "Time limit reached")
+STOP_REASONS = {"hours": "Active hours have ended", "time": "The time limit is reached"}
 
 
 def _stopping_text(snap: dict | None, stop_state: int, active: list) -> str:
@@ -116,8 +116,8 @@ def _stopping_text(snap: dict | None, stop_state: int, active: list) -> str:
                 "(progress is saved)")
     else:
         text = "Stopping: finishing up (progress is saved)"
-    note = str((snap or {}).get("note") or "")
-    return (note + ". " + text) if note in STOP_REASONS else text
+    why = STOP_REASONS.get((snap or {}).get("stop_reason"))
+    return f"{why}. {text}" if why else text
 
 
 def describe(snap: dict | None, now: float | None = None, stop_state: int = 0, mine: bool = False) -> dict:
@@ -156,7 +156,8 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0, m
     label = str(step.get("label") or "Working")
     done, total = _num(step.get("done")), _num(step.get("total"))
     detail = str(step.get("detail") or "")
-    rate = _rate(step, now)
+    stopping = bool(snap.get("stopping") or stop_state)
+    rate = None if stopping or (until and now >= until) else _rate(step, now)
     if total:
         done = min(done, total)
         frac = done / total
@@ -176,8 +177,9 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0, m
     n = max(1, len(stages))
     stage_txt = f"Stage {i + 1} of {n}" + (f" ({STAGE_LABELS[cur]})" if cur else "")
     if until and until > started:
-        overall_frac = min(1.0, max(0.0, (now - started) / (until - started)))
-        overall_text = (f"{stage_txt}  ·  {fmt_dur(now - started)} of {fmt_dur(until - started)}"
+        used = min(max(0.0, now - started), until - started)
+        overall_frac = used / (until - started)
+        overall_text = (f"{stage_txt}  ·  {fmt_dur(used)} of {fmt_dur(until - started)}"
                         + (" of active hours" if snap.get("until_kind") == "hours" else " allowed"))
     else:
         overall_frac = min(1.0, (i + (step_frac or 0.0)) / n)

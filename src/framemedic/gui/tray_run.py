@@ -85,6 +85,7 @@ def run_with_tray(ctx, run_fn):
             ctx.stop_now.set()
         show_stopping()
     stop.triggered.connect(do_stop)
+    menu.aboutToShow.connect(show_stopping)     # (a stop asked from the window: the menu says so when opened)
     tray.setContextMenu(menu)
     tray.activated.connect(lambda reason: open_window() if reason in (QSystemTrayIcon.Trigger,
                                                                       QSystemTrayIcon.DoubleClick) else None)
@@ -120,7 +121,7 @@ def run_with_tray(ctx, run_fn):
         bad = len(st.get("new_corrupt") or [])
         replaced = sum(1 for o in st.get("outcomes") or [] if o.get("outcome") == "replaced")
         if tray.isVisible() and (bad or replaced):
-            tray.showMessage(APP_NAME, f"Nightly check finished: {bad} new corrupt file(s), {replaced} replaced. "
+            tray.showMessage(APP_NAME, f"{who} finished: {bad} new corrupt file(s), {replaced} replaced. "
                                        "Open FrameMedic for details.", QSystemTrayIcon.Information, 8000)
             QTimer.singleShot(9000, app.quit)
         else:

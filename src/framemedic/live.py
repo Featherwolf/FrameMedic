@@ -56,7 +56,8 @@ class Live:
                  stats: dict, started: float | None = None, beat: bool = True):
         t = time.time() if started is None else started
         self.stats = stats
-        self.outcomes: list = []
+        self.outcomes: list = []        # (kept for callers; replacements are counted as they're made)
+        self.replaced = 0
         self._last = 0.0
         self._dirty = False         # something changed that a spaced-out write skipped
         self._lock = threading.Lock()
@@ -66,8 +67,8 @@ class Live:
                   "updated": t, "by": by, "kind": kind, "sample": sample, "mode": mode, "until": until,
                   "until_kind": until_kind, "stages": list(stages), "stage": stages[0] if stages else "",
                   "step": {"label": "Starting", "detail": "", "done": 0, "total": 0, "since": t},
-                  "active": [], "note": "", "stopping": False, "stop_now": False, "status": "", "counts": {},
-                  "_phase": ""}
+                  "active": [], "note": "", "stopping": False, "stop_now": False, "stop_reason": "",
+                  "status": "", "counts": {}, "_phase": ""}
         self.write(force=True)
         if beat:
             threading.Thread(target=self._beat, name="framemedic-progress", daemon=True).start()
@@ -122,10 +123,16 @@ class Live:
         self.write(force=changed)
 
     def stop_seen(self, reason: str) -> None:
-        """The run noticed it has to stop (reason: "user", "hours" or "time"), perhaps before any check started."""
-        if not self.d["stopping"]:
-            self.stopping({"user": "Stop requested", "hours": "Active hours have ended",
-                           "time": "Time limit reached"}.get(reason, "Stopping"))
+        """The run noticed it has to stop (reason: "user", "hours" or "time"), perhaps before any check started.
+        The reason is kept for the rest of the run."""
+        if not self.d["stop_reason"]:
+            self.d["stop_reason"] = reason if reason in ("user", "hours", "time") else "user"
+            self.stopping("")
+
+    def replaced_one(self) -> None:
+        """A replacement was made (counted at once: the replacement stage can take a while)."""
+        self.replaced += 1
+        self.write()
 
     def checks_over(self) -> None:
         """No check is in progress any more: what a stop was waiting for is done."""
@@ -179,10 +186,7 @@ class Live:
     # ---- the file
     def _counts(self) -> dict:
         st = self.stats or {}
-        try:
-            replaced = sum(1 for o in list(self.outcomes) if isinstance(o, dict) and o.get("outcome") == "replaced")
-        except TypeError:
-            replaced = 0
+        replaced = self.replaced
         return {"probed": int(st.get("probed") or 0), "deep": int(st.get("deep_checked") or 0),
                 "hashed": int(st.get("fingerprinted") or 0), "verified": int(st.get("verified") or 0),
                 "new_corrupt": len(st.get("new_corrupt") or []), "new_suspect": len(st.get("new_suspect") or []),
@@ -196,6 +200,8 @@ class Live:
         if not final and self.finished:
             return False
         with self._lock:
+            if not final and self.finished:
+                return False                # (finish() wrote and removed it while this waited)
             self._last = t                  # failed attempts are spaced out too: a run never waits on this
             self._dirty = True
             try:
