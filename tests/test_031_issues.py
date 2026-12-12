@@ -219,8 +219,11 @@ class TestWhyItWaits(_HomeCase):
         sup = self._action(con, pkey="k0", status="superseded", quarantine_path=os.path.join(self.lib, "q0.mkv"))
         engine._set_wait(con, self._row(con, aid), "confirm", "Kept: x.")
         engine._set_wait(con, self._row(con, sup), "kept", "Kept: y.")
-        engine.follow_up_actions(con, engine.Context(settings.load()), purge=False)      # (Report only)
-        self.assertIsNone(self._row(con, aid)["wait_reason"])
+        engine.follow_up_actions(con, engine.Context(settings.load()), purge=False)      # an Auto-replace scan's
+        self.assertEqual(self._row(con, aid)["wait_reason"], "Kept: x.")                 # second pass keeps them
+        self.assertEqual(self._row(con, sup)["wait_reason"], "Kept: y.")
+        engine.follow_up_actions(con, engine.Context(settings.load()), purge=False, deletions_considered=False)
+        self.assertIsNone(self._row(con, aid)["wait_reason"])                            # Report only drops them
         self.assertIsNone(self._row(con, sup)["wait_reason"])
         self.assertFalse(con.in_transaction)
         # in its quarantine period (e.g. the period was raised): nothing to explain
@@ -239,6 +242,49 @@ class TestWhyItWaits(_HomeCase):
         con.commit()
         engine._set_wait(con, seen, "confirm", "Kept: x.")
         self.assertIsNone(self._row(con, aid)["wait_reason"])
+        con.close()
+
+    def test_an_auto_replace_scan_keeps_the_reasons_it_set(self):
+        q = os.path.join(tempfile.mkdtemp(prefix="fm-q-"), "a.mkv")
+        with open(q, "wb") as fh:
+            fh.write(b"x")
+        con = store.connect()
+        multi = self._action(con, status="superseded", quarantine_path=q, item_ids="[1, 2]")
+        ctx = engine.Context(settings.load())
+        engine.follow_up_actions(con, ctx)                           # the scan's first pass
+        engine.follow_up_actions(con, ctx, purge=False)              # and its second, before planning
+        self.assertIn("several episodes", self._row(con, multi)["wait_reason"])
+        con.close()
+
+    def test_a_whole_auto_replace_scan_keeps_them(self):
+        from framemedic import checks
+        from test_resume import fake_probe
+        q = os.path.join(tempfile.mkdtemp(prefix="fm-q-"), "a.mkv")
+        with open(q, "wb") as fh:
+            fh.write(b"x")
+        s = settings.load()
+        s["mode"] = "replace"
+        settings.save(s)
+        con = store.connect()
+        multi = self._action(con, status="superseded", quarantine_path=q, item_ids="[1, 2]")
+        con.close()
+        checks.probe = fake_probe
+        checks.deep_check = lambda *a, **k: {"status": "ok", "detail": "fake", "errors": 0}
+        st = engine.run(engine.Context(settings.load()), respect_hours=False)
+        self.assertEqual(st["status"], "completed", st)
+        con = store.connect()
+        self.assertIn("several episodes", self._row(con, multi)["wait_reason"] or "")
+        self.assertTrue(os.path.exists(q))
+        con.close()
+
+    def test_ready_to_delete_asked_isn_t_counted(self):
+        from framemedic import reports
+        con = store.connect()
+        aid = self._action(con, status="verified")
+        engine._set_wait(con, self._row(con, aid), "confirm", "Kept: x.")
+        con.execute("UPDATE actions SET wait_since=1, delete_requested=1 WHERE id=?", (aid,))
+        con.commit()
+        self.assertEqual(con.execute(reports.CONFIRM_STUCK_SQL, (100,)).fetchone()[0], 0)
         con.close()
 
     def test_one_replacement_is_counted_once(self):

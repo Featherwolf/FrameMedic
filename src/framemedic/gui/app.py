@@ -943,7 +943,6 @@ class MainWindow(QMainWindow):
         self.refresh_findings()
 
     def update_badges(self):
-        from .widgets import ERROR_ROLE
         if not (self.worker and self.worker.isRunning()):
             try:
                 self._update_tray()
