@@ -221,9 +221,8 @@ class UpdateDialog(QDialog):
     def _scan_in_the_way(self):
         self.title.setText("A scan is running")
         self.stack.setCurrentIndex(0)
-        msg = ("A scan is running (the nightly run, one started here or from a command line), so FrameMedic can't "
-               "be updated right now. Stopping it is safe: its progress is saved and it carries on with the next "
-               "run.")
+        msg = ("A scan is running, so FrameMedic can't be updated right now. Stopping it is safe: its progress is "
+               "saved and it carries on with the next scan.")
         if self.stop_scan is None:
             self.text.setText(msg + " Stop it, then install.")
             self._set_buttons(("Close", self.reject, True))
