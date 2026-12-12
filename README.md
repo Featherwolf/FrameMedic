@@ -55,8 +55,8 @@ short runtimes, folders with known damage and more.
 </td>
 <td width="33%" valign="top">
 <h4>🪟 A real Windows app</h4>
-Installer, setup wizard, dashboard, tray icon, nightly runs in your hours, and decoding on the GPU you
-choose. No Docker needed.
+Installer, setup wizard, a dashboard that shows the scan in progress (stop it from anywhere), tray icon,
+nightly scans in your hours, and decoding on the GPU you choose. No Docker needed.
 </td>
 <td width="33%" valign="top">
 <h4>🔓 Open and accountable</h4>
