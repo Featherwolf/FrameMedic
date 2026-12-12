@@ -46,7 +46,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   Sonarr/Radarr and the item is flagged for you.
 - **Your keys stay yours.** API keys and tokens live in Windows Credential Manager, never in a file
   or a log, and are never sent to another address if a server redirects. FrameMedic sends no
-  telemetry (see [privacy](../CODE_SIGNING_POLICY.md#privacy)).
+  telemetry (see [privacy](../SECURITY.md#privacy)).
 
 ## Features
 
@@ -288,9 +288,8 @@ FrameMedic.exe export-logs [--complete] [--out FOLDER]
 ## Releases and code signing
 
 Every release is built by [GitHub Actions](../.github/workflows/release.yml) from this repository when
-a version tag is pushed, so the exe comes straight from the public source. Free code signing through
-the SignPath Foundation is being set up. See [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md) and
-[docs/SIGNING.md](SIGNING.md). Until it's approved, releases are unsigned.
+a version tag is pushed, so the exe comes straight from the public source. Releases aren't code-signed:
+compare a download with its published `.sha256` to check it.
 
 ## Build from source
 
