@@ -1260,7 +1260,7 @@ def _root_label(root: str) -> str:
     return "a library folder (check its path under Connections)" if shares_saved_key(root) else root
 
 
-def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
+def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considered: bool = True) -> dict:
     """Earlier replacements: arrived? timed out? verified? Then, and only then, delete old originals.
 
     A quarantined original is deleted only when (1) its replacement arrived, (2) that new file passed a
@@ -1362,7 +1362,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         if not f or f["verdict"] in ("ok", "ignored"):
             con.execute("UPDATE actions SET status='resolved', updated=? WHERE id=?", (now(), a["id"]))
     if not purge:
-        _drop_unasked(con)
+        if not deletions_considered:          # (Report only; an Auto-replace scan's second pass keeps them)
+            _drop_unasked(con)
         con.commit()
         return out
     if brake_message() or signature_brake(con, ctx):
@@ -1405,8 +1406,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
         why = []
         if not _still_its_file(ctx, good, good["new_path"], why):          # asked first: it can take a moment
             log.info("action %d: not deleting the original: Sonarr/Radarr can't confirm its replacement", a["id"])
-            hint = "; if that's expected, use Ready to delete" if "reports" in _why_not(why) else ""
-            _set_wait(con, a, "confirm", f"Kept: {_why_not(why)}{hint}.")
+            _set_wait(con, a, "confirm", f"Kept: {_why_not(why)}.")
             continue
         _set_wait(con, a, None)
         # from here to the deletion the replacement is held: nothing can change, move or replace it meanwhile
@@ -3008,7 +3008,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                 log.info("%d file(s) you asked to check again go first", n)
             if mode != "replace" and not budget.expired():
                 # Report only: still notice arrivals and checked copies; deleting waits for Auto-replace
-                stats.update(follow_up_actions(con, ctx, purge=False))
+                stats.update(follow_up_actions(con, ctx, purge=False, deletions_considered=False))
             if mode == "replace" and not budget.expired():
                 ctx.progress("replace", 0, 0, "Following up earlier replacements")
                 stats.update(follow_up_actions(con, ctx))

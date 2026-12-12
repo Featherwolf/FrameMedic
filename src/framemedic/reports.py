@@ -55,7 +55,7 @@ def _risky_next(con) -> int:
 # belongs to)
 WAIT_STATUSES = ("replaced", "superseded", "verified", "needs_attention")
 CONFIRM_STUCK_SQL = ("SELECT COUNT(*) FROM actions WHERE wait_kind='confirm' AND wait_since < ? AND imported IS NULL "
-                     "AND status IN ('replaced','verified','needs_attention')")
+                     "AND status IN ('replaced','verified','needs_attention') AND delete_requested IS NULL")
 
 
 def summary(con, ctx=None) -> dict:
