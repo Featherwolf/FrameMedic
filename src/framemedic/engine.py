@@ -40,7 +40,12 @@ def setup_logging(console: bool = False, level=logging.INFO) -> None:
 
 
 class SetupError(RuntimeError):
-    """Something the user has to fix in Settings before a scan can run."""
+    """Something the user has to fix before a scan can run. page: where it's fixed ("settings:tools",
+    "connections"), so the window can offer to go there."""
+
+    def __init__(self, msg: str = "", page: str | None = None):
+        super().__init__(msg)
+        self.page = page
 
 
 class Context:
@@ -92,11 +97,11 @@ class Context:
 
     def validate(self) -> None:
         if not self.tools["ffprobe"] or not self.tools["ffmpeg"]:
-            raise SetupError("ffmpeg and ffprobe were not found. Install FFmpeg (for example "
-                             "'winget install Gyan.FFmpeg') or set their location in Settings > App > Tools.")
+            raise SetupError("ffmpeg and ffprobe weren't found. Install FFmpeg (for example 'winget install "
+                             "Gyan.FFmpeg'), or set where it is in Settings > App > Tools.", "settings:tools")
         if not self.cfg["general"]["roots"]:
-            raise SetupError("No library folders yet. Add a Sonarr or Radarr connection, or a folder, in "
-                             "Connections.")
+            raise SetupError("No library folders yet. Add Sonarr, Radarr or a folder under Connections.",
+                             "connections")
 
 
 # ---------------------------------------------------------------------------- inventory
@@ -177,10 +182,11 @@ def sync_inventory(con, ctx: Context) -> dict:
         if empty is None or empty:
             offline.append(root)
             log.warning("library folder %d is %s - skipping it this run (its files are kept as they are; "
-                        "Settings > Libraries lists them in order)", _root_no(cfg, root),
+                        "Connections lists them in order)", _root_no(cfg, root),
                         "not reachable" if empty is None else "empty")
     if offline and len(offline) == len(cfg["general"]["roots"]):
-        raise SetupError(f"None of the {len(offline)} library folders can be reached. Are the drives online?")
+        raise SetupError(f"None of the {len(offline)} library folders can be reached. Are the drives online, and are "
+                         "the folders still at the paths set under Connections?", "connections")
     if offline:
         cfg = {**cfg, "general": {**cfg["general"],
                                   "roots": {r: c for r, c in cfg["general"]["roots"].items() if r not in offline}}}
@@ -1232,7 +1238,7 @@ def _root_no(cfg, root) -> int:
 def _root_label(root: str) -> str:
     """A library folder as written in messages: its path, unless it looks like it holds part of a saved key."""
     from .clients import shares_saved_key
-    return "a library folder (check its path in Settings)" if shares_saved_key(root) else root
+    return "a library folder (check its path under Connections)" if shares_saved_key(root) else root
 
 
 def follow_up_actions(con, ctx: Context, purge: bool = True) -> dict:
@@ -1898,6 +1904,42 @@ def release_brake(reviewed: str | None = None) -> bool:
         lock.__exit__(None, None, None)
 
 
+def brake_view(text: str) -> dict:
+    """The brake's text taken apart for showing: when it was set ("YYYY-MM-DD HH:MM" or ""), why (one short
+    sentence), what to do next, and the kind of error message it's about (or ""). Brakes written by earlier
+    versions (longer wording) read the same way; text that isn't recognised is shown as it is. The text itself
+    (BRAKE.txt) keeps its format: earlier versions read it, and releasing compares it as it is."""
+    import re
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    error = next((ln[len("signature: "):].strip() for ln in lines if ln.startswith("signature: ")), "")
+    body = " ".join(ln for ln in lines if not ln.startswith("signature: "))
+    m = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s+(.*)$", body)
+    when, body = (m.group(1), m.group(2)) if m else ("", body)
+    body = re.sub(r"^Safety brake:\s*", "", body)
+    m = re.match(r"(\d+) new corrupt files in one run \((?:limit|more than) (\d+)\)", body)
+    if m:
+        return {"when": when, "kind": "count", "error": error,
+                "why": f"a run found {m.group(1)} new corrupt files (the limit is {m.group(2)})",
+                "todo": "Check your drives, then release the brake."}
+    m = re.match(r"(\d+) files (?:are )?flagged only for the same (?:kind of )?error message", body)
+    if m:
+        return {"when": when, "kind": "same", "error": error,
+                "why": f"{m.group(1)} files are flagged only for the same kind of error (a damaged batch, or a "
+                       "checking problem)",
+                "todo": "Look at a few of them, then release the brake."}
+    if not body or body == EMPTY_BRAKE or body.startswith("Safety brake (its details weren't saved)"):
+        body = "Its details weren't saved: check the Files page for recent corrupt or suspect files, then release it."
+    return {"when": when, "kind": "other", "why": body, "todo": "", "error": error}
+
+
+def brake_summary(text: str | None = None) -> str:
+    """The reason and what to do, as plain sentences (the command line's status)."""
+    v = brake_view(brake_message() if text is None else text)
+    if v["kind"] == "other":
+        return v["why"]
+    return f"{v['why'][0].upper()}{v['why'][1:]}. {v['todo']}"
+
+
 def brake_text() -> str:
     """The brake's text as shown and as reviewed: an empty brake file reads as EMPTY_BRAKE."""
     try:
@@ -1920,10 +1962,9 @@ def apply_brake(ctx: Context, new_corrupt: int) -> bool:
     limit = ctx.cfg["replace"]["abort_if_new_corrupt_over"]
     if new_corrupt <= limit:
         return False
-    msg = (f"Safety brake: {new_corrupt} new corrupt files in one run (limit {limit}). Automatic replacement is "
-           f"paused until you check the drives and release the brake.")
-    set_brake(f"{dt.datetime.now():%Y-%m-%d %H:%M} {msg}\n")
-    log.error(msg)
+    msg = f"{new_corrupt} new corrupt files in one run (more than {limit}). Check your drives, then release the brake."
+    set_brake(f"{dt.datetime.now():%Y-%m-%d %H:%M} Safety brake: {msg}\n")
+    log.error("Safety brake: %s", msg)
     return True
 
 
@@ -2203,7 +2244,7 @@ def signature(detail: str | None) -> str:
     d = m.group(1) if m else d
     d = re.sub(r"0x[0-9a-fA-F]+|[0-9a-fA-F]{8,}", "#", d)
     d = re.sub(r"\d+(\.\d+)?", "#", d)
-    return re.sub(r"\s+", " ", d).strip().lower()[:160]
+    return re.sub(r"\s+", " ", d).strip().lower()[:160].rstrip()
 
 
 def signature_brake(con, ctx: Context) -> str:
@@ -2224,12 +2265,11 @@ def signature_brake(con, ctx: Context) -> str:
     ack = set(brake_acknowledged())
     for sig, n in sorted(groups.items(), key=lambda kv: -kv[1]):
         if n >= need and sig not in ack:
-            msg = (f"Safety brake: {n} files are flagged only for the same kind of error message (\"{sig[:90]}\"). "
-                   "That's more likely a checking problem than damage, so nothing is replaced until you've looked "
-                   "at a few of them and released the brake.")
-            set_brake(f"{dt.datetime.now():%Y-%m-%d %H:%M} {msg}\nsignature: {sig}\n")
-            log.error(msg)
-            return msg
+            msg = (f"{n} files flagged only for the same error message: a damaged batch or a checking problem. "
+                   "Look at a few of them, then release the brake.")
+            set_brake(f"{dt.datetime.now():%Y-%m-%d %H:%M} Safety brake: {msg}\nsignature: {sig}\n")
+            log.error("Safety brake: %s (\"%s\")", msg, sig[:90])
+            return "Safety brake: " + msg
     return ""
 
 
@@ -2973,7 +3013,8 @@ def quarantine_junk(cfg, path: str, expect: tuple | None = None) -> str:
 def check_one(ctx: Context, path: str, dense: bool = False) -> dict:
     """Check a single file (not stored). For the 'Check a file' tool."""
     if not ctx.tools["ffprobe"] or not ctx.tools["ffmpeg"]:
-        raise SetupError("ffmpeg and ffprobe were not found; set their location in Settings > App > Tools.")
+        raise SetupError("ffmpeg and ffprobe weren't found; set where they are in Settings > App > Tools.",
+                         "settings:tools")
     p = checks.probe(ctx.cfg, path)
     out = {"probe": p}
     if p["status"] in ("ok", "suspect"):
@@ -2981,19 +3022,21 @@ def check_one(ctx: Context, path: str, dense: bool = False) -> dict:
     return out
 
 
-def tool_problems(tools: dict) -> list[dict]:
-    """Required tools that weren't found, for the dashboard banner."""
+def tool_problems(tools: dict, drive_checks: bool = True) -> list[dict]:
+    """Tools that weren't found, for the dashboard: FFmpeg is required (level "err"); smartctl only matters while
+    drive checks are on, and without it Windows' own basic disk health is still read (level "warn")."""
     out = []
     if not tools.get("ffmpeg") or not tools.get("ffprobe"):
         missing = [n for n in ("ffmpeg", "ffprobe") if not tools.get(n)]
-        out.append({"tool": "FFmpeg", "missing": missing,
+        out.append({"tool": "FFmpeg", "missing": missing, "level": "err",
                     "why": "FrameMedic needs ffmpeg and ffprobe to read and check video files.",
                     "links": [("ffmpeg.org/download", "https://ffmpeg.org/download.html"),
                               ("Windows builds (gyan.dev)", "https://www.gyan.dev/ffmpeg/builds/")],
                     "hint": "or run: winget install Gyan.FFmpeg"})
-    if not tools.get("smartctl"):
-        out.append({"tool": "smartmontools", "missing": ["smartctl"],
-                    "why": "FrameMedic needs smartctl to check drive health (SMART).",
+    if drive_checks and not tools.get("smartctl"):
+        out.append({"tool": "smartmontools", "missing": ["smartctl"], "level": "warn",
+                    "why": "Without smartctl, drive checks only get Windows' basic disk health, not the full SMART "
+                           "readings.",
                     "links": [("smartmontools.org", "https://www.smartmontools.org/wiki/Download")],
                     "hint": "or run: winget install smartmontools.smartmontools"})
     return out

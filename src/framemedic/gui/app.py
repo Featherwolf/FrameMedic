@@ -21,7 +21,7 @@ from .page_files import FilesPage
 from .page_logs import LogsPage
 from .page_replacements import ReplacementsPage
 from .page_settings import SettingsPage
-from .widgets import confirm, error, info
+from .widgets import confirm, error, error_with_action, info
 from .worker import LogBridge, ScanWorker
 from .shell import open_path
 
@@ -230,7 +230,9 @@ class MainWindow(QMainWindow):
 
     # ---- helpers
     def go_to(self, key: str):
-        """Open a page; 'settings:tools' opens Settings scrolled to the Tools section."""
+        """Open a page. 'settings:tools' opens Settings at the Tools; 'settings:<section>' at that section (where
+        the cause of a notice is set). 'files:bitrot', 'files:corrupt' and 'files:search:<text>' open Files showing
+        those files."""
         page, _, section = key.partition(":")
         if page == "about":                                   # the last item, after the pages
             self.nav.setCurrentRow(self.nav.count() - 1)
@@ -238,6 +240,10 @@ class MainWindow(QMainWindow):
         self.nav.setCurrentRow([p[0] for p in PAGES].index(page))
         if page == "settings" and section == "tools":
             QTimer.singleShot(50, self.pages["settings"].focus_tools)
+        elif page == "settings" and section:
+            QTimer.singleShot(50, lambda: self.pages["settings"].focus_section(section))
+        elif page == "files" and section:
+            self.pages["files"].show_view(section)
 
     def ctx(self):
         if self._ctx is None:
@@ -562,15 +568,22 @@ class MainWindow(QMainWindow):
                            f"{len(rep)} replaced")
 
     def on_fail(self, msg):
+        page = getattr(self.worker, "fail_page", None)
         self._end_scan()
-        self.phase.setText("Run failed")
-        error(self, "Run", msg)
+        self.phase.setText("The scan couldn't start" if page else "The scan failed")
+        label = {"settings:tools": "Open Tools", "connections": "Open Connections"}.get(page)
+        if label:
+            if error_with_action(self, "Scan", msg, label):
+                self.go_to(page)
+        else:
+            error(self, "Scan", msg)
 
     def release_brake(self):
-        shown = engine.brake_text()
-        if confirm(self, "Release the safety brake", "Release the brake and let replacements resume on the next "
-                                                      "run? Only do this once you've checked the drives and the "
-                                                      "flagged files.", "Release"):
+        # the brake the notice showed: if a newer one has come on since, releasing is refused (it stays on)
+        shown = self.pages["dashboard"].brake_shown or engine.brake_text()
+        if confirm(self, "Release the safety brake", "Release the brake and let replacements and automatic "
+                                                      "deletions resume on the next run? Only do this once you've "
+                                                      "checked the drives and the flagged files.", "Release"):
             if not engine.release_brake(reviewed=shown) and engine.brake_message():
                 info(self, "Safety brake", "The brake changed while you were deciding (a newer one was set), so it "
                                            "stays on. Look at the new reason and release it again if you're sure.")
@@ -751,8 +764,8 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         try:
-            if engine.tool_problems(self.ctx().tools):
-                flag("settings", "A required tool (FFmpeg or smartmontools) wasn't found")
+            if any(p["level"] == "err" for p in engine.tool_problems(self.ctx().tools)):
+                flag("settings", "FFmpeg wasn't found")
         except Exception:
             pass
         if s["schedule"].get("enabled") and advisor.task_cache_fresh():

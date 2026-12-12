@@ -178,7 +178,9 @@ class SettingsPage(QWidget):
             self.tabs.addTab(page_scroll(inner_tab), name)
 
         # --- Replacement starts with the mode; Schedule with the active hours
+        self.sections = {}
         g = Section("Mode")
+        self.sections["Mode"] = g
         self.r_report = QRadioButton("Report only")
         self.r_replace = QRadioButton("Auto-replace")
         self.mode_group = QButtonGroup(self)
@@ -190,6 +192,7 @@ class SettingsPage(QWidget):
         pages["Replacement"].addWidget(g)
 
         g = Section("FrameMedic active hours")
+        self.sections["FrameMedic active hours"] = g
         self.sched_on = QCheckBox()
         g.add_check("Run automatically every day", self.sched_on,
                     "Uses a Windows scheduled task. A run cut short by a restart resumes at log-in.")
@@ -227,7 +230,7 @@ class SettingsPage(QWidget):
 
         # --- the sections from SPEC, on their tabs
         tab_of = {sec: tab for tab, secs in TABS for sec in secs}
-        self.sections = {}
+        self.sections = getattr(self, "sections", {})
         for title, fields in SPEC.items():
             g = Section(title)
             self.sections[title] = g
@@ -398,6 +401,21 @@ class SettingsPage(QWidget):
         other = {"ffmpeg": "ffprobe", "ffprobe": "ffmpeg"}.get(name)
         if other and proc.resolve_configured(other, d) and not self.tool_edits[other][0].text().strip():
             self.tool_edits[other][0].setText(d)
+
+    def focus_section(self, title: str) -> bool:
+        """Open the tab a section is on and scroll to it, from a notice whose cause is set there (e.g. "Safety
+        brake", "FrameMedic active hours"). False if there's no such section."""
+        g = self.sections.get(title)
+        if g is None:
+            return False
+        for i in range(self.tabs.count()):
+            sa = self.tabs.widget(i)
+            if sa is not None and sa.isAncestorOf(g):
+                self.tabs.setCurrentIndex(i)
+                if hasattr(sa, "ensureWidgetVisible"):
+                    sa.ensureWidgetVisible(g)
+                return True
+        return False
 
     def focus_tools(self):
         """Open the Tools tab (from the dashboard's missing-tool error)."""
@@ -660,7 +678,8 @@ class SettingsPage(QWidget):
         old = settings_mod.load()
         s = self.collect()
         if s["thresholds"]["deep_errors_suspect"] > s["thresholds"]["deep_errors_corrupt"]:
-            error(self, "Settings", "The suspect threshold must not be above the corrupt threshold.")
+            error(self, "Settings", "'Decode errors that mean suspect' can't be more than 'Decode errors that mean "
+                                    "corrupt' (Settings > Checks > Tolerances). Nothing was saved.")
             return
         if s["replace"]["quarantine_location"] == "folder":
             why = settings_mod.quarantine_folder_problem(s, s["replace"]["quarantine_folder"])

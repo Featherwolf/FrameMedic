@@ -31,8 +31,9 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   - A safety brake stops everything if one run suddenly finds lots of new problems (usually a drive
     issue), or many files fail the same way (usually a checking problem), and replacements pause while
     a disk reports it's failing. What scans cut short or run in Report only found is counted too, before
-    Auto-replace acts on it. Both thresholds are in Settings > Replacement > Safety brake, where you can
-    also switch the brake off (not recommended; the dashboard says so while it's off).
+    Auto-replace acts on it. Both thresholds are in Settings > Replacement > Safety brake (the brake's
+    notice on the Dashboard has a **Brake settings** button that goes there), where you can also switch the
+    brake off (not recommended; the dashboard says so while it's off).
   - A database you import is history only: its results never count as the check a replacement needs.
 - **No half-measures.** If a run stops (end of active hours, Stop, crash or reboot):
   - a file is only recorded as checked if its check finished

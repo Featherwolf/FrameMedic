@@ -22,6 +22,7 @@ class ScanWorker(QThread):
         self.quick_only = quick_only
         self.only = only
         self.ctx = None
+        self.fail_page = None
         self._cancel_asked = False        # Stop pressed (kept for a Stop pressed before the run has its context)
         self._stop_now_asked = False
 
@@ -40,6 +41,7 @@ class ScanWorker(QThread):
                             only=self.only)
             self.finished_ok.emit(st)
         except engine.SetupError as e:
+            self.fail_page = getattr(e, "page", None)       # where it's fixed: the window offers to go there
             self.failed.emit(str(e))
         except Exception as e:
             engine.log.exception("scan failed")

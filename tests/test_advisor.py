@@ -36,12 +36,12 @@ class TestFindings(_HomeCase):
         summary = reports.summary(store.connect(), ctx)
         found = advisor.findings(s, ctx, summary, check_task=False)
         self.assertIn("problem", self.levels(found, "no API key"))        # the test connection has no key
-        self.assertIn("tip", self.levels(found, "Automatic runs are off"))
+        self.assertIn("tip", self.levels(found, "Automatic scans are off"))
         self.assertIn("tip", self.levels(found, "Connect Plex"))
         # an unreachable library folder
         s["connections"][0]["libraries"].append({"path": r"Z:\nowhere\at-all", "local": "", "enabled": True})
         found = advisor.findings(s, engine.Context(s), summary, check_task=False)
-        self.assertIn("problem", self.levels(found, "reachable from this PC"))
+        self.assertIn("problem", self.levels(found, "can't be reached from this PC"))
         # problems are listed before tips
         self.assertEqual(found[0]["level"], "problem")
 
@@ -58,7 +58,7 @@ class TestFindings(_HomeCase):
                 {"status": "failing", "model": "Disk X", "disk": "Disk 1", "detail": "SMART FAILED"}]}
             found = advisor.findings(s, ctx, summary, check_task=False)
             self.assertFalse(self.levels(found, "no API key"))
-            self.assertIn("tip", self.levels(found, "3 corrupt file(s) are waiting"))
+            self.assertIn("tip", self.levels(found, "3 corrupt files are waiting"))
             self.assertIn("problem", self.levels(found, "reports it's failing"))
         finally:
             patcher.stop()

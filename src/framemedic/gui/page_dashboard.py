@@ -16,6 +16,52 @@ VERDICT_KEYS = reports.VERDICT_ORDER
 LABEL = reports.VERDICT_LABEL
 
 
+def _since(when: str) -> str:
+    """'11:40' today, 'yesterday 23:40', or the date and time."""
+    import datetime as dt
+    try:
+        t = dt.datetime.strptime(when, "%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return ""
+    days = (dt.date.today() - t.date()).days
+    return f"{t:%H:%M}" if days == 0 else f"yesterday {t:%H:%M}" if days == 1 else f"{t:%Y-%m-%d %H:%M}"
+
+
+def brake_banner_text(text: str) -> str:
+    """The safety brake as a short notice: since when, what's paused and why, then what to do; the kind of error
+    it's about on a line of its own (in full in the tooltip, see brake_banner_tip)."""
+    import html
+    v = engine.brake_view(text)
+    since = _since(v["when"])
+    head = f"<b>Safety brake on{' since ' + since if since else ''}:</b> replacements and automatic deletions are paused"
+    if v["kind"] == "other":
+        out = f"{head}. {html.escape(v['why'])}"
+    else:
+        out = f"{head} because {html.escape(v['why'])}. {html.escape(v['todo'])}"
+    if v["error"]:
+        err = v["error"] if len(v["error"]) <= 120 else v["error"][:117] + "..."
+        out += f"<br><span style='font-size:8.5pt'>Kind of error: <i>{html.escape(err)}</i></span>"
+    return out
+
+
+def brake_files_target(text: str) -> str:
+    """Where Show the files goes: for a same-error brake, the flagged files whose problem contains the longest
+    plain part of the error (the kind of error has its numbers as #); otherwise every corrupt file."""
+    import re
+    v = engine.brake_view(text)
+    if v["kind"] == "same" and v["error"]:
+        parts = sorted((p.strip() for p in re.split(r"[#@\[\]()]", v["error"])), key=len, reverse=True)
+        if parts and len(parts[0]) >= 8:
+            return "files:search:" + parts[0]
+    return "files:corrupt"
+
+
+def brake_banner_tip(text: str) -> str:
+    """The kind of error in full (the notice shortens a long one)."""
+    e = engine.brake_view(text)["error"]
+    return f"Kind of error (numbers shown as #): {e}" if e else ""
+
+
 class DashboardPage(QWidget):
     export_requested = Signal(str)       # "html" | "pdf" | "csv-flagged" | ...
     navigate = Signal(str)
@@ -130,6 +176,7 @@ class DashboardPage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page_scroll(inner))
         self.on_release_brake = None
+        self.brake_shown = ""
         self.start_first_scan = None
         self.open_update = None
         self.update_info = None
@@ -176,7 +223,16 @@ class DashboardPage(QWidget):
     NOTICE_ORDER = {"err": 0, "warn": 1, "update": 2, "info": 3, "tip": 4}
     PAGE_BUTTONS = {"connections": "Open Connections", "settings": "Open Settings", "drives": "Open Drives",
                     "logs": "Open Activity log", "settings:tools": "Open Tools", "fix:task": "Point it here",
-                    "about": "Open About"}
+                    "fix:task-create": "Set it up", "about": "Open About"}
+
+    @classmethod
+    def page_button(cls, page: str | None) -> str:
+        """The button for a notice's page ("settings:<section>" opens Settings at that section), or ""."""
+        if not page:
+            return ""
+        if page in cls.PAGE_BUTTONS:
+            return cls.PAGE_BUTTONS[page]
+        return "Open Settings" if page.startswith("settings:") else ""
 
     def _finding_notices(self) -> list:
         """Setup check results as notices: problems, warnings and tips, each with its button."""
@@ -190,9 +246,10 @@ class DashboardPage(QWidget):
             label = ("Tip: " if f["level"] == "tip" else "") + f["text"]
             h.addWidget(banner(label, {"err": "err", "warn": "warn"}.get(kind, "info")), 1)
             page = f.get("page")
-            if page in self.PAGE_BUTTONS:
-                b = QPushButton(self.PAGE_BUTTONS[page])
-                if page == "fix:task":
+            label = self.page_button(page)
+            if label:
+                b = QPushButton(label)
+                if page in ("fix:task", "fix:task-create"):
                     b.clicked.connect(lambda: self.fix_task and self.fix_task())
                 else:
                     b.clicked.connect(lambda _=False, p=page: self.navigate.emit(p))
@@ -291,50 +348,85 @@ class DashboardPage(QWidget):
                 w.deleteLater()
         notices: list[tuple[str, QWidget]] = []      # (kind, widget); shown by kind, then in this order
         tools = ctx.tools if ctx is not None else {}
-        for prob in engine.tool_problems(tools):
+        drive_checks = bool(ctx.settings.get("smart", {}).get("enabled", True)) if ctx is not None else True
+        for prob in engine.tool_problems(tools, drive_checks):
             links = " or ".join(f"<a href='{u}'>{t}</a>" for t, u in prob["links"])
             w = QWidget()
             h = QHBoxLayout(w)
             h.setContentsMargins(0, 0, 0, 0)
             h.addWidget(banner(f"<b>{prob['tool']} not found.</b> {prob['why']} Download it from {links}, or "
                                f"use <i>Set location</i> if it's installed elsewhere.",
-                               "err", rich=True), 1)
+                               prob["level"], rich=True), 1)
             go = QPushButton("Set location...")
             go.setToolTip("Installed somewhere unusual? Tell FrameMedic where it is")
             go.clicked.connect(lambda: self.navigate.emit("settings:tools"))
             h.addWidget(go)
-            notices.append(("err", w))
+            if prob["tool"] == "smartmontools":
+                off = QPushButton("Drive settings")
+                off.setToolTip("Settings > Integrity > Drive health: drive checks can be switched off")
+                off.clicked.connect(lambda: self.navigate.emit("settings:Drive health"))
+                h.addWidget(off)
+            notices.append((prob["level"], w))
         if s["junk"].get("dangerous"):
             w = QWidget()
             h = QHBoxLayout(w)
             h.setContentsMargins(0, 0, 0, 0)
-            h.addWidget(banner(f"{s['junk']['dangerous']} program or shortcut file(s) found in library folders, "
-                               "a common way malware hides in downloads.", "warn"), 1)
+            n = s["junk"]["dangerous"]
+            h.addWidget(banner(f"{n:,} program{'s' if n != 1 else ''} or shortcut{'s' if n != 1 else ''} found in "
+                               "library folders: a common way malware hides in downloads.", "warn"), 1)
             rv = QPushButton("Review")
             rv.clicked.connect(lambda: self.review_junk and self.review_junk())
             h.addWidget(rv)
             notices.append(("warn", w))
         if s["bitrot"]:
-            notices.append(("err", banner(f"{s['bitrot']} file(s) changed without being modified (silent "
-                                          "corruption). See Files.", "err")))
+            w = QWidget()
+            h = QHBoxLayout(w)
+            h.setContentsMargins(0, 0, 0, 0)
+            n = s["bitrot"]
+            h.addWidget(banner(f"{n:,} file{'s' if n != 1 else ''} changed although nothing modified "
+                               f"{'them' if n != 1 else 'it'} (silent corruption).", "err"), 1)
+            show = QPushButton("Show them")
+            show.clicked.connect(lambda: self.navigate.emit("files:bitrot"))
+            h.addWidget(show, 0, Qt.AlignVCenter)
+            notices.append(("err", w))
         st_banner = self._run_status(s, running)
         if st_banner:
             notices.append(({"bannerErr": "err", "bannerWarn": "warn"}.get(st_banner.objectName(), "info"),
                             st_banner))
         b = engine.brake_message()
+        self.brake_shown = ""
         if b:
             w = QWidget()
             h = QHBoxLayout(w)
             h.setContentsMargins(0, 0, 0, 0)
-            h.addWidget(banner("Safety brake is on: " + b, "err"), 1)
+            bl = banner(brake_banner_text(b), "err", rich=True)
+            bl.setToolTip(brake_banner_tip(b))
+            h.addWidget(bl, 1)
+            self.brake_shown = b            # what Release brake releases: never a newer brake you haven't seen
+            show = QPushButton("Show the files")
+            show.setToolTip("The files it's about, on the Files page")
+            target = brake_files_target(b)
+            show.clicked.connect(lambda _=False, t=target: self.navigate.emit(t))
             rel = QPushButton("Release brake")
             rel.clicked.connect(lambda: self.on_release_brake and self.on_release_brake())
-            h.addWidget(rel)
+            sett = QPushButton("Brake settings")
+            sett.setToolTip("Settings > Replacement > Safety brake: switch it off, or change when it comes on")
+            sett.clicked.connect(lambda: self.navigate.emit("settings:Safety brake"))
+            for btn in (show, rel, sett):
+                h.addWidget(btn, 0, Qt.AlignVCenter)
             notices.append(("err", w))
         has_libs = bool(ctx and ctx.cfg["general"]["roots"])
-        if not tot and not has_libs:
-            notices.append(("warn", banner("No files yet. Add a Sonarr or Radarr connection under Connections, "
-                                           "and choose its library folders.", "warn")))
+        if not tot and not has_libs and not any(f.get("text", "").startswith("No library folders yet")
+                                                for f in self.findings):
+            w = QWidget()
+            h = QHBoxLayout(w)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(banner("No library folders yet, so there's nothing to scan. Add Sonarr, Radarr or a folder.",
+                               "warn"), 1)
+            go = QPushButton("Open Connections")
+            go.clicked.connect(lambda: self.navigate.emit("connections"))
+            h.addWidget(go, 0, Qt.AlignVCenter)
+            notices.append(("warn", w))
         elif s["probed"] == 0 and has_libs and not running:
             w = QWidget()
             h = QHBoxLayout(w)

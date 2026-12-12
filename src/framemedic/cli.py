@@ -89,7 +89,11 @@ def cmd_status(a):
         print(f"replacements {k:12s} {v}")
     b = engine.brake_message()
     if b:
-        print("SAFETY BRAKE:", b)
+        v = engine.brake_view(b)
+        print(f"SAFETY BRAKE{' (since ' + v['when'] + ')' if v['when'] else ''}: "
+              + engine.brake_summary(b).replace("release the brake", "release it with 'unbrake'"))
+        if v["error"]:
+            print("  kind of error:", v["error"])
     if s["runs"]:
         r = s["runs"][-1]
         print(f"last run: {fmt_ts(r['started'])} -> {fmt_ts(r['ended'])} ({r['mode']})")
@@ -151,7 +155,12 @@ def cmd_recheck(a):
 
 
 def cmd_unbrake(a):
-    print("safety brake released" if engine.release_brake() else "the safety brake is not set")
+    if not engine.brake_message():
+        print("the safety brake is not set")
+    elif engine.release_brake():
+        print("safety brake released")
+    else:
+        print("couldn't release the safety brake (it's busy, or your choice couldn't be saved); try again")
 
 
 def cmd_import_db(a):
