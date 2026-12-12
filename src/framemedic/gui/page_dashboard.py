@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QGridLayout, QHBoxLayout, QLabel, QMenu, QPushBut
 from .. import engine, reports, store
 from ..util import compact, fmt_ts, human_size
 from . import charts
+from .run_panel import RunPanel
 from .widgets import Card, StatTile, banner, page_header, page_scroll
 
 VERDICT_KEYS = reports.VERDICT_ORDER
@@ -71,6 +72,9 @@ class DashboardPage(QWidget):
         self.junk_btn = jb
         self.review_junk = None
         lay.addLayout(grid)
+
+        self.run_panel = RunPanel()            # the run going on now (hidden otherwise)
+        lay.addWidget(self.run_panel)
 
         c = Card("Verdicts", "Every file's latest result")
         self.seg = charts.SegmentedBar()
@@ -270,10 +274,7 @@ class DashboardPage(QWidget):
             return banner(f"The last run was interrupted around {fmt_ts(r['ended'])} (app closed or PC restarted). "
                           f"Progress is saved; it carries on {when}."
                           f"{left_txt}", "warn")
-        if st == "running":
-            return banner(f"A run is in progress (started {fmt_ts(r['started'])}, last update "
-                          f"{fmt_ts(r.get('updated'))}).", "info")
-        return None
+        return None             # a run in progress: the run panel below shows it
 
     def refresh(self, con, ctx=None, mode: str = "report", running: bool = False):
         s = reports.summary(con, ctx)

@@ -59,14 +59,23 @@ def run_with_tray(ctx, run_fn):
     tray = QSystemTrayIcon(icon.app_icon())
     tray.setToolTip(f"{APP_NAME}: nightly run starting")
     menu = QMenu()
+    status = menu.addAction("Nightly run: starting")      # what it's doing now
+    status.setEnabled(False)
     menu.addAction("Open FrameMedic", open_window)
+    menu.addSeparator()
     stop = menu.addAction("Stop this run (progress is saved)")
 
     def do_stop():
-        ctx.cancel.set()
-        stop.setEnabled(False)
-        stop.setText("Stopping after the checks in progress...")
-        tray.setToolTip(f"{APP_NAME}: stopping after the checks in progress")
+        """First after the checks in progress; a second time, abandoning those too (checked next time)."""
+        if not ctx.cancel.is_set():
+            ctx.cancel.set()
+            stop.setText("Stop now (abandon the checks in progress)")
+            tray.setToolTip(f"{APP_NAME}: stopping after the checks in progress")
+        else:
+            ctx.stop_now.set()
+            stop.setEnabled(False)
+            stop.setText("Stopping now...")
+            tray.setToolTip(f"{APP_NAME}: stopping now")
     stop.triggered.connect(do_stop)
     tray.setContextMenu(menu)
     tray.activated.connect(lambda reason: open_window() if reason in (QSystemTrayIcon.Trigger,
@@ -79,8 +88,12 @@ def run_with_tray(ctx, run_fn):
     watch = QTimer(interval=5000, timeout=follow_window)
     watch.start()
 
-    bridge.progress.connect(lambda ph, d, t, cur: tray.setToolTip(
-        f"{APP_NAME}: nightly run\n{describe(ph, d, t, cur)}"[:127]))
+    def show_progress(ph, d, t, cur):
+        text = describe(ph, d, t, cur)
+        status.setText(f"Nightly run: {text}"[:80])
+        if not ctx.cancel.is_set():
+            tray.setToolTip(f"{APP_NAME}: nightly run\n{text}"[:127])
+    bridge.progress.connect(show_progress)
     ctx.progress = lambda ph, d, t, cur="": bridge.progress.emit(ph, d, t, cur)
     out: dict = {}
 

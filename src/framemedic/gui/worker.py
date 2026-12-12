@@ -26,6 +26,7 @@ class ScanWorker(QThread):
     def run(self):
         try:
             self.ctx = engine.Context(settings_mod.load())
+            self.ctx.started_by = "window"
             self.ctx.progress = lambda ph, d, t, cur="": self.progress.emit(ph, d, t, cur)
             st = engine.run(self.ctx, report_only=self.report_only, minutes=self.minutes,
                             sample=self.sample, respect_hours=self.respect_hours, quick_only=self.quick_only,
