@@ -46,6 +46,19 @@ Qt Charts is **not** used (it isn't LGPL-licensed). Every chart is drawn by the 
 | FFmpeg (`ffmpeg`, `ffprobe`) | LGPL-2.1+ / GPL-2.0+ depending on the build | Required. Reads and decodes video. |
 | smartmontools (`smartctl`) | GPL-2.0 | Optional. Detailed drive health. |
 
-FrameMedic runs these as separate programs and never links to or redistributes them. Sonarr,
-Radarr and Plex are reached only through their public HTTP APIs. All names are trademarks of their
-respective owners, and this project isn't affiliated with any of them.
+FrameMedic runs these as separate programs and never links to or redistributes them.
+
+## Services it can connect to (not included; you run them yourself)
+
+| Service | License | Used for |
+|---|---|---|
+| Sonarr | GPL-3.0 | Optional. Replacing broken episodes. |
+| Radarr | GPL-3.0 | Optional. Replacing broken movies. |
+| Plex Media Server | Proprietary | Optional. Checking first what it couldn't play; pausing scans while it transcodes. |
+| Jellyfin | GPL-2.0 | Optional. As for Plex. |
+| Emby Server | Proprietary | Optional. As for Plex. |
+| Kometa | MIT | Optional. Connection details can be imported from its `config.yml`. |
+
+They're reached only through their public HTTP APIs (Kometa's file is only read), and none of their
+code is included. All names are trademarks of their respective owners, and this project isn't
+affiliated with any of them.

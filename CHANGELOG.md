@@ -2,6 +2,9 @@
 
 ## 0.3.1
 
+**Changed**
+- The third-party notices list Sonarr, Radarr, Plex, Jellyfin, Emby and Kometa.
+
 **Fixed**
 - A library folder that holds the quarantine folder is scanned again (without the quarantine folder). Nothing in
   it is replaced, and the Dashboard asks you to move the quarantine folder out of it.
