@@ -436,8 +436,7 @@ nothing has changed: FrameMedic only reads your files until you turn on Auto-rep
   start. It refuses to install while a scan is running, and if FrameMedic can't write to its folder
   it offers to save the new exe to Downloads instead. On the command line:
   `FrameMedic.exe update [--install]`.
-- **Release builds by GitHub Actions** on every version tag, ready for free code signing through the
-  SignPath Foundation. Adds `CODE_SIGNING_POLICY.md` and `docs/SIGNING.md`.
+- **Release builds by GitHub Actions** on every version tag.
 
 ## 0.1.3
 
