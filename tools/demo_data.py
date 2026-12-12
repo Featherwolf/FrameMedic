@@ -121,7 +121,7 @@ def main():
                           (r"D:\Media\Movies\Blue Hour (2019)\setup.exe", "dangerous", 2_310_144),
                           (r"E:\Media\Kids TV\Pocket Rockets\Season 1\Pocket Rockets - S01E09.mkv.part", "leftover", 412_090_368),
                           (r"D:\Media\Movies\Snowline (2021)\snowline.r00", "leftover", 50_000_000)):
-        con.execute("INSERT OR REPLACE INTO junk VALUES(?,?,?,?,?,?,?)",
+        con.execute("INSERT OR REPLACE INTO junk(pkey,path,root,kind,size,mtime,first_seen) VALUES(?,?,?,?,?,?,?)",
                     (os.path.normcase(p), p, os.path.dirname(p), kind, size, now - 86400 * 3, now - 86400 * 3))
     # a few requests waiting for the next run, so the Files page shows its Scheduled column in use
     con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey IN "
