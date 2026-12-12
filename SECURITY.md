@@ -24,15 +24,15 @@ Only the latest release gets fixes.
 
 ## Privacy
 
-FrameMedic doesn't send any information to other networked systems unless you configure or request
-it:
+FrameMedic connects only to:
 
-- It connects only to the Sonarr, Radarr, Plex, Jellyfin and Emby servers you add under
-  Connections, to read library information, request replacements and see what a media server
-  couldn't play.
-- It checks GitHub (`api.github.com` and `github.com`) for new FrameMedic releases when it starts and
-  every 24 hours while it runs, and downloads one when you choose to install it (or by itself, if you
-  turn on automatic installs). Both are in Settings > App > Updates.
-- Links in the app (FFmpeg, smartmontools, Ko-fi) open in your browser only when you click them.
+- the Sonarr, Radarr, Plex, Jellyfin and Emby servers you add under Connections, to read library
+  information, request replacements and see what a media server couldn't play;
+- GitHub, for updates. The window checks `api.github.com` for new releases when it starts and every
+  24 hours while it's open (scheduled scans never check). It downloads one from `github.com` (served
+  from `*.githubusercontent.com`) when you choose to install it, or by itself if you turn on automatic
+  installs. Both are in Settings > App > Updates.
+
+Links in the app open in your browser only when you click them.
 
 No telemetry, usage data or personal data is collected or sent.

@@ -133,7 +133,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
    *Install for all users* in the first dialog if you prefer Program Files.
    - **Prefer a portable app?** Download **`FrameMedic-Portable.exe`** instead and run it from anywhere. It
      can be installed properly later from About.
-   - Windows SmartScreen may warn the first time while releases are unsigned: choose *More info >
+   - Windows SmartScreen may warn the first time (releases aren't code-signed): choose *More info >
      Run anyway*, or compare the download with its published `.sha256`.
 2. The **setup wizard** opens. Add Sonarr and/or Radarr (URL + API key from *Settings > General* in
    each), import them from a Kometa `config.yml`, or add plain folders. If Sonarr/Radarr see a folder
