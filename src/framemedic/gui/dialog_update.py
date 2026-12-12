@@ -5,7 +5,7 @@ import os
 import threading
 import webbrowser
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar, QPushButton,
                                QStackedWidget, QVBoxLayout, QWidget)
 
@@ -25,10 +25,17 @@ class UpdateDialog(QDialog):
     quit_requested = Signal()              # the installer takes over: just close the app
     _progress = Signal(int, int)
 
-    def __init__(self, parent=None, info: dict | None = None, scan_running=lambda: False, chosen: bool = False):
-        """chosen: install this exact version even if it isn't newer (going back to an earlier one)."""
+    STOP_WAIT_MINUTES = 15          # how long "Stop the scan and install" waits for the scan to end
+
+    def __init__(self, parent=None, info: dict | None = None, scan_running=lambda: False, chosen: bool = False,
+                 stop_scan=None):
+        """chosen: install this exact version even if it isn't newer (going back to an earlier one).
+        scan_running: is any scan going (this window's or the nightly one)? stop_scan: asks it to stop after the
+        checks in progress (offered when a scan is in the way)."""
         super().__init__(parent)
         self.chosen = chosen
+        self.stop_scan = stop_scan
+        self._wait_timer = None
         self.setWindowTitle("Install another version" if chosen else "Update FrameMedic")
         self.resize(620, 440)
         self.info = info
@@ -64,6 +71,7 @@ class UpdateDialog(QDialog):
         self.buttons.addStretch(1)
         lay.addLayout(self.buttons)
         self._progress.connect(self._on_progress)
+        self.finished.connect(lambda _r: self._stop_waiting(close=False))    # closed: never install later
         if info:
             self.show_result(info)
         else:
@@ -186,20 +194,74 @@ class UpdateDialog(QDialog):
         self.accept()
 
     def install(self):
+        if self._wait_timer is not None:
+            return                      # already waiting for a scan to stop
+        if not self._try_install():
+            self._scan_in_the_way()
+
+    def _try_install(self) -> bool:
+        """Install now; False (nothing done) while a scan is running, here or the nightly one."""
         if self.scan_running():
-            self.text.setText("A scan is running. Stop it first (its progress is saved), then install.")
-            return
+            return False
         from .. import engine
         try:
             lock = engine.RunLock()     # no scan, here or the scheduled one, from before anything is changed
             lock.__enter__()            # (going back's preparation included) until the new version is in place
         except engine.SetupError:
-            self._error("A scan is running. Stop it first (its progress is saved), then install.")
-            return
+            return False
         try:
             self._install_locked()
         finally:
             lock.__exit__(None, None, None)
+        return True
+
+    def _scan_in_the_way(self):
+        self.title.setText("A scan is running")
+        self.stack.setCurrentIndex(0)
+        msg = ("A scan is running (the nightly run, or one started here), so FrameMedic can't be updated right "
+               "now. Stopping it is safe: its progress is saved and it carries on with the next run.")
+        if self.stop_scan is None:
+            self.text.setText(msg + " Stop it, then install.")
+            self._set_buttons(("Close", self.reject, True))
+            return
+        self.text.setText(msg + " FrameMedic can stop it for you (after the checks in progress finish) and "
+                                "install as soon as it has stopped.")
+        self._set_buttons(("Later", self.reject, False), ("Stop the scan and install", self._stop_then_install, True))
+
+    def _stop_then_install(self):
+        try:
+            self.stop_scan()
+        except Exception as e:
+            self._error(f"Couldn't stop the scan: {e}")
+            return
+        self.title.setText("Stopping the scan")
+        self.text.setText("Waiting for the checks in progress to finish (the scan's progress is saved). FrameMedic "
+                          f"{self.info['version']} installs as soon as the scan has stopped.")
+        self.stack.setCurrentIndex(2)
+        self.bar.setRange(0, 0)
+        self._set_buttons(("Don't install", self._stop_waiting, False))
+        self._waited = 0
+        self._wait_timer = QTimer(self, interval=1000, timeout=self._wait_tick)
+        self._wait_timer.start()
+
+    def _wait_tick(self):
+        self._waited += 1
+        if self.scan_running():
+            if self._waited >= 60 * self.STOP_WAIT_MINUTES:
+                self._stop_waiting(close=False)
+                self._error(f"The scan hasn't stopped after {self.STOP_WAIT_MINUTES} minutes, so nothing was "
+                            "installed. Try again once it has.")
+            return
+        self._stop_waiting(close=False)
+        if not self._try_install():     # another scan started in that moment
+            self._scan_in_the_way()
+
+    def _stop_waiting(self, close: bool = True):
+        if self._wait_timer is not None:
+            self._wait_timer.stop()
+            self._wait_timer = None
+        if close:
+            self.reject()
 
     def _install_locked(self):
         # the download is checked (held: the published file, its kind, signer and version) before anything else

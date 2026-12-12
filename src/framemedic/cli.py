@@ -45,6 +45,9 @@ def cmd_run(a):
     from .proc import hold_app_mutex
     hold_app_mutex()
     ctx = _ctx()
+    # what the scheduled task starts (`run` as it is) shows as the nightly run; anything else as a command line
+    ctx.started_by = "task" if not (a.report_only or a.minutes or a.ignore_hours or a.quick or a.sample is not None
+                                    or a.only != "full") else "command"
     from .proc import lower_own_priority
     lower_own_priority()
     def call():
@@ -274,7 +277,8 @@ def cmd_uninstall_cleanup(a):
     failed = []
     owned = {"state": ["library.db", "library.db-wal", "library.db-shm", "connections.json", "ui.json",
                        "update.json", "health.json", "brake-accepted.json", "BRAKE.txt", "STOP-REQUEST", "run.lock",
-                       "brake.lock", "sidebar.json", "key_origins.json", "key_origins.json.tmp"],
+                       "brake.lock", "sidebar.json", "key_origins.json", "key_origins.json.tmp",
+                       "progress.json", "progress.json.tmp"],
              "logs": ["framemedic.log", "framemedic.log.*", "activity.log", "activity.log.*", "deletions.log"],
              "reports": ["[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].html",
                          "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]_[0-9][0-9][0-9][0-9].csv",

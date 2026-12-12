@@ -13,7 +13,7 @@ import re
 import threading
 import time
 
-from . import APP_ID, active_hours, checks, credstore, paths, proc, settings as settings_mod, smart, store
+from . import APP_ID, active_hours, checks, credstore, live as live_mod, paths, proc, settings as settings_mod, smart, store
 from .clients import ApiError, Arr, MediaBrowser, Plex
 from .util import fmt_ts, key_of, now, quick_id
 
@@ -410,6 +410,7 @@ class Budget:
             if not busy_names:
                 if announced:
                     log.info("media server idle again, resuming")
+                    (getattr(self.ctx, "live", None) or live_mod.NULL).note("")
                 return True
             if not announced:
                 who = " and ".join(busy_names)
@@ -686,6 +687,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         phases = [p for p in phases if p[0] in kinds]
     workers = max(1, int(cfg["schedule"]["workers"]))
     grace = 60 * float(cfg["schedule"].get("grace_minutes", 3))
+    live = getattr(ctx, "live", None) or live_mod.NULL
     pool = cf.ThreadPoolExecutor(max_workers=workers)
     try:
         for task, get_keys, new_only in phases:
@@ -695,9 +697,12 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
             label = {"probe": "Quick check", "deep": "Deep check", "hash": "Checksums",
                      "verify": "Verifying checksums"}[task] + (" (new files)" if new_only else "")
             log.info("phase: %s %s files: %d", task, "new/flagged" if new_only else "backlog", len(keys))
+            live.stage("new" if new_only else live_mod.TASK_STAGE[task])
+            live.step(label, 0, len(keys))
             it = iter(keys)
             running: dict = {}
             started_at: dict = {}
+            wall_at: dict = {}              # when each check started, by the clock (for the window)
             done_count = 0
             exhausted = False
             stop_since = None
@@ -724,14 +729,20 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                                           json.loads(r["info"] or "{}"), (r["mtime"] or 0) >= newcut)
                     running[fut] = r
                     started_at[fut] = time.monotonic()
+                    wall_at[fut] = time.time()
                 if not running:
                     break
+                live.active([(r["path"], wall_at.get(f, 0.0)) for f, r in running.items()])
+                live.heartbeat()
                 # also notice the deadline while every worker is busy (no free slot to try)
                 if not stats["stopped_early"] and budget.expired():
                     stats["stopped_early"] = True
                     exhausted = True
                 if stats["stopped_early"]:
                     stop_since = stop_since or now()
+                    if not ctx.stop_now.is_set() and stop_now_requested():
+                        log.info("stop now requested from the FrameMedic window or tray")
+                        ctx.stop_now.set()
                     if not proc.ABORT.is_set() and (now() - stop_since >= grace or ctx.stop_now.is_set()):
                         log.info("abandoning %d check(s) still in progress; those files stay unchecked", len(running))
                         proc.ABORT.set()
@@ -740,6 +751,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                 found_new = False
                 for fut in finished:
                     r = running.pop(fut)
+                    wall_at.pop(fut, None)
                     elapsed = time.monotonic() - started_at.pop(fut, time.monotonic())
                     k = r["pkey"]
                     try:
@@ -791,6 +803,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     record.save(stats, force=True)   # new findings and the run's count of them, saved together
                 con.commit()        # saved before waiting again: the window is never kept waiting by a run
             con.commit()
+            live.active([])
             if stats["stopped_early"]:
                 log.info({"user": "stopped by user", "hours": "end of FrameMedic active hours reached",
                           "time": "time limit reached"}.get(budget.reason, "stopping") + "; progress saved")
@@ -2693,17 +2706,29 @@ class RunLock:
         self.f.close()
 
 
-def request_stop() -> None:
-    """Ask the run going on in another FrameMedic process (e.g. the nightly task) to stop gracefully."""
+def request_stop(now_too: bool = False) -> bool:
+    """Ask the run going on in another FrameMedic process (e.g. the nightly task) to stop: after the checks in
+    progress, or with now_too, abandoning those too (their files are checked next time). False if the request
+    couldn't be written."""
     try:
         with open(paths.stop_request_file(), "w", encoding="utf-8") as f:
-            f.write(str(now()))
+            f.write(("now " if now_too else "") + str(now()))
+        return True
     except OSError:
-        pass
+        return False
 
 
 def stop_requested() -> bool:
     return os.path.exists(paths.stop_request_file())
+
+
+def stop_now_requested() -> bool:
+    """A stop request that also abandons the checks in progress."""
+    try:
+        with open(paths.stop_request_file(), encoding="utf-8") as f:
+            return f.read(16).startswith("now")
+    except OSError:
+        return False
 
 
 def clear_stop_request(older_than: float | None = None) -> None:
@@ -2764,6 +2789,22 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                 return stats
             log.info("=== run started (mode=%s%s) ===", mode, "" if respect_hours else ", ignoring active hours")
             budget = Budget(ctx, minutes, respect_hours)
+            kinds = RUN_KINDS.get("quick" if quick_only else (only or "full"))
+            live = live_mod.Live(run_id=rec.id, by=getattr(ctx, "started_by", "") or "command",
+                                 kind="sample" if sample is not None else ("quick" if quick_only else (only or "full")),
+                                 sample=sample, mode=mode, until=budget.deadline,
+                                 until_kind=budget.kind if budget.deadline is not None else None,
+                                 stages=live_mod.plan(kinds, mode), stats=stats, started=rec.t0)
+            ctx.live = live
+            outer_progress = ctx.progress
+
+            def progress(phase, done, total, current=""):
+                try:
+                    live.progress(phase, done, total, current)
+                except Exception:
+                    pass
+                outer_progress(phase, done, total, current)
+            ctx.progress = progress
             if ctx.cfg["smart"].get("enabled"):
                 ctx.progress("drives", 0, 0, "Checking drive health")
                 try:
@@ -2790,6 +2831,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                 keys = list(dict.fromkeys(flagged + keys))
             limit = ctx.cfg["replace"]["max_per_run"]
             outcomes: list[dict] = []
+            live.outcomes = outcomes            # (added to in place below)
             # Replace what earlier runs found first, so a window that's full of checks can't starve them.
             if mode == "replace":
                 check_unbraked_runs(con, ctx, rec.id)  # before any replacement: findings no brake has seen
@@ -2811,6 +2853,8 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             if quick_only:
                 only = "quick"
             run_checks(con, ctx, budget, keys, rec, stats, kinds=RUN_KINDS.get(only or "full"))
+            live.stage(live.d["stages"][-1])
+            live.step("Replacements" if mode == "replace" else "Wrapping up")
             store.finish_rechecks(con)
             if only and only != "full":
                 stats["only"] = only
@@ -2854,9 +2898,16 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                      status, stats["minutes"], stats["probed"], stats["deep_checked"], len(stats["new_corrupt"]),
                      len(stats["new_suspect"]), (f"; {stats['abandoned']} unfinished check(s) left for next time"
                                                 if stats.get("abandoned") else ""))
+            live.finish(status)
             ctx.progress("done", 1, 1, "Finished")
             return stats
         finally:
+            live = getattr(ctx, "live", None)
+            if live is not None:
+                if not live.finished:
+                    live.finish("ended")
+                ctx.live = None
+                ctx.progress = outer_progress
             proc.ABORT.clear()
             clear_stop_request()
             con.close()

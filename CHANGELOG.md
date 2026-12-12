@@ -2,6 +2,18 @@
 
 ## 0.3.0
 
+- **See the run going on now, and stop any run.** While a scan runs (the nightly run, one you started, or
+  one from a command line), the Dashboard shows it below the tiles: what kind of run it is and when it
+  stops, its stages (done, now, still to come), how far along the current step is (with its pace and how
+  many more files it will get through before it stops), how far along the whole run is, the files being
+  checked at this moment and what it has found so far. **Stop** in the sidebar, on the Dashboard and in
+  the notification-area menu now stops any run, the nightly one included: the first press lets the checks
+  in progress finish (progress is saved), a second press (*Stop now*) abandons them too (those files are
+  checked next time). The notification-area menu and the sidebar show the run's progress too.
+- **Update and a running scan.** If a scan is running when you press *Install and restart*, FrameMedic
+  offers to stop it (after the checks in progress) and installs as soon as it has stopped, instead of only
+  asking you to stop it first. Automatic install no longer waits forever after a scan started from the
+  window had finished.
 - **Jellyfin and Emby.** Connect either (or both, alongside Plex) under Connections. Like Plex, they're
   only read from: files the server couldn't read (no duration, no streams or no video) are checked first,
   and checks pause while it's transcoding. If the server sees your drives under other paths (Docker,

@@ -55,7 +55,9 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   held in quarantine if you prefer; held files are never deleted.
 - **Dashboard.** Health at a glance, a per-library breakdown, problems found and fixed per night,
   checksum and deep-check coverage, and the average time to scan a file with an estimate of how many
-  nights are left.
+  nights are left. While a run is going (the nightly one included), a panel below the tiles shows it: its
+  stages, how far along the current step and the whole run are, the files being checked right now and
+  what it has found so far, with **Stop**.
 - **Setup check.** Dashboard notices point out anything wrong or worth improving, each with a button
   to the page that fixes it (tips can be dismissed). For example:
   - a missing API key or an unreachable folder
@@ -77,8 +79,11 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   Sonarr/Radarr's history. Check the file yourself first: FrameMedic's checks can be wrong.
 - **Light or dark.** Follows Windows, or pick one in Settings.
 - **Lives in the notification area.** Closing the window keeps FrameMedic running near the clock, so a
-  scan carries on; right-click the icon to open it, run or stop a scan, or quit. The nightly run shows
-  the icon too, with its progress and a Stop option.
+  scan carries on; right-click the icon to see what a run is doing, open FrameMedic, run or stop a scan,
+  or quit. The nightly run shows the icon too, with its progress and a Stop option.
+- **Stop any run.** **Stop** in the sidebar, on the Dashboard or in the notification-area menu stops any
+  run, the nightly one too. The first press lets the checks in progress finish and saves progress; press
+  **Stop now** to abandon those checks as well (those files are checked next time).
 - **Connection watch.** Sonarr, Radarr, Plex, Jellyfin and Emby are checked every few minutes. If one can't be
   reached, Connections says why and what to check, with a **Try again** button (Replacements says so too for
   Sonarr and Radarr), and a red **!** marks every sidebar page that has something to fix.
@@ -180,7 +185,8 @@ FrameMedic checks for a new version when it starts (unless it checked within the
 every 24 hours while it runs; you can change the hours, or turn checking off, in **Settings > App >
 Updates**. When a new version is out, a notice appears on the dashboard and an **Update to x.y** button
 in the status bar; both stay until you update or skip that version. You can also use **About > Check
-for updates**.
+for updates**. If a scan is running when you install, FrameMedic offers to stop it (after the checks in
+progress; its progress is saved) and installs as soon as it has stopped.
 
 **Install updates automatically** (off unless you turn it on) downloads and verifies the new version,
 waits until no scan is running, then gives you a minute to choose *Not now* before it installs and
