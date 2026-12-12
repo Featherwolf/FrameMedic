@@ -53,7 +53,7 @@ class TestLiveFile(unittest.TestCase):
 
     def _live(self, **kw):
         args = dict(run_id=1, by="window", kind="full", sample=None, mode="report", until=None, until_kind=None,
-                    stages=live.plan(None, "report"), stats={"probed": 3, "new_corrupt": ["a"]})
+                    stages=live.plan(None, "report"), stats={"probed": 3, "new_corrupt": ["a"]}, beat=False)
         args.update(kw)
         return live.Live(**args)
 
@@ -62,6 +62,7 @@ class TestLiveFile(unittest.TestCase):
         self.assertEqual(live.plan({"probe"}, "report"), ["prep", "new", "quick", "finish"])
         self.assertEqual(live.plan({"deep"}, "report"), ["prep", "new", "deep", "finish"])
         self.assertEqual(live.plan({"hash", "verify"}, "replace"), ["prep", "new", "sums", "replace"])
+        self.assertEqual(live.plan(None, "report", sums=False), ["prep", "new", "quick", "deep", "finish"])
 
     def test_written_at_once_then_spaced_out_and_read_back(self):
         lv = self._live()
@@ -77,10 +78,12 @@ class TestLiveFile(unittest.TestCase):
         self.assertEqual((d["stage"], d["counts"]["probed"]), ("deep", 9))
         lv.stage("nonsense")                           # not one of this run's stages: ignored
         self.assertEqual(live.read()["stage"], "deep")
+        self.assertNotIn("_phase", live.read())
         lv.finish("completed")
-        d = live.read()
-        self.assertEqual((d["state"], d["status"], d["active"]), ("finished", "completed", []))
-        self.assertNotIn("_phase", d)
+        self.assertIsNone(live.read())                 # gone when the run ends
+        self.assertFalse(os.path.exists(live.path() + ".tmp"))
+        lv.tick(5)                                     # nothing after the end
+        self.assertIsNone(live.read())
 
     def test_a_write_that_fails_never_reaches_the_run(self):
         with mock.patch.object(live.os, "replace", side_effect=PermissionError("in use")), \
@@ -112,7 +115,67 @@ class TestLiveFile(unittest.TestCase):
         lv.progress("paused", 0, 0, "Paused")          # stopping wins over a pause
         d = live.read()
         self.assertTrue(d["stopping"])
+        self.assertFalse(d["stop_now"])
         self.assertEqual(d["note"], "Finishing 2 check(s) in progress")
+        lv.stopping("Abandoning 2 check(s) in progress", now=True)
+        self.assertTrue(live.read()["stop_now"])
+        lv.checks_over()                               # what the stop waited for is done: no stale note
+        d = live.read()
+        self.assertEqual((d["note"], d["active"], d["stopping"]), ("", [], True))
+
+    def test_a_stop_noticed_before_any_check_shows(self):
+        lv = self._live()
+        lv.stop_seen("hours")
+        d = live.read()
+        self.assertEqual((d["stopping"], d["note"]), (True, "Active hours have ended"))
+        lv.stop_seen("user")                           # the first reason stays
+        self.assertEqual(live.read()["note"], "Active hours have ended")
+
+    def test_report_only_wrap_up_isnt_called_replacements(self):
+        lv = self._live()
+        lv.stage("finish")
+        lv.progress("replace", 0, 0, "Planning replacements")
+        self.assertEqual(live.read()["step"]["label"], "Wrapping up")
+
+    def test_failed_writes_are_spaced_out_too(self):
+        calls = []
+
+        def refuse(*a):
+            calls.append(1)
+            raise PermissionError("in use")
+        lv = self._live()
+        with mock.patch.object(live.os, "replace", side_effect=refuse), mock.patch.object(live.time, "sleep"):
+            lv._last = 0
+            for i in range(200):
+                lv.tick(i)
+                lv.heartbeat()
+        self.assertLessEqual(len(calls), 4)            # one attempt (and its one retry), not 200
+
+    def test_a_leftover_temp_file_is_never_written_through(self):
+        outside = os.path.join(tempfile.mkdtemp(prefix="fm-outside-"), "keep.txt")
+        with open(outside, "w", encoding="utf-8") as f:
+            f.write("keep")
+        lv = self._live()
+        try:
+            os.link(outside, live.path() + ".tmp")     # a hard link planted at the temporary name
+        except OSError:
+            self.skipTest("hard links not available here")
+        lv.write(force=True)
+        with open(outside, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "keep")
+        self.assertEqual(live.read()["state"], "running")
+
+    def test_heartbeat_keeps_it_fresh_while_the_run_reports_nothing(self):
+        lv = self._live(beat=True)
+        lv.MIN_GAP, lv.HEARTBEAT = 0.1, 0.3
+        first = live.read()["updated"]
+        until = time.time() + 5
+        while time.time() < until and live.read()["updated"] == first:
+            time.sleep(0.1)
+        self.assertGreater(live.read()["updated"], first)
+        lv.finish("completed")
+        time.sleep(0.5)
+        self.assertIsNone(live.read())                 # the heartbeat stopped with the run
 
     def test_null_stands_in_silently(self):
         live.NULL.stage("deep")
@@ -142,10 +205,7 @@ class TestRunWritesIt(_HomeCase):
         self.assertEqual(seen["step"]["total"], 12)
         self.assertEqual(seen["counts"]["probed"], 12)          # the quick checks before it are counted
         self.assertIn("quick", seen["stages"])
-        d = live.read()
-        self.assertEqual((d["state"], d["status"]), ("finished", "completed"))
-        self.assertEqual((d["counts"]["probed"], d["counts"]["deep"]), (12, 12))
-        self.assertEqual(d["stage"], d["stages"][-1])
+        self.assertIsNone(live.read())                 # removed when the run ended
 
     def test_started_by_is_carried_and_progress_still_reaches_the_window(self):
         checks.probe = fake_probe
@@ -158,8 +218,19 @@ class TestRunWritesIt(_HomeCase):
         self.assertIn("Quick check", got)
         self.assertIs(ctx.progress, before)            # put back afterwards
         self.assertIsNone(getattr(ctx, "live", None))
-        d = live.read()
-        self.assertEqual((d["by"], d["kind"]), ("window", "quick"))
+
+    def test_who_and_what_are_recorded(self):
+        checks.probe = fake_probe
+        seen = {}
+
+        def look(*a):
+            seen.update(live.read() or {})
+            return fake_probe(*a)
+        checks.probe = look
+        ctx = engine.Context(settings.load())
+        ctx.started_by = "window"
+        engine.run(ctx, respect_hours=False, quick_only=True)
+        self.assertEqual((seen["by"], seen["kind"], seen["pid"]), ("window", "quick", os.getpid()))
 
     def test_outside_active_hours_leaves_no_run_showing(self):
         with mock.patch.object(engine.active_hours, "in_window", lambda *a, **k: False):   # put back after
@@ -173,7 +244,7 @@ class TestRunWritesIt(_HomeCase):
 
         def slow_deep(cfg, path, duration, info, is_new):
             proc.run_tool([sys.executable, "-c", "import time; time.sleep(20)"], 60)
-            return {"status": "ok", "detail": "fake", "errors": 0}
+            return {"status": "corrupt", "detail": "would be wrong", "errors": 99}
         checks.probe, checks.deep_check = fake_probe, slow_deep
 
         def ask():
@@ -189,6 +260,14 @@ class TestRunWritesIt(_HomeCase):
         self.assertLess(time.monotonic() - t, 15)
         self.assertEqual(st["status"], "stopped")
         self.assertGreaterEqual(st["abandoned"], 1)
+        self.assertEqual(st["deep_checked"], 0)
+        self.assertEqual(st["new_corrupt"], [])
+        from framemedic import store
+        con = store.connect()
+        rows = con.execute("SELECT deep_status, verdict FROM files").fetchall()
+        con.close()
+        self.assertTrue(all(r["deep_status"] is None for r in rows))     # abandoned: never recorded
+        self.assertFalse(any(r["verdict"] == "corrupt" for r in rows))
         self.assertFalse(engine.stop_requested())      # cleared at the end
 
     def test_stop_requests_say_whether_they_mean_now(self):
@@ -247,15 +326,21 @@ class TestDescribe(unittest.TestCase):
         now = time.time()
         v = describe(_snap(now=now, step={"label": "Listing files", "detail": "Listing library files (1,234)",
                                           "done": 1234, "total": 0, "since": now - 5}, active=[]), now)
-        self.assertEqual(v["step_text"], "Listing files: Listing library files (1,234)")
+        self.assertEqual(v["step_text"], "Listing library files (1,234)")
         self.assertIsNone(v["step_frac"])
         v = describe(_snap(now=now, updated=now - 600), now)
         self.assertTrue(v["stale"])
-        self.assertIn("no news from the run since", v["activity"])
-        self.assertIn("Stopping after the checks in progress", describe(_snap(now=now), now, 1)["activity"])
+        self.assertIn("no update from the run since", v["activity"])
+        self.assertIn("Stopping after the 1 check in progress", describe(_snap(now=now), now, 1)["activity"])
         self.assertIn("Stopping now", describe(_snap(now=now), now, 2)["activity"])
+        self.assertIn("Stopping now", describe(_snap(now=now, stopping=True, stop_now=True), now, 0)["activity"])
+        v = describe(_snap(now=now, stopping=True, active=[], note="Active hours have ended"), now, 1)
+        self.assertEqual(v["activity"], "Active hours have ended. Stopping: finishing up (progress is saved)")
         v = describe(None, now)
         self.assertEqual(v["title"], "Run in progress")
+        self.assertIn("another version", v["sub"])
+        v = describe(None, now, mine=True)
+        self.assertEqual((v["title"], v["sub"]), ("Scan started here", "Starting..."))
         self.assertEqual(short_text(_snap(now=now)), "Deep check 50/1,000")
         self.assertEqual(short_text(_snap(now=now), compact=True), "Deep check 5.0%")
         self.assertEqual(short_text(_snap(now=now, stopping=True)), "Stopping")
@@ -332,11 +417,13 @@ class TestWindowStopsAnyRun(unittest.TestCase):
     def test_nightly_run_shows_and_stops_from_sidebar_and_tray(self):
         w = self._window()
         lv = live.Live(run_id=1, by="task", kind="full", sample=None, mode="replace", until=None, until_kind=None,
-                       stages=live.plan(None, "replace"), stats={})
+                       stages=live.plan(None, "replace"), stats={}, beat=False)
+        lv.d["pid"] = os.getppid()                     # written by another process (the nightly task)
         lv.stage("deep")
         lv.step("Deep check", 5, 12)
         panel = w.pages["dashboard"].run_panel
-        with mock.patch.object(engine, "run_active", return_value=True):
+        with mock.patch.object(engine, "run_active", return_value=True), \
+                mock.patch("framemedic.proc.pid_alive", return_value=True):
             w.poll_run()
             self.assertFalse(panel.isHidden())
             self.assertEqual(panel.title.text(), "Nightly run")
@@ -351,6 +438,7 @@ class TestWindowStopsAnyRun(unittest.TestCase):
             self.assertFalse(engine.stop_now_requested())
             self.assertEqual(w.stop_btn.text(), "Stop now")
             self.assertEqual(panel.stop.text(), "Stop now")
+            self.assertEqual(w.tray_run.text(), "Stop now (abandon the checks in progress)")
             w._tray_run_or_stop()                      # the tray's Stop now
             self.assertTrue(engine.stop_now_requested())
             self.assertFalse(w.stop_btn.isEnabled())
@@ -370,11 +458,64 @@ class TestWindowStopsAnyRun(unittest.TestCase):
 
     def test_a_crashed_runs_file_doesnt_show(self):
         w = self._window()
-        live.Live(run_id=1, by="task", kind="full", sample=None, mode="report", until=None, until_kind=None,
-                  stages=live.plan(None, "report"), stats={})          # left "running", but no run holds the lock
+        lv = live.Live(run_id=1, by="task", kind="full", sample=None, mode="report", until=None, until_kind=None,
+                       stages=live.plan(None, "report"), stats={}, beat=False)   # left "running": crashed
         w.poll_run()
-        self.assertTrue(w.pages["dashboard"].run_panel.isHidden())
+        self.assertTrue(w.pages["dashboard"].run_panel.isHidden())     # no run holds the lock
         self.assertTrue(w.stop_btn.isHidden())
+        lv.d["pid"] = 999999999                        # its process is gone
+        lv.write(force=True)
+        panel = w.pages["dashboard"].run_panel
+        with mock.patch.object(engine, "run_active", return_value=True):     # another run (no file of its own)
+            w.poll_run()
+            self.assertTrue(panel.isHidden())          # not on the first look: it may be ending at once
+            w.poll_run()
+            self.assertFalse(panel.isHidden())
+            self.assertEqual(panel.title.text(), "Run in progress")       # the leftover's details aren't used
+            self.assertNotIn("Nightly", panel.sub.full)
+        self._done(w)
+
+    def test_the_windows_own_lock_isnt_a_run(self):
+        w = self._window()
+        lock = engine.RunLock()
+        lock.__enter__()                               # a restore, Ready to delete or an install, here
+        try:
+            for _ in range(3):
+                w.poll_run()
+            self.assertTrue(w.pages["dashboard"].run_panel.isHidden())
+            self.assertTrue(w.stop_btn.isHidden())
+        finally:
+            lock.__exit__(None, None, None)
+        self._done(w)
+
+    def test_stop_state_follows_the_run_not_memory(self):
+        w = self._window()
+        with mock.patch.object(engine, "run_active", return_value=True):
+            self.assertEqual(w.stop_level(False, True, None), 0)
+            engine.request_stop()
+            self.assertEqual(w.stop_level(False, True, None), 1)
+            engine.request_stop(now_too=True)
+            self.assertEqual(w.stop_level(False, True, None), 2)
+            engine.clear_stop_request()                # a new run: no request, nothing remembered
+            self.assertEqual(w.stop_level(False, True, None), 0)
+            self.assertEqual(w.stop_level(False, True, {"stopping": True}), 1)    # e.g. the nightly tray's Stop
+            self.assertEqual(w.stop_level(False, True, {"stopping": True, "stop_now": True}), 2)
+        self._done(w)
+
+    def test_tray_does_what_its_menu_said(self):
+        w = self._window()
+        w.poll_run()
+        self.assertEqual(w.tray_run.text(), "Run now")
+        with mock.patch.object(engine, "run_active", return_value=True), \
+                mock.patch.object(w, "start_scan") as start:
+            w._tray_run_or_stop()                      # a run started since the menu said Run now
+            start.assert_called_once()                 # (start_scan refuses: it checks for a run itself)
+            self.assertFalse(engine.stop_requested())  # never a stop the menu didn't offer
+        w._tray_action = "stop"                        # the menu said Stop; the run has ended since
+        with mock.patch.object(w, "start_scan") as start:
+            w._tray_run_or_stop()
+            start.assert_not_called()                  # never a run the menu didn't offer
+        self.assertFalse(engine.stop_requested())
         self._done(w)
 
     def test_a_finished_scan_doesnt_hold_up_updates(self):
@@ -408,10 +549,12 @@ class TestUpdateStopsTheScanFirst(unittest.TestCase):
         else:
             os.environ["FRAMEMEDIC_HOME"] = self._old
 
-    def _dialog(self, running, stops):
+    def _dialog(self, running, stops, kind="setup"):
         from framemedic.gui.dialog_update import UpdateDialog
-        d = UpdateDialog(None, dict(self.INFO), scan_running=lambda: running["on"], stop_scan=lambda: stops.append(1))
+        d = UpdateDialog(None, dict(self.INFO), scan_running=lambda: running["on"],
+                         stop_scan=lambda: stops.append(1) or True)
         _KEEP.append(d)
+        d.kind = kind                                  # an installed copy (setup), unless the test says otherwise
         d._install_locked = mock.Mock()
         return d
 
@@ -429,8 +572,11 @@ class TestUpdateStopsTheScanFirst(unittest.TestCase):
         self.assertEqual(stops, [1])
         self.assertEqual(d.title.text(), "Stopping the scan")
         d.install()                                    # a second press while waiting does nothing
+        d._stop_then_install()                         # nor a second wait
+        self.assertEqual(stops, [1])
         d._wait_tick()
         d._install_locked.assert_not_called()          # still running
+        self.assertEqual(stops, [1, 1])                # asked again: a run that started meanwhile is stopped too
         running["on"] = False
         d._wait_tick()
         d._install_locked.assert_called_once()
@@ -458,10 +604,44 @@ class TestUpdateStopsTheScanFirst(unittest.TestCase):
         running["on"] = False
         d._install_locked.assert_not_called()
 
+    def test_dont_install_closes_the_dialog_and_ends_the_wait(self):
+        running, stops = {"on": True}, []
+        d = self._dialog(running, stops)
+        d.install()
+        d._stop_then_install()
+        btn = [d.buttons.itemAt(i).widget() for i in range(1, d.buttons.count())
+               if d.buttons.itemAt(i).widget() and d.buttons.itemAt(i).widget().text() == "Don't install"][0]
+        btn.click()
+        self.assertIsNone(d._wait_timer)
+        self.assertEqual(d.result(), 0)                # rejected: closed
+        running["on"] = False
+        d._wait_tick()
+        d._install_locked.assert_not_called()
+
+    def test_when_the_scan_cant_be_asked_it_says_so(self):
+        from framemedic.gui.dialog_update import UpdateDialog
+        d = UpdateDialog(None, dict(self.INFO), scan_running=lambda: True, stop_scan=lambda: False)
+        _KEEP.append(d)
+        d.kind = "setup"
+        d._install_locked = mock.Mock()
+        d.install()
+        d._stop_then_install()
+        self.assertIsNone(d._wait_timer)
+        self.assertIn("Couldn't ask the scan to stop", d.text.text())
+        d._install_locked.assert_not_called()
+
+    def test_a_portable_copy_saves_without_stopping_anything(self):
+        running, stops = {"on": True}, []
+        d = self._dialog(running, stops, kind="exe")
+        d.install()
+        d._install_locked.assert_called_once()         # only saves the checked download
+        self.assertEqual(stops, [])
+
     def test_without_a_way_to_stop_it_says_so(self):
         from framemedic.gui.dialog_update import UpdateDialog
         d = UpdateDialog(None, dict(self.INFO), scan_running=lambda: True)
         _KEEP.append(d)
+        d.kind = "setup"
         d.install()
         self.assertEqual(self._buttons(d), ["Close"])
         self.assertIn("Stop it, then install", d.text.text())
@@ -507,3 +687,31 @@ class TestCommandLineRun(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(QApplication is None, "PySide6 not installed")
+class TestStopBeforeTheScanHasStarted(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_a_stop_pressed_early_reaches_the_run(self):
+        from framemedic.gui.worker import ScanWorker
+        w = ScanWorker()
+        _KEEP.append(w)
+        self.assertEqual(w.stop_level(), 0)
+        w.cancel()                                     # before the run has its context
+        self.assertEqual(w.stop_level(), 1)
+        seen = {}
+
+        def fake_run(ctx, **kw):
+            seen["cancel"], seen["now"] = ctx.cancel.is_set(), ctx.stop_now.is_set()
+            return {"status": "stopped"}
+        with mock.patch.object(engine, "Context", return_value=mock.Mock(cancel=threading.Event(),
+                                                                         stop_now=threading.Event())), \
+                mock.patch.object(engine, "run", side_effect=fake_run):
+            w.run()                                    # (on this thread: no Qt thread needed for the check)
+        self.assertEqual(seen, {"cancel": True, "now": False})
+        w.stop_now()
+        self.assertEqual(w.stop_level(), 2)
+        self.assertTrue(w.ctx.stop_now.is_set())

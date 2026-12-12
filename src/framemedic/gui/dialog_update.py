@@ -196,6 +196,9 @@ class UpdateDialog(QDialog):
     def install(self):
         if self._wait_timer is not None:
             return                      # already waiting for a scan to stop
+        if self.kind != "setup":
+            self._install_locked()      # a portable copy only saves the checked download: no scan is in the way
+            return
         if not self._try_install():
             self._scan_in_the_way()
 
@@ -229,28 +232,42 @@ class UpdateDialog(QDialog):
         self._set_buttons(("Later", self.reject, False), ("Stop the scan and install", self._stop_then_install, True))
 
     def _stop_then_install(self):
+        if self._wait_timer is not None:
+            return                      # already waiting: one wait at a time
         try:
-            self.stop_scan()
+            asked = self.stop_scan()
         except Exception as e:
             self._error(f"Couldn't stop the scan: {e}")
             return
+        if asked is False and self.scan_running():
+            self._error("Couldn't ask the scan to stop, so nothing was installed. Stop it with Stop in the sidebar, "
+                        "then install.")
+            return
         self.title.setText("Stopping the scan")
         self.text.setText("Waiting for the checks in progress to finish (the scan's progress is saved). FrameMedic "
-                          f"{self.info['version']} installs as soon as the scan has stopped.")
+                          f"{self.info['version']} installs as soon as the scan has stopped. If you choose "
+                          "Don't install, the scan still stops; it carries on with the next run.")
         self.stack.setCurrentIndex(2)
         self.bar.setRange(0, 0)
-        self._set_buttons(("Don't install", self._stop_waiting, False))
+        self._set_buttons(("Don't install", self.reject, False))
         self._waited = 0
         self._wait_timer = QTimer(self, interval=1000, timeout=self._wait_tick)
         self._wait_timer.start()
 
     def _wait_tick(self):
+        if self._wait_timer is None:
+            return                      # the wait is over (closed, or done)
         self._waited += 1
         if self.scan_running():
             if self._waited >= 60 * self.STOP_WAIT_MINUTES:
                 self._stop_waiting(close=False)
                 self._error(f"The scan hasn't stopped after {self.STOP_WAIT_MINUTES} minutes, so nothing was "
                             "installed. Try again once it has.")
+                return
+            try:
+                self.stop_scan()        # a run that started meanwhile is asked too (one already stopping isn't)
+            except Exception:
+                pass
             return
         self._stop_waiting(close=False)
         if not self._try_install():     # another scan started in that moment

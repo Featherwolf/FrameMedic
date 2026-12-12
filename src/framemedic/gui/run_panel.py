@@ -80,6 +80,16 @@ def _n(count: int, one: str, many: str | None = None) -> str:
     return f"{count:,} {one if count == 1 else (many or one + 's')}"
 
 
+def title_of(snap: dict | None) -> str:
+    """What the run is called: "Nightly run", "Scan started here", "Run started from a command line"."""
+    return WHO.get((snap or {}).get("by"), "Run")
+
+
+def who_of(snap: dict | None) -> str:
+    """For "Stop the nightly run": the run in another process, by who started it."""
+    return "the nightly run" if (snap or {}).get("by") == "task" else "the run"
+
+
 def short_text(snap: dict | None, compact: bool = False) -> str:
     """One line for the notification-area icon, e.g. "Deep check 213/35,620"; compact (the sidebar):
     "Deep check 0.6%"."""
@@ -95,15 +105,33 @@ def short_text(snap: dict | None, compact: bool = False) -> str:
     return f"{label} {_pct(done, total)}%" if compact else f"{label} {done:,}/{total:,}"
 
 
-def describe(snap: dict | None, now: float | None = None, stop_state: int = 0) -> dict:
-    """Texts and values for the panel. snap: the live file of a run that's going (None: a run holds the lock but
-    left no details, e.g. one started by another version). stop_state: 0 not asked to stop, 1 asked to stop
-    after the checks in progress, 2 asked to stop now."""
+STOP_REASONS = ("Active hours have ended", "Time limit reached")
+
+
+def _stopping_text(snap: dict | None, stop_state: int, active: list) -> str:
+    if stop_state >= 2 or (snap or {}).get("stop_now"):
+        text = "Stopping now: abandoning the checks in progress (those files are checked next time)"
+    elif active:
+        text = (f"Stopping after the {len(active):,} check{'s' if len(active) != 1 else ''} in progress "
+                "(progress is saved)")
+    else:
+        text = "Stopping: finishing up (progress is saved)"
+    note = str((snap or {}).get("note") or "")
+    return (note + ". " + text) if note in STOP_REASONS else text
+
+
+def describe(snap: dict | None, now: float | None = None, stop_state: int = 0, mine: bool = False) -> dict:
+    """Texts and values for the panel. snap: the live file of the run that's going (None: no details yet, or a
+    run that holds the lock but writes none, e.g. one started by another version). stop_state: 0 not asked to
+    stop, 1 stopping after the checks in progress, 2 abandoning them. mine: the run is this window's scan."""
     now = time.time() if now is None else now
     if not snap:
-        return {"title": "Run in progress", "sub": "Details aren't available for this run.", "right": "",
-                "stages": [], "step_text": "Working", "step_frac": None, "overall_text": "", "overall_frac": None,
-                "activity": ("Stopping after the checks in progress (progress is saved)" if stop_state else ""),
+        return {"title": WHO["window"] if mine else "Run in progress",
+                "sub": "Starting..." if mine else "Details aren't available for this run (it may have been "
+                                                  "started by another version of FrameMedic).",
+                "right": "", "stages": [], "step_text": "Starting" if mine else "Working", "step_frac": None,
+                "overall_text": "", "overall_frac": None,
+                "activity": _stopping_text(None, stop_state, []) if stop_state else "",
                 "activity_tip": "", "counts": "", "stale": False}
     kind = snap.get("kind")
     what = (f"Sample of {_num(snap.get('sample')):,} files" if kind == "sample" else KIND.get(kind, "Run"))
@@ -143,7 +171,7 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0) -
                 bits.append(f"about {fmt_dur(left)} left")
         step_text, step_frac = "  ·  ".join(bits), frac
     else:
-        step_text, step_frac = label + (f": {detail}" if detail and detail != label else ""), None
+        step_text, step_frac = detail or label, None          # e.g. "Listing library files (12,345)"
 
     n = max(1, len(stages))
     stage_txt = f"Stage {i + 1} of {n}" + (f" ({STAGE_LABELS[cur]})" if cur else "")
@@ -159,11 +187,7 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0) -
     tip = ""
     stale = isinstance(snap.get("updated"), (int, float)) and now - snap["updated"] > STALE_AFTER
     if snap.get("stopping") or stop_state:
-        activity = str(snap.get("note") or "") if snap.get("stopping") else ""
-        activity = ("Stopping now: abandoning the checks in progress (those files are checked next time)"
-                    if stop_state >= 2 else
-                    "Stopping after the checks in progress (progress is saved)" + (f": {activity.lower()}"
-                                                                                  if activity else ""))
+        activity = _stopping_text(snap, stop_state, active)
     elif snap.get("note"):
         activity = str(snap["note"])
     elif active:
@@ -177,7 +201,7 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0) -
         activity = detail if detail and detail != label and total else ""
     if stale:
         activity = (activity + "  ·  " if activity else "") + \
-            f"no news from the run since {_clock(snap['updated'])}"
+            f"no update from the run since {_clock(snap['updated'])}"
 
     c = snap.get("counts") or {}
     found = [_n(_num(c.get("probed")), "quick check"), _n(_num(c.get("deep")), "deep check")]
@@ -272,14 +296,15 @@ class RunPanel(Card):
         self.view: dict = {}
         self.hide()
 
-    def show_run(self, snap: dict | None, running: bool, stop_state: int = 0, now: float | None = None):
+    def show_run(self, snap: dict | None, running: bool, stop_state: int = 0, now: float | None = None,
+                 mine: bool = False):
         if not running:
             self.view = {}
             self.hide()
             return
         from . import theme
         t = theme.current
-        v = self.view = describe(snap, now, stop_state)
+        v = self.view = describe(snap, now, stop_state, mine)
         self.title.setText(v["title"])
         self.sub.setText(v["sub"])
         self.right.setText(v["right"])
