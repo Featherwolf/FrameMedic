@@ -122,7 +122,8 @@ class GrabArr(MonitoredArr):
     def find_grab(self, path, parent_id, item_ids, file_id=None):
         if self.grab:                                  # (imported now: after the test files were last written)
             return {"id": 900 + self.files.index(path), "eventType": "grabbed",
-                    "_imported": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+                    "_imported": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "_imported_size": os.path.getsize(path)}
         return "could not find the download history for this file, so nothing was blocklisted"
 
     def mark_failed(self, grab):
@@ -162,7 +163,8 @@ class TestBlocklistTheFirstBadDownload(_Rules):
 
     def test_not_a_file_changed_after_it_was_imported(self):
         self.arr = GrabArr(self.files)
-        self.arr.find_grab = lambda path, pid, ids, file_id=None: {"id": 5, "_imported": "2020-01-01T00:00:00Z"}
+        self.arr.find_grab = lambda path, pid, ids, file_id=None: {"id": 5, "_imported": "2020-01-01T00:00:00Z",
+                                                                    "_imported_size": os.path.getsize(path)}
         self.ctx.arrs = {"c1": self.arr}
         self.confirm(CORRUPT)
         out = self.plan()
@@ -176,15 +178,17 @@ class TestBlocklistTheFirstBadDownload(_Rules):
         imp = "2026-01-01T00:00:00Z"
         t = engine._import_time(imp)
         ok = {"mtime": t - 3600, "size": 100, "hash_status": "ok", "hash_detail": None}
-        self.assertIsNone(why(ok, {"_imported": imp}))
-        self.assertIsNone(why(ok, {"_imported": imp, "_imported_size": 100}))
-        self.assertIn("isn't known", why(ok, {"_imported": None}))
-        self.assertIn("isn't known", why(ok, {"_imported": "9999-12-31T23:59:59Z"}))
-        self.assertIn("changed after", why({**ok, "mtime": t + 180}, {"_imported": imp}))    # (2 minutes allowed)
-        self.assertIsNone(why({**ok, "mtime": t + 60}, {"_imported": imp}))
+        g = {"_imported": imp, "_imported_size": 100}
+        self.assertIsNone(why(ok, g))
+        self.assertIn("didn't record the size", why(ok, {"_imported": imp}))      # (a reset date proves nothing)
+        self.assertIn("isn't known", why(ok, {**g, "_imported": None}))
+        self.assertIn("isn't known", why(ok, {**g, "_imported": "9999-12-31T23:59:59Z"}))
+        self.assertIn("isn't known", why({**ok, "mtime": 0}, g))
+        self.assertIn("changed after", why({**ok, "mtime": t + 180}, g))        # (2 minutes allowed)
+        self.assertIsNone(why({**ok, "mtime": t + 60}, g))
         self.assertIn("silent corruption", why({**ok, "hash_status": "suspect",
-                                                "hash_detail": "content changed (bitrot?)"}, {"_imported": imp}))
-        self.assertIn("isn't the size", why(ok, {"_imported": imp, "_imported_size": 99}))
+                                                "hash_detail": "content changed (bitrot?)"}, g))
+        self.assertIn("isn't the size", why(ok, {**g, "_imported_size": 99}))
 
     def test_not_when_it_s_off(self):
         self._go(on=False)
@@ -676,6 +680,12 @@ class TestReviewRound1Polling(_HomeCase):
         engine._save_imports(st)
         engine.poll_new_imports(ctx)
         self.assertEqual(len(arr.asked), 1)                           # a first look again: only the time noted
+
+    def test_a_title_is_never_html(self):
+        a = clients.Arr("sonarr", "http://sonarr.invalid:8989", "k" * 32)
+        self.assertEqual(a._safe_title('<img src="//host.invalid/s/a.png">'), "(title withheld)")
+        self.assertEqual(a._safe_title("Show > Part 2"), "(title withheld)")
+        self.assertEqual(a._safe_title("Harbor Lights"), "Harbor Lights")
 
     def test_odd_history_dates_never_stop_the_looks(self):
         import datetime as dt

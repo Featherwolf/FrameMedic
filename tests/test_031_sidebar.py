@@ -221,6 +221,23 @@ class TestNothingInTheSidebarIsCutOff(unittest.TestCase):
         w.worker.stop_now.assert_called()
         w.worker = None
 
+    def test_a_line_is_plain_text_never_html(self):
+        from PySide6.QtCore import Qt
+        from framemedic.gui import sidebar
+        from unittest import mock
+        w = self._window(700)
+        title = '<img src="//host.invalid/s/a.png"> Show'
+        with mock.patch.object(w, "update_glance", lambda *a, **k: None):    # (the window's own refresh waits)
+            sb = self._show(w, [("header", "Replacements"), ("item", title, "busy", title, 0),
+                                ("header", "Scan"), ("item", title, "unknown", title, 0)], set())
+        labels = [lb for lb in sb.findChildren(sidebar.QLabel) if lb.objectName() == "sideLine"
+                  and lb.isVisibleTo(sb)]                # (earlier rows wait hidden for deletion)
+        self.assertEqual(len(labels), 2, [lb.text() for lb in labels])
+        for lb in labels:
+            self.assertEqual(lb.textFormat(), Qt.PlainText)
+            self.assertTrue(lb.toolTip().startswith("<p>&lt;img"), lb.toolTip())
+            self.assertLess(lb.height(), 80)                     # one or two plain lines, never an image
+
     def test_an_everyday_sidebar_needs_no_scrolling(self):
         w = self._window(900)
         rows = [("header", "Scan"), ("item", "Automatic scans off", "unknown", "t", 0), ("header", "Connections"),

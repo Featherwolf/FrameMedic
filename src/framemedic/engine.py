@@ -2249,7 +2249,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             done += 1
             outcomes.append({**o, "outcome": "would_replace",
                              "note": f"would quarantine, delete {arr.name} file #{m['file_id']} and search"
-                                     + (" (and blocklist the bad release where its history shows it)" if strikes or
+                                     + (" (and blocklist the bad release when it's clearly the one)" if strikes or
                                         (cfg.get("arr") or {}).get("blocklist_first", True) else "")})
             continue
         qid = _still_same_and_broken(con, ctx, f, o, outcomes)
@@ -2800,7 +2800,13 @@ def _not_as_imported(f, grab: dict) -> str | None:
     t = _import_time(grab.get("_imported"))
     if t is None:
         return "when Sonarr/Radarr imported it isn't known, so its download isn't blocklisted on a first try"
-    if not f["mtime"] or float(f["mtime"]) > t + 120:
+    size = grab.get("_imported_size")
+    if not isinstance(size, int):      # (its time alone proves little: Sonarr/Radarr can reset a file's date)
+        return ("Sonarr/Radarr didn't record the size it imported, so its download isn't blocklisted on a first "
+                "try")
+    if not f["mtime"]:
+        return "when the file last changed isn't known, so its download isn't blocklisted on a first try"
+    if float(f["mtime"]) > t + 120:
         return ("it changed after Sonarr/Radarr imported it (another program may have rewritten it), so its "
                 "download isn't blocklisted on a first try")
     keys = f.keys() if hasattr(f, "keys") else f
@@ -2809,8 +2815,7 @@ def _not_as_imported(f, grab: dict) -> str | None:
     if detail and "bitrot" in str(detail).lower() and status in ("suspect", "corrupt"):
         return ("it changed on disk after it was imported (silent corruption), so its download isn't blocklisted "
                 "on a first try")
-    size = grab.get("_imported_size")
-    if isinstance(size, int) and size != int(f["size"] or 0):
+    if size != int(f["size"] or 0):
         return ("it isn't the size Sonarr/Radarr imported, so its download isn't blocklisted on a first try")
     return None
 

@@ -10,7 +10,7 @@ from .. import engine, reports, store
 from ..util import compact, fmt_ts, human_size
 from . import charts
 from .run_panel import RunPanel
-from .widgets import Card, StatTile, banner, page_header, page_scroll
+from .widgets import Card, StatTile, banner, page_header, page_scroll, plain_tip
 
 VERDICT_KEYS = reports.VERDICT_ORDER
 LABEL = reports.VERDICT_LABEL
@@ -490,7 +490,7 @@ class DashboardPage(QWidget):
             for j, v in enumerate((a["label"] or os.path.basename(a["path"] or ""), (a["reason"] or "")[:200],
                                    a["note"] or "")):
                 it = QTableWidgetItem(v)
-                it.setToolTip(v)
+                it.setToolTip(plain_tip(v))
                 self.attn.setItem(i, j, it)
         self.attn_card.setVisible(bool(s["attention"]))
 

@@ -98,7 +98,7 @@ SPEC = {
         ("replace", "max_per_day", "int", "Files replaced per day, at most",
          "Across all runs in any 24 hours. Limits the damage if a check ever goes wrong.", (0, 10000)),
         ("replace", "min_age_hours", "int", "Don't replace files changed in the last (hours)", "Gives a fresh download time to settle before it can be replaced.", (0, 720)),
-        ("replace", "max_strikes", "int", "Give up after this many bad copies", "Each bad release is blocklisted (from the first, if that's on under Sonarr/Radarr).", (1, 10)),
+        ("replace", "max_strikes", "int", "Give up after this many bad copies", "Each bad release is blocklisted (from the first, when that's on under Sonarr/Radarr and it's clearly the one).", (1, 10)),
         ("replace", "replacement_timeout_hours", "int", "Flag if no replacement arrives within (hours)", "The replacement is then listed under Needs attention.", (1, 2000)),
     ],
     "Safety brake": [
@@ -116,8 +116,8 @@ SPEC = {
          "FrameMedic monitors an episode or movie to get its new copy. If it wasn't monitored before, it's "
          "unmonitored again once the new copy passed its check (or you restore the original). Off: never.", None),
         ("arr", "blocklist_first", "bool", "Blocklist the download a broken file came from",
-         "So Sonarr/Radarr fetches a different release (if it's still in its history; never a whole pack on a "
-         "first try). A repeat is always blocklisted.", None),
+         "So Sonarr/Radarr fetches a different release. A first try does it only when the file is clearly what "
+         "that download brought (not a pack, nor changed since); a repeat always does.", None),
         ("arr", "health_gate", "bool", "Wait while Sonarr/Radarr can't download",
          "When its own health checks report all its indexers, or a download client, unavailable, nothing is "
          "replaced until a later scan (its record would be deleted with no way to get a new copy).", None),

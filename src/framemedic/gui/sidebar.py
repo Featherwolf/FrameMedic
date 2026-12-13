@@ -39,7 +39,9 @@ class ElidedLabel(QLabel):
     (in its own, styled font), the whole text in its tooltip. Until it has been laid out it holds the whole text."""
 
     def __init__(self, text: str, mode=Qt.ElideMiddle):
-        super().__init__(text)
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)       # (never HTML: a name can come from a server)
+        self.setText(text)
         self._full, self._mode = text, mode
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)     # takes the room it's given
         self.setMinimumWidth(1)
@@ -71,7 +73,8 @@ class Bubble(QLabel):
         self.setFixedSize(size, size)
         self.setStyleSheet(f"background: {level_color(level)}; border-radius: {size // 2}px;")
         if tip:
-            self.setToolTip(tip)
+            from .widgets import plain_tip
+            self.setToolTip(plain_tip(tip))
 
 
 def _state_file() -> str:
@@ -221,14 +224,17 @@ class StatusBlock(QFrame):
         h.setContentsMargins(self.INDENT + 16 * indent, 0, 0, 0)
         h.setSpacing(self.GAP)
         h.addWidget(Bubble(level, self.BUBBLE - 2 * indent), 0, Qt.AlignTop if wrap else Qt.AlignVCenter)
+        from .widgets import plain_tip
         if wrap:
-            lb = QLabel(text)
+            lb = QLabel()
+            lb.setTextFormat(Qt.PlainText)     # (never HTML: a name can come from a server)
+            lb.setText(text)
             lb.setWordWrap(True)
             lb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         else:
             lb = ElidedLabel(text)
         lb.setObjectName("sideLine")
-        lb.setToolTip(tip or text)
+        lb.setToolTip(plain_tip(tip or text))
         h.addWidget(lb, 1)
         return w
 

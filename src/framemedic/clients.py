@@ -616,7 +616,7 @@ class Arr:
             return "(title withheld)"
         t = re.sub(r"[\x00-\x1f\x7f]", " ", title).strip()
         # never stored: an address, anything that looks like a sign-in value or a long code, part of this key
-        if (not t or scrub_credentials(t) != t or re.search(r"(?i)[a-z][a-z0-9+.-]*://|[A-Za-z0-9_-]{24,}", t)
+        if (not t or scrub_credentials(t) != t or re.search(r"(?i)[a-z][a-z0-9+.-]*://|[A-Za-z0-9_-]{24,}|[<>]", t)
                 or has_key_run(t, self._key)):
             return "(title withheld)"
         return t[:120]
@@ -724,6 +724,8 @@ def queue_state(r: dict) -> str:
         return "importing"
     if status == "failed":
         return "download failed"
+    if status == "completed":
+        return "waiting to import"
     if status == "paused":
         return "paused"
     if status in ("queued", "delay"):

@@ -359,3 +359,10 @@ def error_with_action(parent, title: str, text: str, action: str) -> bool:
     box.addButton("Close", QMessageBox.RejectRole)
     box.exec()
     return box.clickedButton() is go
+
+
+def plain_tip(text) -> str:
+    """A tooltip that shows text exactly as it is. Qt guesses whether a tooltip is HTML, and HTML can load
+    images from a path, so text that came from a server (a title) is escaped and wrapped."""
+    import html
+    return f"<p>{html.escape(str(text))}</p>" if text else ""

@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
 
 from .. import engine
 from ..util import fmt_ts, human_size
-from .widgets import Card, alert_row, choose, confirm, error, info, page_header
+from .widgets import Card, alert_row, choose, confirm, error, info, page_header, plain_tip
 from .shell import open_path
 
 STATUS_TEXT = {"pending": "Waiting for download", "in_progress": "Replacing",
@@ -217,7 +217,7 @@ class ReplacementsPage(QWidget):
                     fmt_ts(a["created"]), (a["reason"] or "")[:200], note_text(a)]
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(v)
-                it.setToolTip(v if j != 1 else (a["path"] or ""))
+                it.setToolTip(plain_tip(v if j != 1 else (a["path"] or "")))
                 self.acts.setItem(i, j, it)
         q = engine.quarantine_list(con)
         self.q_rows = {x["id"]: x for x in q}
@@ -237,7 +237,7 @@ class ReplacementsPage(QWidget):
             for j, v in enumerate([str(x["id"]), x["label"] or os.path.basename(x["path"]), state, fmt_ts(x["created"]),
                                    human_size(x["size"]), x["quarantine_path"]], start=1):
                 it = QTableWidgetItem(v)
-                it.setToolTip(v)
+                it.setToolTip(plain_tip(v))
                 self.q.setItem(i, j, it)
         self.q.blockSignals(False)
         self._q_update()
@@ -270,7 +270,7 @@ class ReplacementsPage(QWidget):
             cell = self.acts.item(r, 2)
             if a and cell and cell.text() != (t := self._status_cell(a)):
                 cell.setText(t)
-                cell.setToolTip(t)
+                cell.setToolTip(plain_tip(t))
         for r in range(self.q.rowCount()):
             it = self.q.item(r, 0)
             x = getattr(self, "q_rows", {}).get(it.data(Qt.UserRole)) if it else None
@@ -278,7 +278,7 @@ class ReplacementsPage(QWidget):
             if x and cell and cell.text() != (t := self._replacement_cell(x)):
                 self.q.blockSignals(True)
                 cell.setText(t)
-                cell.setToolTip(t)
+                cell.setToolTip(plain_tip(t))
                 self.q.blockSignals(False)
 
     # ---- ticking quarantined files
