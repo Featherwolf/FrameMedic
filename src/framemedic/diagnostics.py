@@ -570,6 +570,9 @@ def diagnostic_settings(s: dict) -> dict:
         **{srv: pick(s.get(srv), {"enabled": "bool", "url": "set", "flag_unanalysed": "bool", "paths": "count"})
            for srv in ("plex", "jellyfin", "emby")},
         "report": {"my_sites": len((s.get("report") or {}).get("my_sites") or [])},
+        "notify": pick(s.get("notify"), {"ntfy_on": "bool", "ntfy_server": "set", "discord_on": "bool",
+                                         "on_corrupt": "bool", "on_attention": "bool", "on_brake": "bool",
+                                         "on_drive": "bool"}),
         "arr": pick(s.get("arr"), {"restore_monitoring": "bool", "blocklist_first": "bool", "health_gate": "bool",
                                    "queue_progress": "bool", "new_imports_minutes": "num", "tag_broken": "bool"}),
         "schedule": pick(s.get("schedule"), {"enabled": "bool", "start_at": "time", "end_at": "time",

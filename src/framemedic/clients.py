@@ -194,7 +194,7 @@ def _redact(text: str, headers: dict) -> str:
 _API_WORDS = {"api", "v1", "v2", "v3", "system", "status", "config", "mediamanagement", "rootfolder", "series",
               "movie", "queue", "episode", "episodefile", "moviefile", "monitor", "editor", "command", "history",
               "failed", "identity", "library", "sections", "all", "refresh", "sessions", "emby", "info", "users",
-              "items", "virtualfolders", "blocklist", "health", "since", "tag", "customformat", "qualityprofile"}
+              "items", "virtualfolders", "blocklist", "health", "since", "tag", "customformat", "qualityprofile", "notify"}
 
 
 def op_of(path: str) -> str:

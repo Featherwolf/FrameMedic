@@ -68,6 +68,9 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   it, delete that custom format in Sonarr/Radarr.
 - **Plex, Jellyfin and Emby** are told when a file moves into quarantine or back, and rescan just that folder
   (Settings > Replacement > Quarantine; on by default).
+- **Notifications** (Connections > Notifications; off by default): after a scan, ntfy or a Discord webhook
+  gets a short message about new broken files, replacements that need attention, the safety brake or a
+  failing drive. Counts only, never file or show names. The topic and webhook stay in Credential Manager.
 - **Open in Sonarr/Radarr** (Files: right-click; Replacements: a button) opens the item's page on your server.
 - **Your keys stay yours.** API keys and tokens live in Windows Credential Manager, never in a file
   or a log, and are never sent to another address if a server redirects. FrameMedic sends no

@@ -545,6 +545,10 @@ class ConnectionsPage(QWidget):
             card.saved.connect(self.changed.emit)
             self.media_cards[kind] = card
             lay.addWidget(card)
+        from .card_notify import NotifyCard
+        self.notify_card = NotifyCard()
+        self.notify_card.saved.connect(self.changed.emit)
+        lay.addWidget(self.notify_card)
         lay.addStretch(1)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -599,6 +603,7 @@ class ConnectionsPage(QWidget):
             tok = credstore.plex_token()
             self.plex_tok.setText("")
             self.plex_tok.setPlaceholderText(f"saved ({credstore.mask(tok)})" if tok else "Plex token")
+        self.notify_card.reload(s)
         for card in self.media_cards.values():
             card.reload(s)
             from .. import health as health_mod

@@ -45,6 +45,10 @@ DEFAULTS: dict = {
     # Jellyfin / Emby: read-only, like Plex. paths: [{"server": its library folder, "local": the same on this PC}]
     "jellyfin": {"enabled": False, "url": "http://127.0.0.1:8096", "flag_unanalysed": True, "paths": []},
     "emby": {"enabled": False, "url": "http://127.0.0.1:8096", "flag_unanalysed": True, "paths": []},
+    # notifications after a scan (0.4.0): counts only. The ntfy topic and the Discord webhook are kept in
+    # Credential Manager, never here
+    "notify": {"ntfy_on": False, "ntfy_server": "https://ntfy.sh", "discord_on": False,
+               "on_corrupt": True, "on_attention": True, "on_brake": True, "on_drive": True},
     # Report broken download opens a site only if you've listed it here (addresses you typed)
     "report": {"my_sites": []},
     # FrameMedic active hours: runs start at start_at; with an end_at ("" = none) work pauses at

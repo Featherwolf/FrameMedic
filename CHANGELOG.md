@@ -21,6 +21,8 @@
   Sonarr/Radarr avoid one, after showing you exactly what it changes.
 - Plex, Jellyfin and Emby rescan just the folder a file moved out of (into quarantine) or back into, so they
   stop listing a file that's gone (Settings > Replacement > Quarantine; on by default).
+- Notifications to ntfy or Discord after a scan: new broken files, replacements that need attention, the safety
+  brake, a failing drive. Counts only (Connections > Notifications; off by default).
 
 **Changed**
 - Clearer which folders Sonarr/Radarr replace from: Files has a *Replaced by* column and a filter, the Dashboard

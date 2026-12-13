@@ -2742,6 +2742,25 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
     return {"outcome": "replaced", "note": "; ".join(note), "action_id": aid, "strike": strikes + 1}
 
 
+def notify_run(con, ctx, stats: dict, started: float) -> list[str]:
+    """Send this scan's notification (counts only) if ntfy or Discord is on and something worth it happened.
+    Never raises: a notification is never worth a failed scan."""
+    n = ctx.settings.get("notify") or {}
+    if not (n.get("ntfy_on") or n.get("discord_on")):
+        return []
+    try:
+        from . import notify
+        attention = con.execute("SELECT COUNT(*) FROM actions WHERE status='needs_attention' AND imported IS NULL "
+                                "AND updated >= ?", (started,)).fetchone()[0]
+        failing = sum(1 for d in (getattr(ctx, "fresh_disks", None) or []) if isinstance(d, dict)
+                      and d.get("status") == "failing")
+        msg = notify.run_message(stats, attention, failing, n)
+        return notify.send(ctx.settings, *msg) if msg else []
+    except Exception as e:                         # noqa: BLE001
+        log.info("notification not sent: %s", e if isinstance(e, ApiError) else type(e).__name__)
+        return []
+
+
 def refresh_media(ctx, path: str) -> int:
     """Tell Plex/Jellyfin/Emby that `path`'s folder changed (a file moved out of it or back), so they rescan just
     that folder (replace.refresh_media_servers, on by default). Never raises: a server that doesn't answer
@@ -3535,7 +3554,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             except Exception as e:
                 log.warning("runtime check skipped: %s", e)
             if mode == "replace":
-                apply_brake(ctx, len(stats["new_corrupt"]))
+                stats["brake_set"] = apply_brake(ctx, len(stats["new_corrupt"]))
                 stats["brake_checked"] = True           # saved with the run: not counted again later
             used = sum(1 for o in outcomes if o.get("attempted"))
             if mode == "replace" and not budget.expired():
@@ -3569,6 +3588,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             rec.finish(stats, status, reason, resume)
             from . import reports
             stats["report"] = reports.write_latest(con, ctx)
+            notify_run(con, ctx, stats, rec.t0)
             log.info("=== run %s after %.1f min: quick %d, deep %d, new corrupt %d, new suspect %d%s ===",
                      status, stats["minutes"], stats["probed"], stats["deep_checked"], len(stats["new_corrupt"]),
                      len(stats["new_suspect"]), (f"; {stats['abandoned']} unfinished check(s) left for next time"

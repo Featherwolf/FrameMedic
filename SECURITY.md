@@ -26,16 +26,18 @@ Only the latest release gets fixes.
 
 FrameMedic connects only to:
 
-- the Sonarr, Radarr, Plex, Jellyfin and Emby servers you add under Connections, to read library
-  information and see what a media server couldn't play. After FrameMedic moves a file into quarantine or
-  back, it asks Plex, Jellyfin and Emby to rescan just that folder (optional, on by default). From Sonarr/Radarr it can also read their health
-  checks (when a scan plans replacements), the download queue (once a minute while a replacement waits and
-  the window is showing) and what they imported (every 15 minutes by default while FrameMedic is open); each
-  is optional. A replacement asks them to delete a broken file's record, blocklist its download, monitor (and
-  afterwards unmonitor) the item, and search; restoring a file asks them to rescan it. If you turn it on, a
-  scan also sets the tag `framemedic-corrupt` on items with a broken file or a replacement under way, and
-  removes it from the rest. Avoiding a release group adds
-  a custom format and its quality-profile scores, only after you confirm the exact changes;
+- the Sonarr, Radarr, Plex, Jellyfin and Emby servers you add under Connections, to read library information
+  and see what a media server couldn't play. After FrameMedic moves a file into quarantine or back, it asks
+  Plex, Jellyfin and Emby to rescan just that folder (optional, on by default). From Sonarr/Radarr it can also
+  read their health checks (when a scan plans replacements), the download queue (once a minute while a
+  replacement waits and the window is showing) and what they imported (every 15 minutes by default while
+  FrameMedic is open); each is optional. A replacement asks them to delete a broken file's record, blocklist
+  its download, monitor (and afterwards unmonitor) the item, and search; restoring a file asks them to rescan
+  it. If you turn it on, a scan also sets the tag `framemedic-corrupt` on items with a broken file or a
+  replacement under way, and removes it from the rest. Avoiding a release group adds a custom format and its
+  quality-profile scores, only after you confirm the exact changes;
+- ntfy (ntfy.sh, or the server you choose) and Discord, only if you turn notifications on (Connections >
+  Notifications): after a scan, a short message with counts only, never a file or show name;
 - GitHub, for updates. The window checks `api.github.com` for new releases when it starts and every
   24 hours while it's open (scheduled scans never check). It downloads one from `github.com` (served
   from `*.githubusercontent.com`) when you choose to install it, or by itself if you turn on automatic
