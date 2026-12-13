@@ -884,6 +884,21 @@ class Plex:
         r["version"] = "" if shares_saved_key(v, (self.url,)) else v
         return r
 
+    def refresh_folder(self, folder: str, timeout: float = 20) -> bool:
+        """Ask Plex to rescan just `folder`, in the movie or TV library holding it (Plex's paths are this PC's).
+        False when no library holds it."""
+        k = key_of(folder)
+        for sec in self.get("/library/sections", timeout=timeout).get("Directory", []):
+            if sec.get("type") not in ("movie", "show") or not str(sec.get("key", "")).isdigit():
+                continue
+            if any(isinstance(loc.get("path"), str) and (k == key_of(loc["path"]) or k.startswith(key_of(loc["path"]) + os.sep))
+                   for loc in sec.get("Location", []) if isinstance(loc, dict)):
+                http_json("GET", f"{self.url}/library/sections/{sec['key']}/refresh?"
+                          + urllib.parse.urlencode({"path": folder}), {"X-Plex-Token": self._tok}, timeout=timeout,
+                          op="library")
+                return True
+        return False
+
     def transcoding(self, timeout: float = 20) -> int:
         mc = self.get("/status/sessions", timeout=timeout)
         return sum(1 for m in mc.get("Metadata", []) if m.get("TranscodeSession"))
@@ -938,9 +953,10 @@ def parse_server_time(text: str):
 
 
 class MediaBrowser:
-    """Jellyfin or Emby (Jellyfin grew out of Emby; their APIs are the same family). FrameMedic only reads:
-    the server's library folders, the items it couldn't read (no duration, streams or video), and whether
-    anything is transcoding. `maps` translate the server's paths to this PC's (Docker, another machine)."""
+    """Jellyfin or Emby (Jellyfin grew out of Emby; their APIs are the same family). FrameMedic reads the
+    server's library folders, the items it couldn't read (no duration, streams or video), and whether anything
+    is transcoding; the one thing it asks for is a rescan of a folder a file was moved out of or back into.
+    `maps` translate the server's paths to this PC's (Docker, another machine)."""
 
     NAMES = {"jellyfin": "Jellyfin", "emby": "Emby"}
 
@@ -950,6 +966,7 @@ class MediaBrowser:
         self.kind, self.url, self._key = kind, url.rstrip("/"), key
         self.name = self.NAMES[kind]
         self.maps = [(key_of(r), l) for r, l in (maps or []) if r and l]
+        self.raw_maps = [(r, l) for r, l in (maps or []) if r and l]      # (the server's folder as you wrote it)
 
     def _headers(self) -> dict:
         if self.kind == "jellyfin":           # Jellyfin's preferred form; X-Emby-Token can be turned off there
@@ -1006,6 +1023,35 @@ class MediaBrowser:
                 rest = p[len(rk):].lstrip("\\/")
                 return os.path.join(l, rest.replace("/", os.sep)) if rest else l
         return p if os.path.isabs(p) and not p.startswith("/") else None
+
+    def to_server(self, local: str) -> str | None:
+        """The server's path for a path on this PC (the reverse of to_local), or None. The server's part is kept
+        exactly as written in the mapping (a Linux server's paths are case-sensitive)."""
+        k = key_of(local)
+        for r, loc in self.raw_maps:
+            lk = key_of(loc)
+            if k == lk or k.startswith(lk + os.sep):
+                rest = [p for p in local[len(os.path.normpath(loc)):].replace("/", "\\").split("\\") if p]
+                sep = "/" if "/" in r or not re.match(r"^[A-Za-z]:|^\\\\", r) else "\\"
+                return sep.join([r.rstrip("\\/")] + rest)
+        return local if os.path.isabs(local) and not local.startswith("/") else None
+
+    def refresh_folder(self, folder: str, timeout: float = 20) -> bool:
+        """Tell the server `folder` changed, so it rescans just that folder; only one inside its own movie or
+        TV library folders. False when none holds it."""
+        sp = self.to_server(folder)
+        if not sp:
+            return False
+        k = key_of(sp)
+        if not any(k == key_of(r) or k.startswith(key_of(r) + os.sep) for r in self.library_folders()):
+            return False
+        base = self.url + ("/emby" if self.kind == "emby" and not self.url.lower().endswith("/emby") else "")
+        try:
+            http_json("POST", f"{base}/Library/Media/Updated", self._headers(),
+                      {"Updates": [{"Path": sp, "UpdateType": "Modified"}]}, timeout=timeout, op="library")
+        except ApiError as e:
+            raise ApiError(scrub(str(e), self._key), e.status) from None
+        return True
 
     def transcoding(self, timeout: float = 20) -> int:
         """Sessions that are playing something through a transcode right now."""

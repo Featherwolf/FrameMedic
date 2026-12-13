@@ -66,6 +66,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   FrameMedic replaced, most first. *Avoid in Sonarr/Radarr* shows exactly what it would change (a custom
   format matching that group, scored -10000 in each quality profile) and changes it only if you say so. To undo
   it, delete that custom format in Sonarr/Radarr.
+- **Plex, Jellyfin and Emby** are told when a file moves into quarantine or back, and rescan just that folder
+  (Settings > Replacement > Quarantine; on by default).
 - **Open in Sonarr/Radarr** (Files: right-click; Replacements: a button) opens the item's page on your server.
 - **Your keys stay yours.** API keys and tokens live in Windows Credential Manager, never in a file
   or a log, and are never sent to another address if a server redirects. FrameMedic sends no

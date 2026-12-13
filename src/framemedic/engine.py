@@ -2592,6 +2592,7 @@ def hold_one(con, ctx, f, reason, stamp, auto: bool = False, checked_qid: str | 
     con.execute("DELETE FROM files WHERE pkey=?", (f["pkey"],))
     con.commit()
     log.warning("HELD in quarantine %s -> %s (%s)", f["path"], qpath, reason)
+    refresh_media(ctx, f["path"])
     return {"outcome": "held", "note": note}
 
 
@@ -2737,7 +2738,28 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
     con.execute("DELETE FROM files WHERE pkey=?", (f["pkey"],))
     con.commit()
     log.warning("QUARANTINED for replacement (%s) %s -> %s; %s", m["label"], f["path"], qpath, "; ".join(note))
+    refresh_media(ctx, f["path"])
     return {"outcome": "replaced", "note": "; ".join(note), "action_id": aid, "strike": strikes + 1}
+
+
+def refresh_media(ctx, path: str) -> int:
+    """Tell Plex/Jellyfin/Emby that `path`'s folder changed (a file moved out of it or back), so they rescan just
+    that folder (replace.refresh_media_servers, on by default). Never raises: a server that doesn't answer
+    changes nothing else. Returns how many servers were told."""
+    if not (ctx.settings.get("replace") or {}).get("refresh_media_servers", True):
+        return 0
+    folder = os.path.dirname(path)
+    told = 0
+    for kind, srv in getattr(ctx, "media_servers", []) or []:
+        if not hasattr(srv, "refresh_folder"):
+            continue
+        try:
+            if srv.refresh_folder(folder):
+                told += 1
+        except Exception as e:                     # noqa: BLE001 - (never worth a failed step)
+            log.info("%s: couldn't ask it to rescan a folder (%s)", MediaBrowser.NAMES.get(kind, "Plex"),
+                     e if isinstance(e, ApiError) else type(e).__name__)
+    return told
 
 
 def progress_text(p: dict, arr_name: str) -> str:
@@ -3262,6 +3284,7 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
         log.info("RESTORED %s -> %s", q, dest)
     finally:
         lock.__exit__(None, None, None)
+    refresh_media(ctx, dest)
     msg = f"Restored to {dest}."
     arr = ctx.arrs.get(a["service"])
     if arr and a["parent_id"]:

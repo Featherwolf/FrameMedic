@@ -156,6 +156,8 @@ EXTRA_FIELDS = [
     ("replace", "without_arr", "combo", "Broken files in folders without Sonarr/Radarr",
      "They can't be replaced. Held files are never deleted.",
      [("report", "Report only"), ("quarantine", "Hold in quarantine")]),
+    ("replace", "refresh_media_servers", "bool", "Tell Plex/Jellyfin/Emby when a file moves",
+     "After a file goes to quarantine or back, they rescan just its folder.", None),
 ]
 TABS = [
     ("Schedule", ["Speed and load", "Re-checking"]),

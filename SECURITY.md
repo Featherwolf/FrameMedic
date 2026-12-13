@@ -27,7 +27,8 @@ Only the latest release gets fixes.
 FrameMedic connects only to:
 
 - the Sonarr, Radarr, Plex, Jellyfin and Emby servers you add under Connections, to read library
-  information and see what a media server couldn't play. From Sonarr/Radarr it can also read their health
+  information and see what a media server couldn't play. After FrameMedic moves a file into quarantine or
+  back, it asks Plex, Jellyfin and Emby to rescan just that folder (optional, on by default). From Sonarr/Radarr it can also read their health
   checks (when a scan plans replacements), the download queue (once a minute while a replacement waits and
   the window is showing) and what they imported (every 15 minutes by default while FrameMedic is open); each
   is optional. A replacement asks them to delete a broken file's record, blocklist its download, monitor (and

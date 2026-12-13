@@ -19,6 +19,8 @@
   (Settings > Replacement > Sonarr/Radarr; off by default).
 - **Release groups** (Replacements) shows which release groups your broken files came from, and can have
   Sonarr/Radarr avoid one, after showing you exactly what it changes.
+- Plex, Jellyfin and Emby rescan just the folder a file moved out of (into quarantine) or back into, so they
+  stop listing a file that's gone (Settings > Replacement > Quarantine; on by default).
 
 **Changed**
 - Clearer which folders Sonarr/Radarr replace from: Files has a *Replaced by* column and a filter, the Dashboard

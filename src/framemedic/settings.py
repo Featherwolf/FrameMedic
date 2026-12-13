@@ -125,6 +125,8 @@ DEFAULTS: dict = {
         "quarantine_days": 14,
         # folders FrameMedic can't replace files in (no Sonarr/Radarr): "report" or "quarantine" (hold them)
         "without_arr": "report",
+        # after FrameMedic moves a file (into quarantine, or back), Plex/Jellyfin/Emby rescan just that folder
+        "refresh_media_servers": True,
     },
     # Sonarr/Radarr integrations, each optional (0.4.0 on)
     "arr": {
