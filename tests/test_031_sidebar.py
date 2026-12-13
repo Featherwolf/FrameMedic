@@ -139,6 +139,16 @@ class TestNothingInTheSidebarIsCutOff(unittest.TestCase):
             self.assertTrue(advisor._task_status()["installed"])
         advisor._task_cache.update(at=0, value=None)
 
+    def test_no_background_job_starts_once_the_window_is_shut_down(self):
+        from framemedic.gui.worker import run_job
+        w = self._window(700)
+        self.gapp.shutdown_window(w)
+        self.assertIsNone(run_job(w, lambda: None))                       # (a thread running at exit aborts)
+        self.assertIsNone(run_job(w.pages["files"], lambda: None))
+        from PySide6.QtCore import QThread
+        w.refresh_findings()                                              # (what a queued signal could start)
+        self.assertFalse(any(t.isRunning() for t in w.findChildren(QThread)))
+
     def test_an_everyday_sidebar_needs_no_scrolling(self):
         w = self._window(900)
         rows = [("header", "Scan"), ("item", "Automatic scans off", "unknown", "t", 0), ("header", "Connections"),

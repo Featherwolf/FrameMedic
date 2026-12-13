@@ -902,6 +902,7 @@ class MainWindow(QMainWindow):
         from .worker import run_job
         ctx = self.ctx()
         s = settings_mod.load()
+        real_task = not self._demo          # (decided when the window opened: never this PC's task in demo mode)
 
         def work():
             from .. import advisor, reports, store
@@ -910,11 +911,11 @@ class MainWindow(QMainWindow):
                 summary = reports.summary(con, ctx)
             finally:
                 con.close()
-            if not advisor.task_cache_fresh():
+            if real_task and not advisor.task_cache_fresh():
                 advisor._task_status()
             libs = {os.path.normpath(p): os.path.isdir(p) for p in settings_mod.library_roots(s)}
             held = settings_mod.libraries_holding_quarantine(s)          # (reads the folders: worked out once)
-            return advisor.findings(s, ctx, summary, check_task=True, held_libs=held), libs, bool(held)
+            return advisor.findings(s, ctx, summary, check_task=real_task, held_libs=held), libs, bool(held)
         run_job(self, work, key="findings", on_done=self._set_findings,
                 on_fail=lambda e: engine.log.info("setup check: %s", e))
 
@@ -1401,7 +1402,8 @@ def shutdown_window(w) -> bool:
     """Let background helpers (tool and connection checks) finish before Qt goes away; a thread still
     running at exit makes Qt abort, which Windows reports as a crash. False when one is still running."""
     from PySide6.QtCore import QThread
-    for tm in w.findChildren(QTimer):          # no new background work from here on
+    w._shut_down = True                        # no new background work from here on (run_job refuses)
+    for tm in w.findChildren(QTimer):
         tm.stop()
     stuck = False
     for t in w.findChildren(QThread):

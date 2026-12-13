@@ -101,7 +101,12 @@ def run_job(owner, fn, *args, on_done=None, on_fail=None, key=None, busy=()):
     """Run fn in the background; keeps a reference on `owner` so the thread isn't garbage-collected.
 
     key: only one job with this key at a time per owner; asking again while it runs does nothing and returns
-    None, so a double click can never start the same work twice. busy: widgets disabled while it runs."""
+    None, so a double click can never start the same work twice. busy: widgets disabled while it runs.
+    Nothing starts on a window that has been shut down (shutdown_window): a thread still running at exit
+    makes Qt abort."""
+    win = owner.window() if hasattr(owner, "window") and callable(owner.window) else None
+    if getattr(win, "_shut_down", False) or getattr(owner, "_shut_down", False):
+        return None
     if key is not None:
         keys = getattr(owner, "_job_keys", None)
         if keys is None:
