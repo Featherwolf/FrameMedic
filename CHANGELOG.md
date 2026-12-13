@@ -17,6 +17,8 @@
 - **Open in Sonarr/Radarr** opens a file's series or movie page (Files: right-click; Replacements: a button).
 - Optionally, items with a broken file get the tag `framemedic-corrupt` in Sonarr/Radarr, removed once fixed
   (Settings > Replacement > Sonarr/Radarr; off by default).
+- **Release groups** (Replacements) shows which release groups your broken files came from, and can have
+  Sonarr/Radarr avoid one, after showing you exactly what it changes.
 
 **Changed**
 - The download a broken file came from is now blocklisted from the first replacement (it was the second), so

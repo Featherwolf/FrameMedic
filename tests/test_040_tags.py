@@ -133,5 +133,129 @@ class TestBrokenItemsAreTagged(_Rules):
         self.assertEqual(len(self.arr.asked) + len(other.asked), 2)
 
 
+class CfServer:
+    """Sonarr/Radarr's custom format and quality profile endpoints, recording every write."""
+
+    def __init__(self, cfs=None, profiles=None, no_formats=False):
+        self.cfs = list(cfs or [])
+        self.profiles = profiles if profiles is not None else [
+            {"id": 1, "name": "HD-1080p", "minFormatScore": 0, "formatItems": [{"format": 3, "name": "x", "score": 5}]},
+            {"id": 2, "name": "Ultra-HD", "formatItems": []}]
+        self.no_formats, self.writes = no_formats, []
+
+    def call(self, method, path, body=None, _timeout=60, **params):
+        if (method, path) == ("GET", "/customformat"):
+            if self.no_formats:
+                raise ApiError("HTTP 404")
+            return self.cfs
+        if (method, path) == ("POST", "/customformat"):
+            self.writes.append(("format", body))
+            self.cfs.append({**body, "id": 40})
+            return {**body, "id": 40}
+        if (method, path) == ("GET", "/qualityprofile"):
+            return self.profiles
+        if method == "PUT" and path.startswith("/qualityprofile/"):
+            self.writes.append(("profile", int(path.rsplit("/", 1)[1]), body["formatItems"], body.get("name")))
+            return body
+        raise AssertionError((method, path))
+
+
+class TestAvoidAReleaseGroup(unittest.TestCase):
+
+    def _client(self, server, kind="sonarr"):
+        a = clients.Arr(kind, "http://sonarr.invalid:8989", "k" * 32)
+        a.call = server.call
+        return a
+
+    def test_only_plain_names_are_kept(self):
+        for good in ("FLUX", "NTb", "d3g", "SPARKS", "Tigole (QxR)", "EVO-x"):
+            self.assertEqual(clients.clean_name(good), good)
+        for bad in ("", " ", "<b>x</b>", "a/b", "http://x", "x" * 31, "A" * 24, "-x", None, 7, "line\nbreak"):
+            self.assertIsNone(clients.clean_name(bad), bad)
+        self.assertIsNone(clients.clean_name("kkkkkkkkkk", "k" * 32))                    # (part of the key)
+
+    def test_it_first_only_says_what_it_would_change(self):
+        s = CfServer()
+        p = self._client(s).avoid_group("FLUX")
+        self.assertEqual(s.writes, [])
+        self.assertEqual((p["format"], p["pattern"], p["new"]), ("FrameMedic avoid FLUX", "^FLUX$", True))
+        self.assertEqual(p["profiles"], [(1, "HD-1080p", 0), (2, "Ultra-HD", 0)])
+
+    def test_then_exactly_that_change(self):
+        s = CfServer()
+        r = self._client(s).avoid_group("EVO-x", [1])                                     # only the profile shown
+        self.assertEqual(r["changed"], 1)
+        kind, cf = s.writes[0]
+        self.assertEqual(kind, "format")
+        self.assertEqual(cf["specifications"][0]["implementation"], "ReleaseGroupSpecification")
+        self.assertEqual(cf["specifications"][0]["fields"], [{"name": "value", "value": "^EVO\\-x$"}])
+        self.assertEqual(s.writes[1], ("profile", 1, [{"format": 3, "name": "x", "score": 5},
+                                                     {"format": 40, "name": "FrameMedic avoid EVO-x",
+                                                      "score": clients.AVOID_SCORE}], "HD-1080p"))
+        self.assertEqual(len(s.writes), 2)
+
+    def test_an_existing_format_is_reused_and_a_set_score_left_alone(self):
+        s = CfServer(cfs=[{"id": 9, "name": "FrameMedic avoid FLUX"}],
+                     profiles=[{"id": 1, "name": "A", "formatItems": [{"format": 9, "score": clients.AVOID_SCORE}]},
+                               {"id": 2, "name": "B", "formatItems": [{"format": 9, "score": 0}]}])
+        a = self._client(s)
+        self.assertFalse(a.avoid_group("FLUX")["new"])
+        a.avoid_group("FLUX", [1, 2])
+        self.assertEqual(s.writes, [("profile", 2, [{"format": 9, "score": clients.AVOID_SCORE}], "B")])
+
+    def test_no_custom_formats_and_odd_names_are_refused(self):
+        with self.assertRaisesRegex(ApiError, "Sonarr v4"):
+            self._client(CfServer(no_formats=True)).avoid_group("FLUX")
+        with self.assertRaises(ApiError):
+            self._client(CfServer()).avoid_group("a/b")
+
+
+class GroupArr(Arr):
+    def match(self, path):
+        m = super().match(path)
+        m["release_group"] = "FLUX"
+        return m
+
+
+class TestReleaseGroupsAreCounted(_Rules):
+
+    def test_a_replacement_records_its_group_and_they_re_counted(self):
+        from test_replace_rules import CORRUPT
+        self.ctx.arrs = {"c1": GroupArr(self.files)}
+        self.confirm(CORRUPT)
+        out = self.plan()
+        self.assertEqual(out[0]["outcome"], "replaced", out[0])
+        a = self.con.execute("SELECT release_group FROM actions WHERE id=?", (out[0]["action_id"],)).fetchone()
+        self.assertEqual(a["release_group"], "FLUX")
+        for status, group in (("verified", "flux"), ("restored", "FLUX"), ("verified", "NTb")):
+            self.con.execute("INSERT INTO actions (pkey, path, status, service, release_group, indexer, created) "
+                             "VALUES ('k', 'x', ?, 'c1', ?, 'Geek', 0)", (status, group))
+        self.con.commit()
+        g = engine.release_groups(self.con)
+        self.assertEqual([(x["group"], x["count"]) for x in g], [("FLUX", 2), ("NTb", 1)])   # restored: not counted
+        self.assertEqual(g[0]["services"], {"c1"})
+        self.assertEqual(g[0]["indexers"], {"Geek"})
+
+    def test_the_dialog_lists_them(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        from framemedic.gui.dialog_groups import ReleaseGroupsDialog
+        self.con.execute("INSERT INTO actions (pkey, path, status, service, release_group, created) "
+                         "VALUES ('k', 'x', 'verified', 'c1', 'FLUX', 0)")
+        self.con.commit()
+        d = ReleaseGroupsDialog(self.con, self.ctx)
+        self.assertEqual(d.t.rowCount(), 1)
+        self.assertFalse(d.avoid_btn.isEnabled())
+        d.t.selectRow(0)
+        self.assertTrue(d.avoid_btn.isEnabled())
+        self.assertEqual(d._arrs(d._group()), [])          # (the stand-in can't change anything)
+        d.deleteLater()
+        app.processEvents()
+
+
 if __name__ == "__main__":
     unittest.main()

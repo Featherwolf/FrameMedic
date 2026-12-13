@@ -104,6 +104,21 @@ def url_secrets(url: str, min_len: int = 6, all_parts: bool = False) -> list[str
 _SERVICE_WORDS = {"sonarr", "radarr", "plex", "jellyfin", "emby", "api", "web", "web/index.html"}
 
 
+def clean_name(v, secret: str = "", longest: int = 30) -> str | None:
+    """A release group or indexer name as Sonarr/Radarr sent it, kept only if it's plainly a name: letters,
+    digits and . _ - + ( ) and spaces, at most `longest` characters, nothing like a code or part of the key."""
+    if not isinstance(v, str):
+        return None
+    v = v.strip()
+    if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ ()+-]*", v) or len(v) > longest
+            or re.search(r"[A-Za-z0-9_-]{24,}", v) or scrub_credentials(v) != v or (secret and has_key_run(v, secret))):
+        return None
+    return v
+
+
+AVOID_SCORE = -10000          # below any profile's minimum score: a release from that group is never grabbed
+
+
 def has_key_run(text: str, secret: str) -> bool:
     """True if text contains the key or any run of 8 of its characters (ignoring case). A "key" shorter than 6
     characters isn't a real API key; it's ignored rather than matched everywhere."""
@@ -523,7 +538,8 @@ class Arr:
                                         "monitored": all(e.get("monitored") for e in eps),
                                         "unmonitored_ids": [e["id"] for e in eps if e.get("monitored") is False],
                                         "label": label,
-                                        "size": ef.get("size"), "remote_path": ef.get("path")})
+                                        "size": ef.get("size"), "remote_path": ef.get("path"),
+                                        "release_group": ef.get("releaseGroup")})
         found = []
         for m in self.movies():
             mf = m.get("movieFile") or {}
@@ -533,7 +549,7 @@ class Arr:
                               "monitored": bool(m.get("monitored")),
                               "unmonitored_ids": [m.get("id")] if m.get("monitored") is False else [],
                               "label": f"{self._safe_title(m.get('title'))} ({_year(m.get('year'))})",
-                              "size": mf.get("size"), "remote_path": p,
+                              "size": mf.get("size"), "remote_path": p, "release_group": mf.get("releaseGroup"),
                               "_owner_ok": mf.get("movieId") in (None, m.get("id"))})
         if len(found) > 1:                    # every record at that path counts, whatever it says it belongs to
             return {"ambiguous": True, "label": found[0]["label"]}
@@ -607,7 +623,61 @@ class Arr:
             m["size"] = None
         if not isinstance(m.get("remote_path"), str) or has_key_run(m["remote_path"], self._key):
             m["remote_path"] = None
+        m["release_group"] = clean_name(m.get("release_group"), self._key)
         return m
+
+    def grab_indexer(self, grab) -> str | None:
+        """The indexer a grab came from, if it's plainly a name."""
+        d = grab.get("data") if isinstance(grab, dict) and isinstance(grab.get("data"), dict) else {}
+        return clean_name(d.get("indexer"), self._key, 60)
+
+    @_readable
+    def avoid_group(self, group: str, profile_ids: list | None = None) -> dict:
+        """Make Sonarr/Radarr never grab a release from `group`: a custom format matching exactly that release
+        group, scored AVOID_SCORE in each quality profile. With profile_ids None it only reads and says what it
+        would change: {"format", "pattern", "new", "profiles": [(id, name, score now)]}. With the ids shown it
+        makes exactly those changes (only those profiles, and only where the score isn't that already)."""
+        if clean_name(group) != group:
+            raise ApiError("that release group name can't be used")
+        name = f"FrameMedic avoid {group}"
+        pattern = "^" + re.escape(group) + "$"
+        try:
+            cfs = self.call("GET", "/customformat")
+        except ApiError as e:
+            raise ApiError(f"it has no custom formats ({'Sonarr v4' if self.kind == 'sonarr' else 'Radarr v3'} "
+                           "or later needed)") from e
+        cf = next((c for c in (cfs if isinstance(cfs, list) else []) if isinstance(c, dict)
+                   and c.get("name") == name and _ok_id(c.get("id"))), None)
+        profiles = [p for p in (self.call("GET", "/qualityprofile") or []) if isinstance(p, dict) and _ok_id(p.get("id"))]
+
+        def score_now(p):
+            return next((i.get("score") for i in (p.get("formatItems") or [])
+                         if isinstance(i, dict) and cf and i.get("format") == cf["id"]), 0)
+        if profile_ids is None:
+            return {"format": name, "pattern": pattern, "new": cf is None,
+                    "profiles": [(p["id"], clean_name(p.get("name"), self._key, 60) or f"profile {p['id']}",
+                                  score_now(p)) for p in profiles]}
+        if cf is None:
+            cf = self.call("POST", "/customformat", {
+                "name": name, "includeCustomFormatWhenRenaming": False,
+                "specifications": [{"name": "Release group", "implementation": "ReleaseGroupSpecification",
+                                    "negate": False, "required": True,
+                                    "fields": [{"name": "value", "value": pattern}]}]})
+            if not isinstance(cf, dict) or not _ok_id(cf.get("id")):
+                raise ApiError("the custom format couldn't be made")
+        changed = 0
+        for p in profiles:
+            if p["id"] not in profile_ids or score_now(p) == AVOID_SCORE:
+                continue
+            items = [i for i in (p.get("formatItems") or []) if isinstance(i, dict)]
+            entry = next((i for i in items if i.get("format") == cf["id"]), None)
+            if entry is None:
+                items.append({"format": cf["id"], "name": name, "score": AVOID_SCORE})
+            else:
+                entry["score"] = AVOID_SCORE
+            self.call("PUT", f"/qualityprofile/{p['id']}", {**p, "formatItems": items})
+            changed += 1
+        return {"format": name, "changed": changed}
 
     def _safe_title(self, title) -> str:
         """A series or movie title as Sonarr/Radarr sent it, made fit to store and log: text only, no control

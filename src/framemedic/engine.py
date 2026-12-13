@@ -2610,6 +2610,8 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
             grab = arr.find_grab(f["path"], m["parent_id"], m["item_ids"], m.get("file_id")) \
                 if hasattr(arr, "find_grab") else (
                     "legacy" if hasattr(arr, "blocklist_release_of") else "this connection can't blocklist")
+            if isinstance(grab, dict) and hasattr(arr, "grab_indexer"):
+                m = {**m, "indexer": arr.grab_indexer(grab)}
             # a first try never blocklists a pack: that would blocklist all its episodes and fetch them again
             if not strikes and isinstance(grab, dict) and hasattr(arr, "grab_has_other_items") \
                     and arr.grab_has_other_items(grab, m["parent_id"], m["item_ids"]):
@@ -2793,6 +2795,22 @@ def replacement_progress(con, ctx) -> dict[int, str]:
 
 
 _QUEUE_ERRORS: dict[str, str] = {}
+
+
+def release_groups(con) -> list[dict]:
+    """The release groups behind broken files FrameMedic replaced (most first): how many, which connections,
+    and the indexers they came from. Files you restored, or replacements undone, don't count."""
+    out: dict = {}
+    for a in con.execute("SELECT release_group, indexer, service FROM actions WHERE release_group IS NOT NULL "
+                         "AND status NOT IN ('restored','rolled_back') AND imported IS NULL"):
+        g = out.setdefault(a["release_group"].lower(), {"group": a["release_group"], "count": 0, "services": set(),
+                                                         "indexers": set()})
+        g["count"] += 1
+        if a["service"]:
+            g["services"].add(a["service"])
+        if a["indexer"]:
+            g["indexers"].add(a["indexer"])
+    return sorted(out.values(), key=lambda g: (-g["count"], g["group"].lower()))
 
 
 BROKEN_TAG = "framemedic-corrupt"
@@ -3022,9 +3040,10 @@ def restore_monitoring(con, ctx) -> int:
 def _record(con, f, m, conn_id, reason, qpath, status, strike, note, item_key=None, stage=None) -> int:
     cur = con.execute(
         """INSERT INTO actions(pkey,path,service,item_key,parent_id,item_ids,file_id,label,reason,quarantine_path,
-           status,strike,created,updated,note,stage) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           status,strike,created,updated,note,stage,release_group,indexer) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (f["pkey"], f["path"], conn_id, item_key, m and m["parent_id"], json.dumps(m["item_ids"]) if m else None,
-         m and m["file_id"], m and m["label"], reason, qpath, status, strike, now(), now(), note, stage))
+         m and m["file_id"], m and m["label"], reason, qpath, status, strike, now(), now(), note, stage,
+         m and m.get("release_group"), m and m.get("indexer")))
     con.commit()
     return cur.lastrowid
 

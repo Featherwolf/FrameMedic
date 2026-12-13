@@ -61,6 +61,10 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   - if you turn it on (off by default; it asks first), a series or movie with a broken file or a replacement
     under way gets the tag `framemedic-corrupt` after each scan, removed once that's over, so you can filter
     by it there. Turning it off leaves the tags as they are
+- **Release groups** (Replacements > Release groups...) lists the release groups and indexers behind the broken
+  files FrameMedic replaced, most first. *Avoid in Sonarr/Radarr* shows exactly what it would change (a custom
+  format matching that group, scored -10000 in each quality profile) and changes it only if you say so. To undo
+  it, delete that custom format in Sonarr/Radarr.
 - **Open in Sonarr/Radarr** (Files: right-click; Replacements: a button) opens the item's page on your server.
 - **Your keys stay yours.** API keys and tokens live in Windows Credential Manager, never in a file
   or a log, and are never sent to another address if a server redirects. FrameMedic sends no

@@ -50,7 +50,9 @@ _MIGRATIONS = {
                 # why it's waiting, or its original is kept (shown on the Replacements page; 0.3.1 on)
                 ("wait_reason", "TEXT"), ("wait_kind", "TEXT"), ("wait_since", "REAL"),
                 # items FrameMedic monitored to search that weren't before: unmonitored again once replaced (0.4.0)
-                ("restore_unmonitored", "TEXT")],
+                ("restore_unmonitored", "TEXT"),
+                # the release group and indexer the broken file came from, when Sonarr/Radarr said (0.4.0)
+                ("release_group", "TEXT"), ("indexer", "TEXT")],
     "junk": [("file_id", "TEXT")],
     "files": [("hash", "TEXT"), ("hash_at", "REAL"), ("hash_status", "TEXT"), ("hash_detail", "TEXT"),
               ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT"),

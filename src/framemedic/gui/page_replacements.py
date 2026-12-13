@@ -117,6 +117,10 @@ class ReplacementsPage(QWidget):
         self.arr_btn.clicked.connect(self.open_in_arr)
         row.addWidget(self.arr_btn)
         row.addStretch(1)
+        groups = QPushButton("Release groups...")
+        groups.setToolTip("The release groups behind broken files, and avoiding one in Sonarr/Radarr")
+        groups.clicked.connect(self.show_groups)
+        row.addWidget(groups)
         c.lay.addLayout(row)
         self.act_rows: dict[str, dict] = {}
         lay.addWidget(c, 3)
@@ -394,6 +398,10 @@ class ReplacementsPage(QWidget):
         run_job(self, lambda: eng.arr_page(ctx, service=a["service"], parent_id=a["parent_id"]), key="arr-page",
                 on_done=done, on_fail=lambda e: info(self, "Open in Sonarr/Radarr",
                                                      "Can't open it: Sonarr/Radarr couldn't be asked."))
+
+    def show_groups(self):
+        from .dialog_groups import ReleaseGroupsDialog
+        ReleaseGroupsDialog(self.get_con(), self.get_ctx(), self).exec()
 
     def report_download(self):
         a = self._report_target()
