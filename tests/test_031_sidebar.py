@@ -179,6 +179,48 @@ class TestNothingInTheSidebarIsCutOff(unittest.TestCase):
         self.assertIn("didn't go ahead", w.phase.text())
         w.worker = None
 
+    def test_only_your_own_stop_pauses_the_checks_of_new_downloads(self):
+        import time as _t
+        from unittest import mock
+        w = self._window(700)
+        for cancel, no_pause, paused in ((True, False, True), (False, False, False), (True, True, False)):
+            w._imports_paused_until = 0
+            w.worker = mock.Mock()
+            w.worker.paths, w.worker._cancel_asked = ["x.mkv"], cancel
+            w._no_short_pause = no_pause
+            self.assertTrue(w._short_run_ended(True))
+            self.assertEqual(w._imports_paused_until > _t.monotonic(), paused, (cancel, no_pause))
+        w.worker = None
+
+    def test_no_check_starts_while_quitting_or_paused(self):
+        from unittest import mock
+        w = self._window(700)
+        with mock.patch.object(w, "start_scan") as start:
+            w._quitting = True
+            w._check_new_imports(["x.mkv"])
+            w._quitting = False
+        start.assert_not_called()
+        import time as _t
+        from framemedic.gui import worker as worker_mod
+        w._demo, w._imports_paused_until = False, _t.monotonic() + 3600
+        with mock.patch.object(worker_mod, "run_job") as job:
+            w.poll_new_imports()
+        job.assert_not_called()
+        w._demo = True
+
+    def test_quitting_during_an_automatic_check_asks_nothing(self):
+        from unittest import mock
+        w = self._window(700)
+        w.worker = mock.Mock()
+        w.worker.paths = ["x.mkv"]
+        w.worker.isRunning.return_value = True
+        w.worker.wait.return_value = True
+        with mock.patch.object(self.gapp, "confirm") as ask:
+            w.quit_app()
+        ask.assert_not_called()
+        w.worker.stop_now.assert_called()
+        w.worker = None
+
     def test_an_everyday_sidebar_needs_no_scrolling(self):
         w = self._window(900)
         rows = [("header", "Scan"), ("item", "Automatic scans off", "unknown", "t", 0), ("header", "Connections"),

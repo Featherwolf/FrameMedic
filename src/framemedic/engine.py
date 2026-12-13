@@ -400,7 +400,7 @@ class Budget:
 
     def expired(self) -> bool:
         if not self.ctx.cancel.is_set() and stop_requested():
-            log.info("stop requested from the FrameMedic window or tray")
+            log.info("stop requested")
             self.ctx.cancel.set()
         if self.ctx.cancel.is_set():
             self.reason = self.reason or "user"
@@ -1267,7 +1267,8 @@ def _root_label(root: str) -> str:
     return "a library folder (check its path under Connections)" if shares_saved_key(root) else root
 
 
-def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considered: bool = True) -> dict:
+def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considered: bool = True,
+                      should_stop=None) -> dict:
     """Earlier replacements: arrived? timed out? verified? Then, and only then, delete old originals.
 
     A quarantined original is deleted only when (1) its replacement arrived, (2) that new file passed a
@@ -1277,6 +1278,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
     out = {"replaced": 0, "timed_out": 0, "purged": 0}
     for a in con.execute("SELECT * FROM actions WHERE status='pending'").fetchall():
         con.commit()                 # never hold the database while asking Sonarr/Radarr
+        if should_stop and should_stop():
+            return out               # (a short run asked to stop: each item is finished or untouched)
         arr = ctx.arrs.get(a["service"])
         if not arr:
             continue
@@ -1310,6 +1313,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
                          "(status='needs_attention' AND stage='searched')) AND new_path IS NOT NULL "
                          "AND imported IS NULL").fetchall():
         con.commit()             # never hold the database while asking Sonarr/Radarr
+        if should_stop and should_stop():
+            return out
         if a["arrival_seq"] is None and a["new_path"]:
             # an arrival recorded by an earlier version (after a downgrade): it gets one now, and a check after it
             con.execute("UPDATE actions SET arrival_seq=? WHERE id=?", (store.next_seq(con), a["id"]))
@@ -2076,7 +2081,7 @@ def apply_brake(ctx: Context, new_corrupt: int) -> bool:
 def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                       budget: Budget | None = None) -> list[dict]:
     if not getattr(ctx, "health_run", False):     # (a scan's two planning passes add up: run() sets this)
-        ctx.health_waiting = {}
+        ctx.health_waiting, ctx.health_keys = {}, {}
     try:
         return _plan_replacements(con, ctx, act, limit, budget)
     finally:
@@ -2186,7 +2191,9 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             outcomes.append({**o, "outcome": "deferred", "note": f"{arr.name} reports {why}; replacements wait"})
             if act:
                 w = waiting.setdefault(conn_id, {"name": arr.name, "why": why, "count": 0, "at": now()})
-                w["count"] += 1
+                keys = ctx.__dict__.setdefault("health_keys", {}).setdefault(conn_id, set())
+                keys.add(f["pkey"])
+                w["count"] = len(keys)            # (files, not passes: a scan plans twice)
             continue
         try:
             m = arr.match(f["path"])
@@ -2242,7 +2249,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             done += 1
             outcomes.append({**o, "outcome": "would_replace",
                              "note": f"would quarantine, delete {arr.name} file #{m['file_id']} and search"
-                                     + (" (and blocklist the bad release, if it's in the history)" if strikes or
+                                     + (" (and blocklist the bad release where its history shows it)" if strikes or
                                         (cfg.get("arr") or {}).get("blocklist_first", True) else "")})
             continue
         qid = _still_same_and_broken(con, ctx, f, o, outcomes)
@@ -2532,10 +2539,9 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
             if not strikes and isinstance(grab, dict) and hasattr(arr, "grab_has_other_items") \
                     and arr.grab_has_other_items(grab, m["parent_id"], m["item_ids"]):
                 grab = "it came in a pack with other episodes, so it isn't blocklisted on a first try"
-            # nor a file changed after Sonarr/Radarr imported it (another program, e.g. a transcode, rewrote it)
-            if not strikes and isinstance(grab, dict) and _changed_after_import(f, grab.get("_imported")):
-                grab = ("it changed after Sonarr/Radarr imported it (another program may have rewritten it), so "
-                        "its download isn't blocklisted on a first try")
+            # and only a file shown to be exactly what that download brought (otherwise the second try does it)
+            if not strikes and isinstance(grab, dict):
+                grab = _not_as_imported(f, grab) or grab
         except ApiError as e:
             grab = f"couldn't look up its download ({e}), so nothing was blocklisted"
     # still that file, and still wanted: something may have taken its place, or you may have changed your mind,
@@ -2722,7 +2728,9 @@ def _health_gate(ctx, arr) -> str | None:
     try:
         return arr.health_problem()
     except ApiError as e:
-        log.info("%s: its health checks couldn't be read (%s)", arr.name, e)
+        if not getattr(arr, "_health_logged", False):
+            arr._health_logged = True
+            log.info("%s: %s", arr.name, e)
         return None
 
 
@@ -2772,17 +2780,39 @@ def health_waits() -> list[dict]:
     return out
 
 
-def _changed_after_import(f, imported) -> bool:
-    """The file was modified more than ten minutes after Sonarr/Radarr imported it (its time unknown: not)."""
-    if not isinstance(imported, str) or not f["mtime"]:
-        return False
+def _import_time(imported) -> float | None:
+    if not isinstance(imported, str):
+        return None
     try:
         t = dt.datetime.fromisoformat(re.sub(r"(\.\d+)", "", imported).replace("Z", "+00:00"))
         if t.tzinfo is None:
             t = t.replace(tzinfo=dt.timezone.utc)
-        return float(f["mtime"]) > t.timestamp() + 600
+        ts = t.timestamp()
     except (ValueError, OverflowError, TypeError):
-        return False
+        return None
+    return ts if 0 < ts < now() + 86400 else None
+
+
+def _not_as_imported(f, grab: dict) -> str | None:
+    """Why a first try doesn't blocklist this download: nothing shows the file is still exactly what it brought.
+    Blocklisting needs positive evidence (a known import time, the file not modified after it, no silent change
+    FrameMedic found, the size it recorded where it recorded one); a repeat blocklists anyway. None: go ahead."""
+    t = _import_time(grab.get("_imported"))
+    if t is None:
+        return "when Sonarr/Radarr imported it isn't known, so its download isn't blocklisted on a first try"
+    if not f["mtime"] or float(f["mtime"]) > t + 120:
+        return ("it changed after Sonarr/Radarr imported it (another program may have rewritten it), so its "
+                "download isn't blocklisted on a first try")
+    keys = f.keys() if hasattr(f, "keys") else f
+    detail = f["hash_detail"] if "hash_detail" in keys else None
+    status = f["hash_status"] if "hash_status" in keys else None
+    if detail and "bitrot" in str(detail).lower() and status in ("suspect", "corrupt"):
+        return ("it changed on disk after it was imported (silent corruption), so its download isn't blocklisted "
+                "on a first try")
+    size = grab.get("_imported_size")
+    if isinstance(size, int) and size != int(f["size"] or 0):
+        return ("it isn't the size Sonarr/Radarr imported, so its download isn't blocklisted on a first try")
+    return None
 
 
 def _note_unmonitored(con, ctx, aid: int, item_key, m) -> None:
@@ -3074,7 +3104,10 @@ class RunLock:
                     self.yield_short = False
                     log.info("a short run of new downloads is going: asking it to stop for this scan")
                     request_stop(now_too=True)
-                    until = time.time() + 600       # (its follow-up of replacements can't be cut short)
+                    until, self._yield_until = time.time() + 120, time.time() + 1800
+                if getattr(self, "_yield_until", 0) and time.time() >= until and time.time() < self._yield_until \
+                        and _short_run_going(fresh=120):
+                    until = time.time() + 30            # (still finishing a Sonarr/Radarr call: keep waiting)
                 if time.time() >= until:
                     self.f.close()
                     raise SetupError("Another scan is already running.") from None
@@ -3094,11 +3127,15 @@ class RunLock:
                 RunLock.held_here -= 1
 
 
-def _short_run_going() -> bool:
+def _short_run_going(fresh: float | None = None) -> bool:
     """The run holding the lock is a short run of new downloads (from its live progress file, whose process is
-    still there: one left by a short run that crashed says nothing about the run holding the lock now)."""
+    still there: one left by a short run that crashed says nothing about the run holding the lock now). fresh:
+    and its file changed within that many seconds."""
     d = live_mod.read() or {}
-    return d.get("kind") == "new" and d.get("state") == "running" and proc.pid_alive(d.get("pid"))
+    ok = d.get("kind") == "new" and d.get("state") == "running" and proc.pid_alive(d.get("pid"))
+    if ok and fresh is not None:
+        ok = isinstance(d.get("updated"), (int, float)) and now() - d["updated"] < fresh
+    return ok
 
 
 def request_stop(now_too: bool = False) -> bool:
@@ -3173,7 +3210,12 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
     if proc.setup_running():
         raise SetupError("FrameMedic is being installed or updated: try again once that's done (the scheduled scan "
                          "starts as usual).")
-    with RunLock(wait=5, yield_short=True):
+    outside = respect_hours and not minutes and not active_hours.in_window(
+        dt.datetime.now(), sched["start_at"], sched.get("end_at"))
+    if outside and _short_run_going():          # (a scan outside its hours does nothing: no need to stop that one)
+        log.info("outside FrameMedic active hours; a short run of new downloads is going, so nothing else to do")
+        return {"status": "outside_hours", "minutes": 0, "resume_at": None}
+    with RunLock(wait=5, yield_short=not outside):
         clear_stop_request(older_than=now())    # one from before this run held the lock is stale; a later one stops it
         con = store.connect()
         try:
@@ -3217,7 +3259,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             if mode == "replace":
                 recover_interrupted_replacements(con, ctx)
             stats["deleted_by_you"] = delete_requested(con, ctx)["deleted"]      # what you marked, any mode
-            ctx.health_run, ctx.health_waiting = True, {}       # (this scan's waits, across its planning passes)
+            ctx.health_run, ctx.health_waiting, ctx.health_keys = True, {}, {}   # (this scan's, across passes)
             stats.update(sync_inventory(con, ctx))
             keys = None
             if sample is not None:
@@ -3331,7 +3373,9 @@ def _load_imports() -> dict:
     since = d.get("since") if isinstance(d.get("since"), dict) else {}
     pend = d.get("pending") if isinstance(d.get("pending"), dict) else {}
     done = d.get("done") if isinstance(d.get("done"), dict) else {}
+    looked = d.get("looked") if isinstance(d.get("looked"), dict) else {}
     return {"since": {k: v for k, v in since.items() if isinstance(v, str)},
+            "looked": {k: v for k, v in looked.items() if isinstance(v, (int, float))},
             "pending": {k: v for k, v in pend.items() if isinstance(v, (int, float))},
             # handed over for checking: path -> [its modified time then, when] (a record at the boundary of the
             # next look comes back: the same file isn't checked twice)
@@ -3347,6 +3391,7 @@ def _save_imports(d: dict) -> None:
 
 
 NEW_IMPORTS_PER_RUN = 25           # a short run checks at most this many (the rest wait for the next one)
+_HISTORY_ERRORS: dict[str, str] = {}
 
 
 def _just_after(iso: str | None) -> str | None:
@@ -3375,19 +3420,20 @@ def poll_new_imports(ctx) -> list[str]:
         if not hasattr(arr, "imports_since"):
             continue
         since = st["since"].get(cid)
-        try:
-            stale = since and dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(
-                since.replace("Z", "+00:00")) > dt.timedelta(days=2)
-        except (ValueError, TypeError):
-            stale = True
-        if not since or stale:             # a first look (or the app was closed for days): only the time is noted
-            st["since"][cid] = stamp
+        looked = st["looked"].get(cid)
+        if not since or not looked or now() - looked > 2 * 86400:
+            st["since"][cid] = stamp       # a first look (or FrameMedic wasn't open for days): only the time is noted
+            st["looked"][cid] = now()
             continue
         try:
             found, last = arr.imports_since(since)
         except ApiError as e:
-            log.info("%s: its history couldn't be read (%s)", arr.name, e)
+            if _HISTORY_ERRORS.get(cid) != str(e):         # logged when it changes, not every look
+                log.info("%s: %s", arr.name, e)
+            _HISTORY_ERRORS[cid] = str(e)
             continue
+        _HISTORY_ERRORS.pop(cid, None)
+        st["looked"][cid] = now()
         st["since"][cid] = _just_after(last) or since
         exts = {e.lower() for e in ctx.cfg["checks"]["extensions"]}
         skips = [s.lower() for s in ctx.cfg["checks"]["skip_name_contains"]]
@@ -3493,16 +3539,16 @@ def run_new_imports(ctx: Context, paths_: list[str]) -> dict:
             ctx.progress = progress
             keys = sync_paths(con, ctx, paths_)
             stats.update(files=len(keys), new=len(keys))
-            follow_up_actions(con, ctx, purge=False)          # a replacement's new copy: its arrival first
+            follow_up_actions(con, ctx, purge=False, should_stop=budget.expired)   # an arrival first
             if keys and not budget.expired():
                 run_checks(con, ctx, budget, keys, rec, stats, kinds=kinds)
             if not budget.expired():                          # (asked to stop, e.g. for the nightly scan: at once)
-                follow_up_actions(con, ctx, purge=False)      # and its check, if it passed
+                follow_up_actions(con, ctx, purge=False, should_stop=budget.expired)   # and its check
             stats["deleted_by_you"] = delete_requested(con, ctx)["deleted"]      # (Ready to delete, asked meanwhile)
             status = "stopped" if budget.reason == "user" else "completed"
             stats["minutes"] = round((now() - rec.t0) / 60, 1)
             stats["status"], stats["resume_at"] = status, None
-            rec.finish(stats, status, "stopped by user" if status == "stopped" else "", None)
+            rec.finish(stats, status, "stopped" if status == "stopped" else "", None)
             log.info("=== new downloads %s: quick %d, deep %d, new corrupt %d ===", status, stats["probed"],
                      stats["deep_checked"], len(stats["new_corrupt"]))
             live.finish(status)

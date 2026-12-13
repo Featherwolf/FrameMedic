@@ -44,7 +44,9 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   - a library folder that's offline is skipped for that run; its files aren't forgotten
 - **Repeat offenders.** The release a broken file came from is blocklisted in Sonarr/Radarr, so a
   different one is fetched (from the first replacement, unless you turn that off; always from the second).
-  A season pack isn't blocklisted on a first try: that would blocklist all its episodes and fetch them again.
+  A first try blocklists only when the file is clearly still what that download brought: not a pack
+  (blocklisting it would fetch all its episodes again), nor a file changed since it was imported (by a
+  transcode, say, or found changed by FrameMedic's checksums).
   If a replacement turns out bad too, the item is flagged for you.
 - **Working with Sonarr/Radarr** (Settings > Replacement > Sonarr/Radarr, each optional):
   - nothing is replaced while Sonarr/Radarr's own health checks say it can't download (all its indexers, or

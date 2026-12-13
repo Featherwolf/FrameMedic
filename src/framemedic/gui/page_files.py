@@ -319,7 +319,8 @@ class FilesPage(QWidget):
         if value == "replace" and not confirm(
                 self, "Replace files", f"Replace {len(todo)} file(s) on the next run? (Auto-replace mode, within the "
                                        "per-run limit; each is quarantined first" +
-                                       ("; the download it came from is blocklisted" if blk else "") + ".)",
+                                       ("; the download it came from is blocklisted where Sonarr/Radarr's history "
+                                        "shows it" if blk else "") + ".)",
                 "Queue replacement"):
             return
         con = self.get_con()

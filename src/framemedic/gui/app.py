@@ -259,6 +259,7 @@ class MainWindow(QMainWindow):
 
     def settings_changed(self):
         self._ctx = None
+        self._imports_every = 1                    # (a new "check new downloads every" applies at once)
         from .. import updater
         if self._update_info and self._update_info.get("prerelease"):
             self.set_update_available(updater.pending_update())       # betas may have been switched off
@@ -457,6 +458,7 @@ class MainWindow(QMainWindow):
     def stop_for_update(self) -> bool:
         """Ask the run to stop (after the checks in progress) so an update can install. Safe to ask again: a
         run already stopping is left as it is. False if no run is going or it couldn't be asked."""
+        self._no_short_pause = True                # (stopped for an update: not your Stop, no pause)
         return self.stop_any(now_too_allowed=False, quiet=True)
 
     def run_state(self) -> tuple[bool, bool, dict | None]:
@@ -572,7 +574,9 @@ class MainWindow(QMainWindow):
         paths = getattr(self.worker, "paths", None)
         if not (isinstance(paths, list) and paths):
             return False
-        self._short_paused = bool(stopped and getattr(self.worker, "_cancel_asked", False) is True)
+        self._short_paused = bool(stopped and getattr(self.worker, "_cancel_asked", False) is True
+                                  and not getattr(self, "_no_short_pause", False))
+        self._no_short_pause = False
         if self._short_paused:
             self._imports_paused_until = _t.monotonic() + 3 * 3600
         return True
@@ -1395,12 +1399,16 @@ class MainWindow(QMainWindow):
 
     def quit_app(self, force: bool = False):
         """Really quit (the tray's Quit, or an update): the window's X only hides it, by default."""
-        if not force and self.worker and self.worker.isRunning():
+        short = isinstance(getattr(self.worker, "paths", None), list)    # (an automatic check: not asked)
+        if not force and not short and self.worker and self.worker.isRunning():
             self.show_window()
             if not confirm(self, "Scan running", "A scan is running. Stop it and quit? Progress is saved.",
                            "Stop and quit"):
                 return
         if self.worker and self.worker.isRunning():
+            self._no_short_pause = True
+            if short:
+                self.worker.stop_now()              # (its files are checked next time)
             self.worker.cancel()
             if not self.worker.wait(60000):         # checks in progress didn't finish: abandon them
                 self.worker.stop_now()

@@ -120,8 +120,9 @@ class GrabArr(MonitoredArr):
         self.grab = grab
 
     def find_grab(self, path, parent_id, item_ids, file_id=None):
-        if self.grab:
-            return {"id": 900 + self.files.index(path), "eventType": "grabbed"}
+        if self.grab:                                  # (imported now: after the test files were last written)
+            return {"id": 900 + self.files.index(path), "eventType": "grabbed",
+                    "_imported": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         return "could not find the download history for this file, so nothing was blocklisted"
 
     def mark_failed(self, grab):
@@ -169,9 +170,21 @@ class TestBlocklistTheFirstBadDownload(_Rules):
         self.assertNotIn("failed", [w[0] for w in self.arr.writes])
         self.assertIn("changed after Sonarr/Radarr imported it", out[0]["note"])
         self.arr.writes.clear()                              # (a repeat is still blocklisted: the second try)
-        self.assertTrue(engine._changed_after_import({"mtime": 2e9}, "2020-01-01T00:00:00Z"))
-        self.assertFalse(engine._changed_after_import({"mtime": 1577836900}, "2020-01-01T00:00:00Z"))
-        self.assertFalse(engine._changed_after_import({"mtime": 2e9}, None))
+
+    def test_a_first_try_needs_evidence_the_file_is_as_imported(self):
+        why = engine._not_as_imported
+        imp = "2026-01-01T00:00:00Z"
+        t = engine._import_time(imp)
+        ok = {"mtime": t - 3600, "size": 100, "hash_status": "ok", "hash_detail": None}
+        self.assertIsNone(why(ok, {"_imported": imp}))
+        self.assertIsNone(why(ok, {"_imported": imp, "_imported_size": 100}))
+        self.assertIn("isn't known", why(ok, {"_imported": None}))
+        self.assertIn("isn't known", why(ok, {"_imported": "9999-12-31T23:59:59Z"}))
+        self.assertIn("changed after", why({**ok, "mtime": t + 180}, {"_imported": imp}))    # (2 minutes allowed)
+        self.assertIsNone(why({**ok, "mtime": t + 60}, {"_imported": imp}))
+        self.assertIn("silent corruption", why({**ok, "hash_status": "suspect",
+                                                "hash_detail": "content changed (bitrot?)"}, {"_imported": imp}))
+        self.assertIn("isn't the size", why(ok, {"_imported": imp, "_imported_size": 99}))
 
     def test_not_when_it_s_off(self):
         self._go(on=False)
@@ -580,6 +593,46 @@ class TestReviewRound1(_Rules):
                 found = advisor.findings(s, self.ctx, {"counts": {}, "files": 0}, check_task=False, held_libs=[])
             self.assertEqual(any("reported all its indexers" in f["text"] for f in found), shown, (at, gate))
 
+    def test_a_file_waiting_in_both_passes_counts_once(self):
+        self.arr = SickArr(self.files, health="all its indexers are unavailable")
+        self.ctx.arrs = {"c1": self.arr}
+        self.confirm(CORRUPT)
+        self.ctx.health_run, self.ctx.health_waiting, self.ctx.health_keys = True, {}, {}
+        first = self.plan(limit=50)
+        self.plan(limit=50)                                        # (a scan plans twice)
+        waits = engine.health_waits()
+        self.assertEqual(waits[0]["count"], len([o for o in first if o["outcome"] == "deferred"]))
+
+    def test_the_queue_s_own_tracking_comes_first(self):
+        st = clients.queue_state
+        self.assertEqual(st({"status": "completed", "trackedDownloadState": "importing"}), "importing")
+        self.assertEqual(st({"status": "completed", "trackedDownloadState": "failedPending"}), "download failed")
+        self.assertEqual(st({"status": "Completed"}), "waiting to import")
+        self.assertEqual(st({"status": "Paused"}), "paused")
+
+    def test_a_short_run_s_follow_up_stops_between_items(self):
+        self.arr = QueueArr(self.files)
+        self.ctx.arrs = {"c1": self.arr}
+        self.confirm(CORRUPT)
+        self.plan(limit=3)
+        asked = []
+        self.arr.current_file = lambda *a: asked.append(a) or None
+        engine.follow_up_actions(self.con, self.ctx, purge=False, should_stop=lambda: True)
+        self.assertEqual(asked, [])
+
+    def test_a_scan_outside_its_hours_leaves_a_short_run_alone(self):
+        from unittest import mock
+        s = settings.load()
+        s["schedule"].update(start_at="03:00", end_at="03:01")
+        settings.save(s)
+        ctx = engine.Context(settings.load())
+        with mock.patch.object(engine, "_short_run_going", return_value=True), \
+                mock.patch.object(engine.active_hours, "in_window", return_value=False), \
+                mock.patch.object(engine, "request_stop") as stop:
+            st = engine.run(ctx, respect_hours=True)
+        self.assertEqual(st["status"], "outside_hours")
+        stop.assert_not_called()
+
     def test_a_short_run_isn_t_the_last_scan(self):
         from framemedic import reports
         engine.RunRecord(self.con, "report").finish({"status": "completed"}, "completed", "", None)
@@ -607,6 +660,22 @@ class TestReviewRound1Polling(_HomeCase):
         self.assertEqual(sorted(first + engine.poll_new_imports(ctx)), sorted(many))     # the rest next time
         self.assertEqual(engine._load_imports()["since"]["c1"], "2026-12-12T10:00:01Z")
         self.assertEqual(engine._just_after("2026-12-12T09:40:00.1234567Z"), "2026-12-12T09:40:01Z")
+
+    def test_a_quiet_connection_isn_t_a_first_look(self):
+        ctx = engine.Context(settings.load())
+        arr = ImportsArr()
+        ctx.arrs = {"c1": arr}
+        engine.poll_new_imports(ctx)                               # the first look
+        st = engine._load_imports()
+        st["since"]["c1"] = "2026-01-01T00:00:00Z"                   # no records for months: the start stayed
+        engine._save_imports(st)
+        engine.poll_new_imports(ctx)
+        self.assertEqual(arr.asked, ["2026-01-01T00:00:00Z"])         # still asked from there (it looked recently)
+        st = engine._load_imports()
+        st["looked"]["c1"] = time.time() - 3 * 86400                  # FrameMedic wasn't open for three days
+        engine._save_imports(st)
+        engine.poll_new_imports(ctx)
+        self.assertEqual(len(arr.asked), 1)                           # a first look again: only the time noted
 
     def test_odd_history_dates_never_stop_the_looks(self):
         import datetime as dt

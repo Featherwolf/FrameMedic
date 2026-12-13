@@ -664,9 +664,13 @@ class Arr:
         grabs.sort(key=lambda h: h.get("date") if isinstance(h.get("date"), str) else "", reverse=True)
         if not grabs:
             return "found the import but not the matching grab, so nothing was blocklisted"
-        # when the import happened (kept with the grab, never sent anywhere): a file changed after it isn't that
-        # download's doing
-        return {**grabs[0], "_imported": imp.get("date") if isinstance(imp.get("date"), str) else None}
+        # when the import happened, and the size it recorded if any (kept with the grab, never sent anywhere): a
+        # file changed after it isn't that download's doing
+        d = imp.get("data") if isinstance(imp.get("data"), dict) else {}
+        size = next((d[x] for x in d if isinstance(x, str) and x.lower() == "size"), None)
+        size = int(size) if isinstance(size, (int, str)) and str(size).isdigit() else None
+        return {**grabs[0], "_imported": imp.get("date") if isinstance(imp.get("date"), str) else None,
+                "_imported_size": size}
 
     @_readable
     def grab_has_other_items(self, grab: dict, parent_id: int, item_ids: list[int]) -> bool:
@@ -701,24 +705,32 @@ class Arr:
 
 def queue_state(r: dict) -> str:
     """A download queue entry's state as fixed text, from Sonarr/Radarr's own state words."""
-    tracked, status = r.get("trackedDownloadState"), r.get("status")
-    if tracked == "importBlocked":
+    def word(k):
+        v = r.get(k)
+        return v.lower() if isinstance(v, str) else None
+    tracked, status, tstat = word("trackedDownloadState"), word("status"), word("trackedDownloadStatus")
+    # Sonarr/Radarr's own tracking first: it says what happens to a finished download
+    if tracked == "importblocked":
         return "import blocked"
-    if tracked == "importPending" and (status == "warning" or r.get("trackedDownloadStatus") == "warning"):
-        return "waiting to import, with a warning"
-    if tracked == "importPending" or status == "completed":
-        return "waiting to import"
     if tracked == "importing":
         return "importing"
-    if tracked in ("failedPending", "failed") or status == "failed":
+    if tracked in ("failedpending", "failed"):
+        return "download failed"
+    if tracked == "importpending" and (status == "warning" or tstat == "warning"):
+        return "waiting to import, with a warning"
+    if tracked == "importpending" or (status == "completed" and tracked in (None, "downloading")):
+        return "waiting to import"
+    if tracked == "imported":
+        return "importing"
+    if status == "failed":
         return "download failed"
     if status == "paused":
         return "paused"
     if status in ("queued", "delay"):
         return "queued"
-    if status == "downloadClientUnavailable":
+    if status == "downloadclientunavailable":
         return "download client unavailable"
-    if status == "warning" or r.get("trackedDownloadStatus") in ("warning", "error"):
+    if status == "warning" or tstat in ("warning", "error"):
         return "downloading, with a warning"
     return "downloading"
 
