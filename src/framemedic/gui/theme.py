@@ -208,6 +208,7 @@ QLabel#infoHint {{ color: {t['ink2']}; border: 1px solid {t['axis']}; border-rad
 QLabel#infoHint:hover {{ color: {t['accent']}; border-color: {t['accent']}; }}
 #sideStatus {{ background: transparent; }}
 QScrollArea#sideScroll, QScrollArea#sideScroll > QWidget#qt_scrollarea_viewport {{ background: transparent; border: none; }}
+QScrollArea#sideScroll QScrollBar::handle:vertical {{ min-height: 8px; }}
 QLabel#sideLine {{ color: {t['ink']}; font-size: 10pt; }}
 QLabel#sideHeader {{ color: {t['ink2']}; font-size: 9pt; font-weight: 600; letter-spacing: 0.5px; }}
 QToolButton#sideCaret {{ color: {t['ink2']}; border: none; padding: 0; }}
