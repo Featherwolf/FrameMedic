@@ -630,8 +630,9 @@ class Arr:
         what = "series" if self.kind == "sonarr" else "movie"
         rec = self.call("GET", f"/{what}/{int(parent_id)}")
         slug = rec.get("titleSlug") if isinstance(rec, dict) and rec.get("id") == parent_id else None
-        if not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,149}", slug):
-            return None
+        if not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,149}", slug) \
+                or has_key_run(slug, self._key) or shares_saved_key(slug, (self.url,)):
+            return None                        # (never anything like a key in an address that goes to the browser)
         return f"{self.url}/{what}/{slug}"
 
     def blocklist_release_of(self, path: str, parent_id: int, item_ids: list[int]) -> str:

@@ -177,26 +177,53 @@ def walk_roots(cfg: dict, junk: list | None = None, failed: list | None = None):
                     continue
 
 
+def _file_id(path) -> str | None:
+    """The file's volume and file ID: the same file after a rename or a move on its volume, a new one after a
+    copy or a new download. None if it can't be read."""
+    try:
+        st = os.stat(path)
+    except (OSError, TypeError, ValueError):
+        return None
+    return f"{st.st_dev}:{st.st_ino}" if st.st_ino else None
+
+
 def _carry_moved(con, new_rows: list, gone: list, ts: float) -> set:
     """Files renamed or moved since the last listing (by Sonarr/Radarr, another program or you) keep their check
-    results instead of being checked again as new. Proven by content, never by name: same size, and the new
-    file's fingerprint matches the one its deep check recorded, for exactly one file that just went away.
-    A file with a replacement under way is left as it is. Returns the keys of the rows carried over."""
+    results instead of being checked again as new. Never by name: a true rename or move keeps a file's volume
+    and file ID and its modified time, so the new file needs the file ID, size, modified time (1 s) and
+    fingerprint its deep check recorded, matched one-to-one (a file checked before 0.4.0-beta.2 has no ID
+    recorded: it's checked again). A copy to another
+    drive, a new download of the same release (same size and ends, new time) or a file you marked "Replace on
+    next run" is checked as new; a file with a replacement under way is left as it is. Returns the keys carried."""
     if not new_rows or not gone:
         return set()
-    busy = {r[0] for r in con.execute("SELECT pkey FROM actions WHERE status IN ('pending','in_progress','replaced',"
-                                      "'needs_attention') AND pkey IS NOT NULL")}
+    busy = set()
+    for r in con.execute("SELECT pkey, new_path FROM actions WHERE status IN ('pending','in_progress','replaced',"
+                         "'needs_attention')"):
+        busy.add(r[0])
+        if r[1]:
+            busy.add(key_of(r[1]))
     by_size: dict = {}
     for i in range(0, len(gone), 500):
         part = gone[i:i + 500]
-        for r in con.execute(f"SELECT pkey, size, local_deep_qid FROM files WHERE pkey IN ({','.join('?' * len(part))})"
-                             " AND local_deep_qid IS NOT NULL", part):
-            if r["pkey"] not in busy:
+        for r in con.execute(f"SELECT pkey, path, size, mtime, local_deep_qid, local_deep_fid, user_override FROM files "
+                             f"WHERE pkey IN ({','.join('?' * len(part))}) AND local_deep_qid IS NOT NULL "
+                             "AND local_deep_fid IS NOT NULL", part):
+            if r["pkey"] not in busy and r["user_override"] != "replace":
                 by_size.setdefault(r["size"], []).append(r)
     pairs: dict = {}                       # gone key -> the new files whose content matches it
     for row in new_rows:
         k, path, root, size, mtime = row
         cands = by_size.get(size, [])
+        if not cands:
+            continue
+        drive = os.path.splitdrive(path)[0].lower()
+        cands = [g for g in cands if os.path.splitdrive(g["path"] or "")[0].lower() == drive
+                 and g["mtime"] is not None and abs(float(g["mtime"]) - float(mtime)) <= 1]
+        if not cands:
+            continue
+        fid = _file_id(path)                  # the same file on its volume: a copy or new download has a new ID
+        cands = [g for g in cands if fid and g["local_deep_fid"] == fid]
         if not cands:
             continue
         q = quick_id(path)
@@ -213,7 +240,8 @@ def _carry_moved(con, new_rows: list, gone: list, ts: float) -> set:
                     (k, path, root, mtime, ts, gk))
         taken.add(gk)
     if taken:
-        log.info("%d file(s) renamed or moved: their check results are kept (same content)", len(taken))
+        log.info("%d file(s) renamed or moved: their check results are kept (same size, time and fingerprint)",
+                 len(taken))
     return taken
 
 
@@ -855,10 +883,11 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         t_here = now()
                         seq = store.next_seq(con)
                         con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, imported=NULL, "
-                                    "local_deep_at=?, local_deep_qid=?, local_deep_seq=?, local_deep_proof=? WHERE pkey=?",
+                                    "local_deep_at=?, local_deep_qid=?, local_deep_seq=?, local_deep_proof=?, "
+                                    "local_deep_fid=? WHERE pkey=?",
                                     (t_here, res["status"], res["detail"], res.get("errors"), t_here, res.get("qid"),
                                      seq, store.check_proof(seq, res.get("qid"), res["status"]) if res.get("qid")
-                                     else None, k))
+                                     else None, _file_id(r["path"]) if res.get("qid") else None, k))
                         stats["deep_checked"] += 1
                     before = r["verdict"]
                     v = store.refresh_verdict(con, k)
@@ -2772,6 +2801,8 @@ def arr_page(ctx, path: str | None = None, service: str | None = None,
     (service and parent_id); otherwise why not, in a few words."""
     if service is None:
         service = settings_mod.owner_of(ctx.settings, path) if path else None
+        if service is None:
+            return "it isn't in any of your library folders"
         if not service:
             return "this file's folder isn't connected to Sonarr/Radarr"
     arr = ctx.arrs.get(service)
@@ -2779,9 +2810,14 @@ def arr_page(ctx, path: str | None = None, service: str | None = None,
         return "its Sonarr/Radarr connection can't be used (see Connections)"
     try:
         if parent_id is None:
+            if hasattr(arr, "_epfiles"):       # (the window keeps its connections: read today's lists, not old ones)
+                arr._series = arr._movies = None
+                arr._epfiles = {}
             m = arr.match(path)
-            if not m or m.get("ambiguous"):
+            if not m:
                 return f"{arr.name} doesn't list this file"
+            if m.get("ambiguous"):
+                return f"{arr.name} lists this file for more than one item"
             parent_id = m["parent_id"]
         url = arr.web_page(parent_id)
     except ApiError:

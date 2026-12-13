@@ -178,7 +178,9 @@ language tracks.
 ## What gets checked first
 
 Every file gets the quick check before any deep check starts. Files you asked to re-check, then new or
-changed files, always go first. The deep checks then follow the warning signs the quick checks found, in
+changed files, always go first. A file renamed or moved on its drive (same size, modified time and fingerprint)
+keeps its results instead of counting as new (Settings > Checks); a copy to another drive doesn't. When more than
+a fifth of the files seem to vanish at once, nothing is forgotten or carried over that scan. The deep checks then follow the warning signs the quick checks found, in
 the order set in **Settings > Checks > Deep-check order** (top first; drag to reorder). A file with a
 higher sign always comes before one without it. The default order:
 

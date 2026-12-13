@@ -729,8 +729,8 @@ class TestRenamedFilesKeepTheirResults(_HomeCase):
 
     def _checked(self, con, path):
         from framemedic.util import key_of, quick_id
-        con.execute("UPDATE files SET probe_status='ok', probe_at=1, deep_status='ok', deep_at=1, local_deep_qid=? "
-                    "WHERE pkey=?", (quick_id(path), key_of(path)))
+        con.execute("UPDATE files SET probe_status='ok', probe_at=1, deep_status='ok', deep_at=1, local_deep_qid=?, "
+                    "local_deep_fid=? WHERE pkey=?", (quick_id(path), engine._file_id(path), key_of(path)))
         store.refresh_verdict(con, key_of(path))
         con.commit()
 
@@ -772,6 +772,39 @@ class TestRenamedFilesKeepTheirResults(_HomeCase):
             self.assertIsNone(con.execute("SELECT deep_status FROM files WHERE pkey=?", (key_of(n),)).fetchone()[0])
         con.close()
 
+    def test_a_new_download_of_the_same_release_is_never_taken_for_it(self):
+        from framemedic.util import key_of
+        con = store.connect()
+        self._sync(con)
+        a = self.files[0]
+        self._checked(con, a)
+        con.execute("UPDATE files SET deep_status='corrupt', deep_detail='decode errors' WHERE pkey=?", (key_of(a),))
+        store.refresh_verdict(con, key_of(a))
+        con.commit()
+        data = open(a, "rb").read()                   # same size, ends and even time ("Change File Date")
+        t = os.stat(a).st_mtime
+        os.remove(a)
+        new = os.path.join(self.lib, "Show", "Show - S01E01 - New Title.mkv")
+        with open(new, "wb") as fh:
+            fh.write(data)
+        os.utime(new, (t, t))                         # (only its file ID tells it's another file)
+        st = self._sync(con)
+        self.assertEqual(st["moved"], 0, st)
+        self.assertIsNone(con.execute("SELECT verdict FROM files WHERE pkey=?", (key_of(new),)).fetchone()[0])
+        con.close()
+
+    def test_a_replace_on_next_run_mark_is_never_carried(self):
+        from framemedic.util import key_of
+        con = store.connect()
+        self._sync(con)
+        a = self.files[0]
+        self._checked(con, a)
+        con.execute("UPDATE files SET user_override='replace' WHERE pkey=?", (key_of(a),))
+        con.commit()
+        os.rename(a, a + ".renamed.mkv")
+        self.assertEqual(self._sync(con)["moved"], 0)
+        con.close()
+
     def test_two_copies_of_one_file_are_never_guessed(self):
         from framemedic.util import key_of
         con = store.connect()
@@ -779,10 +812,12 @@ class TestRenamedFilesKeepTheirResults(_HomeCase):
         a = self.files[0]
         self._checked(con, a)
         data = open(a, "rb").read()
+        t = os.stat(a).st_mtime
         os.remove(a)
         for n in ("Copy 1.mkv", "Copy 2.mkv"):
             with open(os.path.join(self.lib, "Show", n), "wb") as fh:
                 fh.write(data)
+            os.utime(os.path.join(self.lib, "Show", n), (t, t))       # (even with the same time: two copies)
         st = self._sync(con)
         self.assertEqual(st["moved"], 0, st)
         con.close()
@@ -817,6 +852,7 @@ class TestOpenInSonarrRadarr(_Rules):
             self.assertIsNone(self._client({"id": 4, "titleSlug": bad}).web_page(4), bad)
         self.assertIsNone(self._client({"id": 5, "titleSlug": "harbor-lights"}).web_page(4))     # another item
         self.assertIsNone(self._client({"id": 4, "titleSlug": "x"}, url="file://host/share").web_page(4))
+        self.assertIsNone(self._client({"id": 4, "titleSlug": "show-" + "k" * 32}).web_page(4))   # (the key)
 
     def test_the_lookup_says_why_it_can_t(self):
         class PageArr(Arr):
@@ -828,7 +864,7 @@ class TestOpenInSonarrRadarr(_Rules):
         self.assertEqual(engine.arr_page(self.ctx, service="c1", parent_id=7)[1],
                          "http://sonarr.invalid:8989/series/show-7")
         outside = os.path.join(tempfile.mkdtemp(prefix="fm-out-"), "x.mkv")
-        self.assertIn("isn't connected", engine.arr_page(self.ctx, path=outside))
+        self.assertIn("isn't in any of your library folders", engine.arr_page(self.ctx, path=outside))
         self.ctx.arrs = {}
         self.assertIn("can't be used", engine.arr_page(self.ctx, path=self.files[0]))
 
