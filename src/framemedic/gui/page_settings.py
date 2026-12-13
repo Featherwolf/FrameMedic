@@ -130,6 +130,9 @@ SPEC = {
         ("arr", "new_imports_minutes", "int", "Check new downloads every (minutes)",
          "While FrameMedic is open, it asks Sonarr/Radarr what they imported and checks those files once they've "
          "settled (see Skip files changed), up to 25 at a time. 0 = off.", (0, 1440)),
+        ("arr", "tag_broken", "bool", "Tag items with a broken file",
+         "Adds the tag framemedic-corrupt in Sonarr/Radarr to a series or movie with a broken file or a replacement "
+         "under way, and removes it once that's over. It changes their data, so it's off unless you turn it on.", None),
     ],
     "Report broken download": [
         ("report", "my_sites", "lines", "Your indexer and tracker sites",
@@ -718,6 +721,13 @@ class SettingsPage(QWidget):
                            "before any file moves, quarantine before anything is deleted, and the pause while a "
                            "drive reports failing. A brake that's on now stays on until you release it.\n\n"
                            "Turn off the safety brake?", "Turn off"):
+                return
+        if s["arr"].get("tag_broken") and not old["arr"].get("tag_broken"):
+            if not confirm(self, "Tag items in Sonarr/Radarr",
+                           "After each scan, FrameMedic will add the tag framemedic-corrupt to every series or movie "
+                           "with a broken file or a replacement under way, and remove it from the others, so you can "
+                           "filter by it in Sonarr/Radarr. Turning this off later leaves the tags as they are.\n\n"
+                           "Tag items in Sonarr/Radarr?", "Turn on"):
                 return
         if s["mode"] == "replace" and old["mode"] != "replace":
             if not confirm(self, "Turn on auto-replace",

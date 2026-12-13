@@ -2795,6 +2795,48 @@ def replacement_progress(con, ctx) -> dict[int, str]:
 _QUEUE_ERRORS: dict[str, str] = {}
 
 
+BROKEN_TAG = "framemedic-corrupt"
+
+
+def sync_broken_tags(con, ctx) -> int:
+    """Tag the series/movies with a broken file, or a replacement under way, "framemedic-corrupt" in Sonarr/Radarr,
+    and untag the rest (arr.tag_broken, off by default: it changes their data). A connection where a file couldn't
+    be matched only gets tags added, never removed. Returns how many items changed."""
+    if not (ctx.cfg.get("arr") or {}).get("tag_broken", False):
+        return 0
+    want: dict = {}
+    partial: set = set()
+    for r in con.execute("SELECT path FROM files WHERE verdict='corrupt'").fetchall():
+        cid = settings_mod.owner_of(ctx.settings, r["path"])
+        arr = ctx.arrs.get(cid) if cid else None
+        if not arr or not hasattr(arr, "set_tag"):
+            continue
+        try:
+            m = arr.match(r["path"])
+        except ApiError:
+            partial.add(cid)
+            continue
+        if m and not m.get("ambiguous"):
+            want.setdefault(cid, set()).add(m["parent_id"])
+        else:
+            partial.add(cid)
+    for a in con.execute("SELECT service, parent_id FROM actions WHERE status IN ('pending','in_progress','replaced',"
+                         "'needs_attention') AND imported IS NULL AND service IS NOT NULL AND parent_id IS NOT NULL"):
+        want.setdefault(a["service"], set()).add(a["parent_id"])
+    con.commit()
+    changed = 0
+    for cid, arr in ctx.arrs.items():
+        if not hasattr(arr, "set_tag"):
+            continue
+        try:
+            changed += arr.set_tag(BROKEN_TAG, want.get(cid, set()), remove_others=cid not in partial)
+        except ApiError as e:
+            log.info("%s: couldn't update its %s tag (%s)", arr.name, BROKEN_TAG, e)
+    if changed:
+        log.info("%d item(s) tagged or untagged %s in Sonarr/Radarr", changed, BROKEN_TAG)
+    return changed
+
+
 def arr_page(ctx, path: str | None = None, service: str | None = None,
              parent_id: int | None = None) -> tuple[str, str] | str:
     """(Sonarr/Radarr's name, the address of the item's page) for a library file, or for a replacement's item
@@ -3434,6 +3476,11 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                     outcomes.append({"outcome": "braked", "note": f"Sonarr/Radarr error: {e}"})
             stats["outcomes"] = outcomes
             stats["deleted_by_you"] = stats.get("deleted_by_you", 0) + delete_requested(con, ctx)["deleted"]
+            if not budget.expired():
+                try:
+                    stats["tagged"] = sync_broken_tags(con, ctx)
+                except Exception as e:                 # (a tag is never worth a failed scan)
+                    log.info("tags not updated: %s", e)
             stats["minutes"] = round((now() - rec.t0) / 60, 1)
             stats.update(remaining_work(con))
             if budget.reason == "hours" or (budget.reason == "time" and minutes):

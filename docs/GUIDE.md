@@ -58,6 +58,9 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
     pauses these checks for 3 hours
   - an episode or movie FrameMedic monitored to get its new copy is unmonitored again afterwards, if it
     wasn't monitored before
+  - if you turn it on (off by default; it asks first), a series or movie with a broken file or a replacement
+    under way gets the tag `framemedic-corrupt` after each scan, removed once that's over, so you can filter
+    by it there. Turning it off leaves the tags as they are
 - **Open in Sonarr/Radarr** (Files: right-click; Replacements: a button) opens the item's page on your server.
 - **Your keys stay yours.** API keys and tokens live in Windows Credential Manager, never in a file
   or a log, and are never sent to another address if a server redirects. FrameMedic sends no

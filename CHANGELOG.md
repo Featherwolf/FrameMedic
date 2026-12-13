@@ -15,6 +15,8 @@
   file (its ID, size, time and fingerprint), never matched by name (Settings > Checks; from files deep-checked by
   0.4.0 on).
 - **Open in Sonarr/Radarr** opens a file's series or movie page (Files: right-click; Replacements: a button).
+- Optionally, items with a broken file get the tag `framemedic-corrupt` in Sonarr/Radarr, removed once fixed
+  (Settings > Replacement > Sonarr/Radarr; off by default).
 
 **Changed**
 - The download a broken file came from is now blocklisted from the first replacement (it was the second), so

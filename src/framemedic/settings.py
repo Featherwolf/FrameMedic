@@ -138,6 +138,8 @@ DEFAULTS: dict = {
         "queue_progress": True,
         # while FrameMedic is open: every N minutes, check files Sonarr/Radarr imported since (0 = off)
         "new_imports_minutes": 15,
+        # tag series/movies with a broken file "framemedic-corrupt" in Sonarr/Radarr (it changes their data: off)
+        "tag_broken": False,
     },
     "recheck": {
         # deep-check unchanged files again after N days with new random sample points (0 = never)

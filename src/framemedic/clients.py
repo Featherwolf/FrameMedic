@@ -622,6 +622,33 @@ class Arr:
         return t[:120]
 
     @_readable
+    def set_tag(self, label: str, ids: set, remove_others: bool = True) -> int:
+        """Give exactly these series/movies (ids) the tag `label`: added where missing, removed from the others
+        (unless remove_others is False). The tag is made only when something needs it. Returns how many changed."""
+        tags = self.call("GET", "/tag")
+        tid = next((t["id"] for t in (tags if isinstance(tags, list) else []) if isinstance(t, dict)
+                    and t.get("label") == label and _ok_id(t.get("id"))), None)
+        if tid is None:
+            if not ids:
+                return 0
+            t = self.call("POST", "/tag", {"label": label})
+            tid = t.get("id") if isinstance(t, dict) else None
+            if not _ok_id(tid):
+                raise ApiError("the tag couldn't be made")
+        sonarr = self.kind == "sonarr"
+        items = self.series() if sonarr else self.movies()
+        have = {i["id"] for i in (items if isinstance(items, list) else []) if isinstance(i, dict)
+                and _ok_id(i.get("id")) and tid in (i.get("tags") or [])}
+        add = sorted(i for i in set(ids) - have if _ok_id(i))
+        rem = sorted(have - set(ids)) if remove_others else []
+        path, field = ("/series/editor", "seriesIds") if sonarr else ("/movie/editor", "movieIds")
+        if add:
+            self.call("PUT", path, {field: add, "tags": [tid], "applyTags": "add"})
+        if rem:
+            self.call("PUT", path, {field: rem, "tags": [tid], "applyTags": "remove"})
+        return len(add) + len(rem)
+
+    @_readable
     def web_page(self, parent_id: int) -> str | None:
         """The address of the series' or movie's page in Sonarr/Radarr: your own server address plus its page name
         (lowercase letters, digits and hyphens only). Nothing else from the answer goes into it."""
