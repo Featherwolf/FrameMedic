@@ -45,6 +45,10 @@ DEFAULTS: dict = {
     # Jellyfin / Emby, like Plex (read, and asked to rescan a folder a file moved). paths: [{"server": its library folder, "local": the same on this PC}]
     "jellyfin": {"enabled": False, "url": "http://127.0.0.1:8096", "flag_unanalysed": True, "paths": []},
     "emby": {"enabled": False, "url": "http://127.0.0.1:8096", "flag_unanalysed": True, "paths": []},
+    # SABnzbd: its history says whether a broken file's download had to be repaired (read only). Bazarr: asked to
+    # search subtitles for a new copy that passed its check. Keys in Credential Manager (0.4.0)
+    "sabnzbd": {"enabled": False, "url": "http://127.0.0.1:8080"},
+    "bazarr": {"enabled": False, "url": "http://127.0.0.1:6767"},
     # notifications after a scan (0.4.0): counts only. The ntfy topic and the Discord webhook are kept in
     # Credential Manager, never here
     "notify": {"ntfy_on": False, "ntfy_server": "https://ntfy.sh", "discord_on": False,

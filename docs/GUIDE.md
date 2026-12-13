@@ -68,6 +68,11 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   it, delete that custom format in Sonarr/Radarr.
 - **Plex, Jellyfin and Emby** are told when a file moves into quarantine or back, and rescan just that folder
   (Settings > Replacement > Quarantine; on by default).
+- **SABnzbd** (Connections; optional): when a broken file is replaced, its note says whether SABnzbd had to
+  repair the download it came from, found articles missing, or marked it failed. Read only; needs the full API
+  key. A SABnzbd in another language may not show repairs and missing articles.
+- **Bazarr** (Connections; optional): once a replacement's new copy passes its check, Bazarr searches subtitles
+  for that series or movie. Only with a single Sonarr (or Radarr), since Bazarr's ids are that one's.
 - **Notifications** (Connections > Notifications; off by default): after a scan, ntfy or a Discord webhook
   gets a short message about new broken files, replacements that need attention, the safety brake or a
   failing drive. Counts only, never file or show names. The topic and webhook stay in Credential Manager.

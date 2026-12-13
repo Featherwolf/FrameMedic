@@ -14,7 +14,7 @@ import threading
 import time
 
 from . import APP_ID, active_hours, checks, credstore, live as live_mod, paths, proc, settings as settings_mod, smart, store
-from .clients import ApiError, Arr, MediaBrowser, Plex, shares_saved_key
+from .clients import ApiError, Arr, Bazarr, MediaBrowser, Plex, Sabnzbd, shares_saved_key
 from .util import fmt_ts, key_of, now, quick_id
 
 log = logging.getLogger("framemedic")
@@ -83,6 +83,14 @@ class Context:
                 if key:
                     self.media_servers.append((kind, MediaBrowser(kind, s[kind]["url"], key,
                                                                   settings_mod.media_maps(s, kind))))
+        self.sab = self.bazarr = None         # optional services (0.4.0): only with a key saved for their address
+        for kind, cls in (("sabnzbd", Sabnzbd), ("bazarr", Bazarr)):
+            if (s.get(kind) or {}).get("enabled"):
+                key, state = credstore.key_for(kind, s[kind]["url"])
+                if state in ("moved", "unconfirmed"):
+                    log.warning("%s: %s; %s", cls.name, *(credstore.MOVED if state == "moved" else credstore.UNCONFIRMED))
+                if key:
+                    setattr(self, "sab" if kind == "sabnzbd" else "bazarr", cls(s[kind]["url"], key))
         self.cancel = threading.Event()      # Stop: finish what's in flight, then stop
         self.stop_now = threading.Event()    # Stop now: abandon in-flight checks too
         self.progress = lambda phase, done, total, current="": None
@@ -1430,6 +1438,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
             con.execute("UPDATE files SET queued=NULL, queued_at=NULL WHERE pkey=? AND queued='recheck' AND "
                         "queued_at <= ?", (key_of(a["new_path"]), (a["arrived_at"] or 0) + 5))
             log.info("action %d: the new copy passed its check", a["id"])
+            bazarr_search(ctx, a)
         elif a["status"] == "replaced" and f and \
                 max(f["probe_at"] or 0, f["deep_at"] or 0, f["hash_at"] or 0) >= arrived and f["verdict"] == "corrupt":
             # never replace again automatically: both copies failing (often the same way) usually means the
@@ -2606,11 +2615,13 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
     grab = None
     # blocklist the download it came from: from the first replacement if you chose that, always from the second
     blocklist = bool(strikes) or bool((ctx.cfg.get("arr") or {}).get("blocklist_first", True))
+    sab_note = None
     if blocklist:                       # which download is it? looked up while the file is still in place
         try:
             grab = arr.find_grab(f["path"], m["parent_id"], m["item_ids"], m.get("file_id")) \
                 if hasattr(arr, "find_grab") else (
                     "legacy" if hasattr(arr, "blocklist_release_of") else "this connection can't blocklist")
+            sab_note = download_note(ctx, grab)       # (SABnzbd's word on that download, if you connected it)
             # a first try never blocklists a pack: that would blocklist all its episodes and fetch them again
             if not strikes and isinstance(grab, dict) and hasattr(arr, "grab_has_other_items") \
                     and arr.grab_has_other_items(grab, m["parent_id"], m["item_ids"]):
@@ -2640,7 +2651,7 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
         con.commit()
         return {"outcome": "error", "note": msg}
 
-    note = []
+    note = [sab_note] if sab_note else []
     why = _still_the_checked_file(con, f, checked_qid)          # once more, right before the move
     if why:
         con.execute("DELETE FROM actions WHERE id=?", (aid,))   # nothing was done: no record, no attempt
@@ -2759,6 +2770,47 @@ def notify_run(con, ctx, stats: dict, started: float) -> list[str]:
     except Exception as e:                         # noqa: BLE001
         log.info("notification not sent: %s", e if isinstance(e, ApiError) else type(e).__name__)
         return []
+
+
+def download_note(ctx, grab) -> str | None:
+    """What SABnzbd's history says about the download a broken file came from (the grab Sonarr/Radarr recorded),
+    as a few words for the replacement's note, or None. Never raises."""
+    sab = getattr(ctx, "sab", None)
+    if sab is None or not isinstance(grab, dict):
+        return None
+    try:
+        r = sab.download_report(grab.get("downloadId"))
+    except Exception as e:                         # noqa: BLE001
+        log.info("SABnzbd: couldn't read its history (%s)", e if isinstance(e, ApiError) else type(e).__name__)
+        return None
+    if not r:
+        return None
+    if r["failed"]:
+        return "SABnzbd marked its download failed"
+    bits = (["SABnzbd had to repair its download"] if r["repaired"] else []) + \
+        ([f"{r['missing']} article(s) were missing"] if r["missing"] else [])
+    return "; ".join(bits) or None
+
+
+def bazarr_search(ctx, a) -> bool:
+    """Ask Bazarr to search subtitles for a replacement's series or movie, once its new copy passed its check.
+    Only when there's one connected Sonarr (or Radarr): Bazarr's ids are that one's. Never raises."""
+    bz = getattr(ctx, "bazarr", None)
+    arr = ctx.arrs.get(a["service"]) if a["service"] else None
+    if bz is None or arr is None or not a["parent_id"]:
+        return False
+    same_kind = [c for c in ctx.settings["connections"] if c.get("kind") == arr.kind and settings_mod.connected(c)]
+    if len(same_kind) != 1:
+        log.info("Bazarr: not asked for action %d: more than one %s, so its ids could be another's", a["id"],
+                 arr.kind.capitalize())
+        return False
+    try:
+        bz.search(arr.kind, a["parent_id"])
+        log.info("action %d: Bazarr is searching subtitles for the new copy", a["id"])
+        return True
+    except Exception as e:                         # noqa: BLE001 - (never worth a failed step)
+        log.info("Bazarr: couldn't ask it to search subtitles (%s)", e if isinstance(e, ApiError) else type(e).__name__)
+        return False
 
 
 def refresh_media(ctx, path: str) -> int:

@@ -194,7 +194,7 @@ def _redact(text: str, headers: dict) -> str:
 _API_WORDS = {"api", "v1", "v2", "v3", "system", "status", "config", "mediamanagement", "rootfolder", "series",
               "movie", "queue", "episode", "episodefile", "moviefile", "monitor", "editor", "command", "history",
               "failed", "identity", "library", "sections", "all", "refresh", "sessions", "emby", "info", "users",
-              "items", "virtualfolders", "blocklist", "health", "since", "tag", "customformat", "qualityprofile", "notify"}
+              "items", "virtualfolders", "blocklist", "health", "since", "tag", "customformat", "qualityprofile", "notify", "movies"}
 
 
 def op_of(path: str) -> str:
@@ -863,6 +863,86 @@ def _duration_s(v) -> int | None:
         return None
     d, h, mi, s = (int(x or 0) for x in m.groups())
     return ((d * 24 + h) * 60 + mi) * 60 + s
+
+
+class Sabnzbd:
+    """SABnzbd (0.4.0, optional): only reads its history, to tell whether the download a broken file came from had
+    to be repaired, had missing articles or failed. Its API takes the full API key in the address only (no header):
+    the key is never in a message or log, as every request's message names only the request and its status."""
+
+    name = "SABnzbd"
+    _NZO = re.compile(r"SABnzbd_nzo_[A-Za-z0-9_-]{1,80}")
+
+    def __init__(self, url: str, key: str):
+        self.url, self._key = url.rstrip("/"), key
+
+    def _get(self, timeout: float = 15, **params):
+        q = urllib.parse.urlencode({**params, "output": "json", "apikey": self._key})
+        try:
+            r = http_json("GET", f"{self.url}/api?{q}", {}, timeout=timeout, op="history")
+        except ApiError as e:
+            raise ApiError(scrub(str(e), self._key), e.status) from None
+        if isinstance(r, dict) and r.get("status") is False:
+            raise ApiError("SABnzbd refused the request (check its full API key, not the NZB key)")
+        return r
+
+    def test(self) -> bool:
+        r = self._get(mode="history", limit=1)
+        return isinstance(r, dict) and isinstance(r.get("history"), dict)
+
+    def download_report(self, nzo_id) -> dict | None:
+        """{"failed", "repaired", "missing"} for one download in SABnzbd's history (by the id Sonarr/Radarr keep
+        for it), or None when it isn't there. Status is SABnzbd's own; repair and missing articles are read from
+        its English log lines, so a translated SABnzbd may not show them."""
+        if not isinstance(nzo_id, str) or not self._NZO.fullmatch(nzo_id):
+            return None
+        r = self._get(mode="history", nzo_ids=nzo_id, limit=5)
+        slots = ((r or {}).get("history") or {}).get("slots") if isinstance(r, dict) else None
+        slot = next((x for x in (slots if isinstance(slots, list) else []) if isinstance(x, dict)
+                     and x.get("nzo_id") == nzo_id), None)
+        if slot is None:
+            return None
+        lines = [a for st in (slot.get("stage_log") if isinstance(slot.get("stage_log"), list) else [])
+                 if isinstance(st, dict) for a in (st.get("actions") if isinstance(st.get("actions"), list) else [])
+                 if isinstance(a, str)]
+        text = " ".join(lines)
+        m = re.search(r"(\d{1,9}) articles were missing", text)
+        return {"failed": slot.get("status") == "Failed",
+                "repaired": bool(re.search(r"Repaired in |repair is required", text)),
+                "missing": int(m.group(1)) if m else 0}
+
+
+class Bazarr:
+    """Bazarr (0.4.0, optional): asked to search subtitles again for a series or movie once its new copy passed
+    its check. Its ids are Sonarr's series id and Radarr's movie id."""
+
+    name = "Bazarr"
+
+    def __init__(self, url: str, key: str):
+        self.url, self._key = url.rstrip("/"), key
+
+    def _call(self, method: str, path: str, timeout: float = 15, **params):
+        q = ("?" + urllib.parse.urlencode(params)) if params else ""
+        try:
+            return http_json(method, f"{self.url}/api{path}{q}", {"X-API-KEY": self._key}, timeout=timeout,
+                             op=op_of(path))
+        except ApiError as e:
+            raise ApiError(scrub(str(e), self._key), e.status) from None
+
+    def test(self) -> bool:
+        self._call("GET", "/system/status")
+        return True
+
+    def search(self, kind: str, item_id: int) -> None:
+        """Search missing subtitles for Sonarr's series `item_id` (kind "sonarr") or Radarr's movie (kind "radarr")."""
+        if not _ok_id(item_id):
+            raise ApiError("not an id Bazarr can use")
+        if kind == "sonarr":
+            self._call("PATCH", "/series", seriesid=item_id, action="search-missing")
+        elif kind == "radarr":
+            self._call("PATCH", "/movies", radarrid=item_id, action="search-missing")
+        else:
+            raise ApiError("not a Sonarr or Radarr item")
 
 
 class Plex:

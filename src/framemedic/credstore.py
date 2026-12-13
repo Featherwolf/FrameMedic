@@ -147,7 +147,8 @@ MOVED = ("the address changed since its key was saved, so FrameMedic won't send 
          "Enter the API key again under Connections.")
 UNCONFIRMED = ("its key was saved by an older version of FrameMedic, so it isn't used until you confirm its "
                "address", "Confirm it on the Connections page.")
-LABELS = {"plex": "Plex", "jellyfin": "Jellyfin", "emby": "Emby"}
+LABELS = {"plex": "Plex", "jellyfin": "Jellyfin", "emby": "Emby", "sabnzbd": "SABnzbd", "bazarr": "Bazarr"}
+SERVICES = ("sabnzbd", "bazarr")            # other services with a key of their own (0.4.0)
 
 
 def origin_of(url: str) -> str:
@@ -251,7 +252,7 @@ def key_names(s: dict) -> list[tuple[str, str, str]]:
     """(name, label, url) of every key the settings can use."""
     out = [(f"conn:{c['id']}", c.get("name") or c.get("kind", "").capitalize(), c.get("url", ""))
            for c in s.get("connections", []) if c.get("id")]
-    return out + [(k, LABELS[k], (s.get(k) or {}).get("url", "")) for k in ("plex", "jellyfin", "emby")]
+    return out + [(k, LABELS[k], (s.get(k) or {}).get("url", "")) for k in ("plex", "jellyfin", "emby", *SERVICES)]
 
 
 NOTIFY_NAMES = ("notify-ntfy", "notify-discord")
@@ -270,7 +271,7 @@ def _in_use(s: dict) -> set[str]:
     """Names of the keys the settings actually use: connected, enabled connections and media servers on."""
     names = {f"conn:{c['id']}" for c in s.get("connections", [])
              if c.get("id") and c.get("enabled", True) and c.get("connected", True)}
-    return names | {k for k in ("plex", "jellyfin", "emby") if (s.get(k) or {}).get("enabled")}
+    return names | {k for k in ("plex", "jellyfin", "emby", *SERVICES) if (s.get(k) or {}).get("enabled")}
 
 
 def _stamp(raw: str) -> str:

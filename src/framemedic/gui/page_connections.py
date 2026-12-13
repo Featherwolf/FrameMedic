@@ -545,6 +545,13 @@ class ConnectionsPage(QWidget):
             card.saved.connect(self.changed.emit)
             self.media_cards[kind] = card
             lay.addWidget(card)
+        from .card_service import ServiceCard
+        self.service_cards = {}
+        for kind in ("sabnzbd", "bazarr"):
+            card = ServiceCard(kind)
+            card.saved.connect(self.changed.emit)
+            self.service_cards[kind] = card
+            lay.addWidget(card)
         from .card_notify import NotifyCard
         self.notify_card = NotifyCard()
         self.notify_card.saved.connect(self.changed.emit)
@@ -604,6 +611,8 @@ class ConnectionsPage(QWidget):
             self.plex_tok.setText("")
             self.plex_tok.setPlaceholderText(f"saved ({credstore.mask(tok)})" if tok else "Plex token")
         self.notify_card.reload(s)
+        for card in self.service_cards.values():
+            card.reload(s)
         for card in self.media_cards.values():
             card.reload(s)
             from .. import health as health_mod
