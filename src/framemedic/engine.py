@@ -3235,6 +3235,178 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             con.close()
 
 
+# ---- new downloads checked soon after Sonarr/Radarr import them (arr.new_imports_minutes, while the app is open)
+def _imports_file() -> str:
+    return os.path.join(paths.sub("state"), "new_imports.json")
+
+
+def _load_imports() -> dict:
+    try:
+        with open(_imports_file(), encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        d = {}
+    d = d if isinstance(d, dict) else {}
+    since = d.get("since") if isinstance(d.get("since"), dict) else {}
+    pend = d.get("pending") if isinstance(d.get("pending"), dict) else {}
+    done = d.get("done") if isinstance(d.get("done"), dict) else {}
+    return {"since": {k: v for k, v in since.items() if isinstance(v, str)},
+            "pending": {k: v for k, v in pend.items() if isinstance(v, (int, float))},
+            # handed over for checking: path -> [its modified time then, when] (a record at the boundary of the
+            # next look comes back: the same file isn't checked twice)
+            "done": {k: v for k, v in done.items() if isinstance(v, list) and len(v) == 2
+                     and all(isinstance(x, (int, float)) for x in v)}}
+
+
+def _save_imports(d: dict) -> None:
+    try:
+        tmp = _imports_file() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(d, fh)
+        os.replace(tmp, _imports_file())
+    except OSError as e:
+        log.info("couldn't save the new downloads to check: %s", e)
+
+
+def poll_new_imports(ctx) -> list[str]:
+    """Ask each Sonarr/Radarr what it imported since the last time (the first time only notes the time, so its
+    past history is never replayed), and return the new files that are ready to check: still there, in a library
+    folder, not quarantine, and older than Skip files changed in the last (minutes). Others wait (two days)."""
+    st = _load_imports()
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for cid, arr in ctx.arrs.items():
+        if not hasattr(arr, "imports_since"):
+            continue
+        since = st["since"].get(cid)
+        if not since:
+            st["since"][cid] = stamp
+            continue
+        try:
+            found, last = arr.imports_since(since)
+        except ApiError as e:
+            log.info("%s: its history couldn't be read (%s)", arr.name, e)
+            continue
+        st["since"][cid] = last or since
+        for p in found:
+            st["pending"].setdefault(p, now())
+    st["done"] = {p: v for p, v in st["done"].items() if now() - v[1] < 2 * 86400}
+    ready, keep = [], {}
+    age = 60 * ctx.cfg["checks"].get("min_file_age_minutes", 60)
+    for p, seen in st["pending"].items():
+        try:
+            mtime = os.stat(p).st_mtime
+        except OSError:
+            continue                               # gone (or renamed by Sonarr/Radarr): nothing to check
+        if settings_mod.owner_of(ctx.settings, p) is None or settings_mod.in_quarantine(ctx.settings, p):
+            continue
+        if p in st["done"] and abs(st["done"][p][0] - mtime) <= 1:
+            continue                               # already handed over, unchanged since
+        if now() - mtime >= age:
+            ready.append(p)
+            st["done"][p] = [mtime, now()]
+        elif now() - seen < 2 * 86400:
+            keep[p] = seen
+    st["pending"] = keep                           # (the ready ones are checked now; a scan picks up any missed)
+    _save_imports(st)
+    return ready
+
+
+def sync_paths(con, ctx, paths_: list[str]) -> list[str]:
+    """Add or refresh just these files in the inventory, by the same rules as a full listing (a video file in a
+    library folder, the innermost one, never in quarantine). Returns their keys."""
+    cfg = ctx.cfg
+    exts = {e.lower() for e in cfg["checks"]["extensions"]}
+    skips = [s.lower() for s in cfg["checks"]["skip_name_contains"]]
+    roots = sorted(cfg["general"]["roots"], key=lambda r: len(key_of(r)), reverse=True)
+    keys, ts = [], now()
+    for p in paths_:
+        name = os.path.basename(p).lower()
+        if os.path.splitext(name)[1] not in exts or any(s in name for s in skips) \
+                or settings_mod.in_quarantine(ctx.settings, p):
+            continue
+        k = key_of(p)
+        root = next((r for r in roots if k.startswith(key_of(r).rstrip("\\/") + os.sep)), None)
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        if root is None or not os.path.isfile(p) or _is_link(p):
+            continue
+        old = con.execute("SELECT size, mtime FROM files WHERE pkey=?", (k,)).fetchone()
+        if old is None:
+            con.execute("INSERT INTO files(pkey,path,root,size,mtime,first_seen,last_seen) VALUES(?,?,?,?,?,?,?)",
+                        (k, p, root, st.st_size, st.st_mtime, ts, ts))
+        elif old["size"] != st.st_size or abs((old["mtime"] or 0) - st.st_mtime) > 1:
+            con.execute("""UPDATE files SET path=?, root=?, size=?, mtime=?, last_seen=?, probe_at=NULL,
+                           probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
+                           deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
+                           user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
+                           hash_detail=NULL, meta_status=NULL, meta_detail=NULL WHERE pkey=?""",
+                        (p, root, st.st_size, st.st_mtime, ts, k))
+        keys.append(k)
+    con.commit()
+    return keys
+
+
+def run_new_imports(ctx: Context, paths_: list[str]) -> dict:
+    """A short run that checks just these new downloads: quick and deep checks, with the follow-up of earlier
+    replacements before (so a replacement's arrival is noted first) and after (so its check counts). Nothing is
+    replaced or deleted here; the next scan does that."""
+    ctx.validate()
+    proc.ABORT.clear()
+    if proc.setup_running():
+        raise SetupError("FrameMedic is being installed or updated: try again once that's done.")
+    with RunLock(wait=5):
+        clear_stop_request(older_than=now())
+        con = store.connect()
+        outer_progress, live = ctx.progress, None
+        try:
+            mark_interrupted_runs(con)
+            mode = ctx.cfg["mode"]
+            rec = RunRecord(con, mode)
+            stats: dict = {"mode": mode, "probed": 0, "deep_checked": 0, "new_corrupt": [], "new_suspect": [],
+                           "outcomes": [], "kind": "new downloads"}
+            log.info("=== checking %d new download(s) ===", len(paths_))
+            budget = Budget(ctx, None, False)
+            kinds = RUN_KINDS["full"]
+            live = live_mod.Live(run_id=rec.id, by=getattr(ctx, "started_by", "") or "command", kind="new",
+                                 sample=None, mode=mode, until=None, until_kind=None,
+                                 stages=live_mod.plan(kinds, "report", ctx.cfg.get("fingerprint", {}).get("enabled", True)),
+                                 stats=stats, started=rec.t0)
+            ctx.live = live
+
+            def progress(phase, done, total, current=""):
+                try:
+                    live.progress(phase, done, total, current)
+                except Exception:
+                    pass
+                outer_progress(phase, done, total, current)
+            ctx.progress = progress
+            keys = sync_paths(con, ctx, paths_)
+            stats.update(files=len(keys), new=len(keys))
+            follow_up_actions(con, ctx, purge=False)          # a replacement's new copy: its arrival first
+            if keys:
+                run_checks(con, ctx, budget, keys, rec, stats, kinds=kinds)
+            follow_up_actions(con, ctx, purge=False)          # and its check, if it passed
+            status = "stopped" if budget.reason == "user" else "completed"
+            stats["minutes"] = round((now() - rec.t0) / 60, 1)
+            stats["status"], stats["resume_at"] = status, None
+            rec.finish(stats, status, "stopped by user" if status == "stopped" else "", None)
+            log.info("=== new downloads %s: quick %d, deep %d, new corrupt %d ===", status, stats["probed"],
+                     stats["deep_checked"], len(stats["new_corrupt"]))
+            live.finish(status)
+            ctx.progress("done", 1, 1, "Finished")
+            return stats
+        finally:
+            if live is not None and not live.finished:
+                live.finish("ended")
+            ctx.live = None
+            ctx.progress = outer_progress
+            proc.ABORT.clear()
+            clear_stop_request()
+            con.close()
+
+
 def quarantine_junk(cfg, path: str, expect: tuple | None = None) -> str:
     """Move a junk file into the quarantine folder (same drive), with a note of where it came from. Only a plain
     file (not a folder or a link), and only the file that was listed: expect=(size, mtime) as it was shown."""

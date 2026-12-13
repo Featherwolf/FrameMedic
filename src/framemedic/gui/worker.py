@@ -15,8 +15,9 @@ class ScanWorker(QThread):
     failed = Signal(str)
 
     def __init__(self, report_only=False, minutes=None, sample=None, respect_hours=False, quick_only=False,
-                 only=None, parent=None):
+                 only=None, parent=None, paths=None):
         super().__init__(parent)
+        self.paths = paths              # new downloads to check (a short run), or None for a scan
         self.report_only, self.minutes, self.sample = report_only, minutes, sample
         self.respect_hours = respect_hours
         self.quick_only = quick_only
@@ -36,9 +37,12 @@ class ScanWorker(QThread):
                 ctx.cancel.set()
             if self._stop_now_asked:
                 ctx.stop_now.set()
-            st = engine.run(self.ctx, report_only=self.report_only, minutes=self.minutes,
-                            sample=self.sample, respect_hours=self.respect_hours, quick_only=self.quick_only,
-                            only=self.only)
+            if self.paths:
+                st = engine.run_new_imports(self.ctx, self.paths)
+            else:
+                st = engine.run(self.ctx, report_only=self.report_only, minutes=self.minutes,
+                                sample=self.sample, respect_hours=self.respect_hours, quick_only=self.quick_only,
+                                only=self.only)
             self.finished_ok.emit(st)
         except engine.SetupError as e:
             self.fail_page = getattr(e, "page", None)       # where it's fixed: the window offers to go there

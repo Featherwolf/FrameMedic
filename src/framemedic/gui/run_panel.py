@@ -19,7 +19,8 @@ from .widgets import Card
 
 STALE_AFTER = 120          # seconds without news from the run before the panel says so
 
-KIND = {"full": "Full scan", "quick": "Quick checks only", "deep": "Deep checks only", "checksums": "Checksums only"}
+KIND = {"full": "Full scan", "quick": "Quick checks only", "deep": "Deep checks only", "checksums": "Checksums only",
+        "new": "New downloads"}
 WHO = {"task": "Scheduled scan", "window": "Manual scan", "command": "Manual scan"}   # by who started it
 
 

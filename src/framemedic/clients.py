@@ -404,6 +404,25 @@ class Arr:
         return self._queue
 
     @_readable
+    def imports_since(self, since_iso: str) -> tuple[list[str], str | None]:
+        """This PC's paths of the files Sonarr/Radarr imported (new downloads and upgrades) since `since_iso`,
+        and the newest record's date. Only those paths are kept from its history."""
+        r = self.call("GET", "/history/since", date=since_iso)
+        if not isinstance(r, list):
+            raise ApiError("its history couldn't be read")
+        out, last = [], None
+        for h in r:
+            if not isinstance(h, dict) or h.get("eventType") != "downloadFolderImported":
+                continue
+            d = h.get("date")
+            if isinstance(d, str) and re.fullmatch(r"[0-9T:.\-+Z]{10,40}", d) and (last is None or d > last):
+                last = d
+            p = safe_path(self.to_local((h.get("data") or {}).get("importedPath") or ""), self._key)
+            if p and is_rooted(p) and p not in out:
+                out.append(p)
+        return out, last
+
+    @_readable
     def queue_progress(self) -> dict[int, dict]:
         """{episode or movie id: {"state", "percent", "left"}} from the download queue, read now (never cached):
         Sonarr/Radarr's own state words mapped to fixed text, and numbers. A release name, a status message or

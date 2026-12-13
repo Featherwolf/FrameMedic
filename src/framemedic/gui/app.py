@@ -368,7 +368,8 @@ class MainWindow(QMainWindow):
         elif box.clickedButton() is ignore:
             self.start_scan(respect_hours=False)
 
-    def start_scan(self, report_only=False, sample=None, respect_hours=False, quick_only=False, only=None):
+    def start_scan(self, report_only=False, sample=None, respect_hours=False, quick_only=False, only=None,
+                   paths=None):
         if self.worker and self.worker.isRunning():
             self.phase.setText("A scan is already running.")
             return
@@ -382,8 +383,9 @@ class MainWindow(QMainWindow):
                                        "Dashboard or in the notification-area menu), or wait for it to finish.")
             return
         self.worker = ScanWorker(report_only=report_only, sample=sample, respect_hours=respect_hours,
-                                 quick_only=quick_only, only=only)
-        self._run_text = {"quick": "Quick checks", "deep": "Deep checks", "checksums": "Checksums"}.get(
+                                 quick_only=quick_only, only=only, paths=paths)
+        self._run_text = "Checking new downloads" if paths else {
+            "quick": "Quick checks", "deep": "Deep checks", "checksums": "Checksums"}.get(
             only or ("quick" if quick_only else ""), "Scanning")
         self.worker.progress.connect(self.on_progress)
         self.worker.finished_ok.connect(self.on_done)
@@ -963,6 +965,30 @@ class MainWindow(QMainWindow):
         run_job(self, work, key="queue", on_done=self._set_queue,
                 on_fail=lambda e: engine.log.info("download queue: %s", e))
 
+    def poll_new_imports(self):
+        """Every few minutes while FrameMedic is open (arr.new_imports_minutes): ask Sonarr/Radarr what they
+        imported since, and check those files now, in a short run, when no scan is going."""
+        import time as _t
+        from .worker import run_job
+        try:
+            every = int(settings_mod.load()["arr"].get("new_imports_minutes", 15) or 0)
+        except (TypeError, ValueError, KeyError):
+            return
+        if every <= 0 or self._demo or _t.monotonic() - getattr(self, "_imports_at", -1e9) < every * 60:
+            return
+        if (self.worker and self.worker.isRunning()) or engine.run_active():
+            return                                  # (a scan checks new files first anyway)
+        self._imports_at = _t.monotonic()
+        ctx = self.ctx()
+        run_job(self, lambda: engine.poll_new_imports(ctx), key="imports", on_done=self._check_new_imports,
+                on_fail=lambda e: engine.log.info("new downloads: %s", e))
+
+    def _check_new_imports(self, ready: list):
+        if not ready or (self.worker and self.worker.isRunning()) or engine.run_active():
+            return
+        engine.log.info("checking %d new download(s) Sonarr/Radarr imported", len(ready))
+        self.start_scan(paths=list(ready))
+
     def _set_queue(self, d: dict):
         if d == self.queue_progress:
             return
@@ -1008,6 +1034,7 @@ class MainWindow(QMainWindow):
             engine.log.info("sidebar status: %s", e)
         self.refresh_findings()
         self.refresh_queue()
+        self.poll_new_imports()
         # a run in another process (the nightly task) changes things underneath the open page: keep it current
         if not (self.worker and self.worker.isRunning()) and engine.run_active():
             i = self.stack.currentIndex()

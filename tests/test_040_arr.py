@@ -2,6 +2,8 @@
 import json
 import os
 import sys
+import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
@@ -12,6 +14,7 @@ import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed 
 from framemedic import clients, engine, settings, store  # noqa: E402
 from framemedic.clients import ApiError  # noqa: E402
 from test_replace_rules import CORRUPT, Arr, _Rules  # noqa: E402
+from test_resume import _HomeCase  # noqa: E402
 
 
 class MonitoredArr(Arr):
@@ -343,6 +346,79 @@ class TestProgressOfOpenReplacements(_Rules):
         self.assertIn("downloading 50%", qcells)
         page.deleteLater()
         app.processEvents()
+
+
+class ImportsArr:
+    name, kind = "Sonarr", "sonarr"
+
+    def __init__(self):
+        self.found, self.asked = [], []
+
+    def imports_since(self, since):
+        self.asked.append(since)
+        return list(self.found), "2026-12-12T10:00:00Z"
+
+
+class TestNewDownloadsCheckedSoon(_HomeCase):
+    """#3: files Sonarr/Radarr imported are checked soon after, while FrameMedic is open."""
+
+    def setUp(self):
+        super().setUp()
+        self.ctx = engine.Context(settings.load())
+        self.arr = ImportsArr()
+        self.ctx.arrs = {"c1": self.arr}
+
+    def test_the_first_look_only_notes_the_time(self):
+        self.arr.found = list(self.files)
+        self.assertEqual(engine.poll_new_imports(self.ctx), [])
+        self.assertEqual(self.arr.asked, [])                       # past history is never replayed
+        self.assertEqual(sorted(engine.poll_new_imports(self.ctx)), sorted(self.files))
+        self.assertEqual(len(self.arr.asked), 1)
+        self.assertEqual(engine.poll_new_imports(self.ctx), [])      # each one once
+
+    def test_a_fresh_file_waits_until_it_has_settled(self):
+        engine.poll_new_imports(self.ctx)
+        fresh = self.files[0]
+        os.utime(fresh, None)                                        # changed just now
+        self.arr.found = [fresh]
+        self.assertEqual(engine.poll_new_imports(self.ctx), [])
+        self.arr.found = []
+        old = time.time() - 7200
+        os.utime(fresh, (old, old))
+        self.assertEqual(engine.poll_new_imports(self.ctx), [fresh])
+
+    def test_only_library_files_never_quarantine_or_gone_ones(self):
+        engine.poll_new_imports(self.ctx)
+        outside = os.path.join(tempfile.mkdtemp(prefix="fm-out-"), "x.mkv")
+        with open(outside, "wb") as fh:
+            fh.write(b"x")
+        os.utime(outside, (1, 1))
+        self.arr.found = [outside, os.path.join(self.lib, "gone.mkv")]
+        self.assertEqual(engine.poll_new_imports(self.ctx), [])
+
+    def test_a_short_run_checks_just_those_files_and_replaces_nothing(self):
+        from framemedic import checks
+        from test_resume import fake_probe
+        checks.probe = fake_probe
+        checks.deep_check = lambda *a, **k: {"status": "ok", "detail": "fake", "errors": 0}
+        st = engine.run_new_imports(self.ctx, [self.files[0], self.files[1]])
+        self.assertEqual((st["status"], st["probed"], st["deep_checked"]), ("completed", 2, 2), st)
+        con = store.connect()
+        checked = {r[0] for r in con.execute("SELECT path FROM files WHERE deep_status IS NOT NULL")}
+        self.assertEqual(checked, {self.files[0], self.files[1]})
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM actions").fetchone()[0], 0)
+        con.close()
+
+    def test_the_client_keeps_only_paths(self):
+        a = clients.Arr("sonarr", "http://sonarr.invalid:8989", "k" * 32)
+        p = os.path.join(self.lib, "Show", "Show - S01E01.mkv")
+        a.call = lambda method, path, body=None, _timeout=60, **params: [
+            {"eventType": "grabbed", "date": "2026-12-12T09:00:00Z", "data": {"importedPath": "nope"}},
+            {"eventType": "downloadFolderImported", "date": "2026-12-12T09:30:00Z", "sourceTitle": "Release-GRP",
+             "data": {"importedPath": p}},
+            {"eventType": "downloadFolderImported", "date": "2026-12-12T09:40:00Z", "data": {"importedPath": "relative.mkv"}}]
+        found, last = a.imports_since("2026-12-12T08:00:00Z")
+        self.assertEqual((found, last), ([p], "2026-12-12T09:40:00Z"))
 
 
 class TestTheClientSaysWhichItemsWerentMonitored(unittest.TestCase):

@@ -134,6 +134,8 @@ DEFAULTS: dict = {
         "health_gate": True,
         # show how each replacement's download is getting on (read from the download queue)
         "queue_progress": True,
+        # while FrameMedic is open: every N minutes, check files Sonarr/Radarr imported since (0 = off)
+        "new_imports_minutes": 15,
     },
     "recheck": {
         # deep-check unchanged files again after N days with new random sample points (0 = never)

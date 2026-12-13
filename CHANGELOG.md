@@ -11,6 +11,8 @@
   clients unavailable); the Dashboard says so, and the next scan tries again.
 - Replacements show how their download is getting on (progress, time left, a blocked import), on the
   Replacements page and in the sidebar.
+- New downloads are checked soon after Sonarr/Radarr import them, while FrameMedic is open, instead of at the
+  next scan (every 15 minutes by default).
 
 ## 0.3.1
 
