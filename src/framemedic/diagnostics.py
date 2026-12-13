@@ -571,7 +571,7 @@ def diagnostic_settings(s: dict) -> dict:
            for srv in ("plex", "jellyfin", "emby")},
         "report": {"my_sites": len((s.get("report") or {}).get("my_sites") or [])},
         "arr": pick(s.get("arr"), {"restore_monitoring": "bool", "blocklist_first": "bool", "health_gate": "bool",
-                                   "queue_progress": "bool", "new_imports_minutes": "num"}),
+                                   "queue_progress": "bool", "new_imports_minutes": "num", "tag_broken": "bool"}),
         "schedule": pick(s.get("schedule"), {"enabled": "bool", "start_at": "time", "end_at": "time",
                                               "grace_minutes": "num", "workers": "num",
                                               "priority": {"idle", "below_normal", "normal"},

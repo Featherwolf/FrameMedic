@@ -132,7 +132,8 @@ SPEC = {
          "settled (see Skip files changed), up to 25 at a time. 0 = off.", (0, 1440)),
         ("arr", "tag_broken", "bool", "Tag items with a broken file",
          "Adds the tag framemedic-corrupt in Sonarr/Radarr to a series or movie with a broken file or a replacement "
-         "under way, and removes it once that's over. It changes their data, so it's off unless you turn it on.", None),
+         "under way, and removes it once that's over. It changes their data, so it's off unless you turn it on. "
+         "Turned off, tags stay; remove them with Sonarr/Radarr's mass editor.", None),
     ],
     "Report broken download": [
         ("report", "my_sites", "lines", "Your indexer and tracker sites",
@@ -726,7 +727,8 @@ class SettingsPage(QWidget):
             if not confirm(self, "Tag items in Sonarr/Radarr",
                            "After each scan, FrameMedic will add the tag framemedic-corrupt to every series or movie "
                            "with a broken file or a replacement under way, and remove it from the others, so you can "
-                           "filter by it in Sonarr/Radarr. Turning this off later leaves the tags as they are.\n\n"
+                           "filter by it in Sonarr/Radarr. Turning this off later leaves the tags; remove them with "
+                           "Sonarr/Radarr's mass editor.\n\n"
                            "Tag items in Sonarr/Radarr?", "Turn on"):
                 return
         if s["mode"] == "replace" and old["mode"] != "replace":

@@ -48,7 +48,12 @@ class TestTheTagInSonarrRadarr(unittest.TestCase):
         s = FakeServer(tags=[{"id": 7, "label": "framemedic-corrupt"}, {"id": 2, "label": "4k"}],
                        items=[{"id": 1, "tags": [7]}, {"id": 2, "tags": [2]}, {"id": 3, "tags": [7, 2]}])
         self.assertEqual(client(s).set_tag("framemedic-corrupt", {1, 2}), 2)
-        self.assertEqual(s.writes, [("/series/editor", "add", [2], [7]), ("/series/editor", "remove", [3], [7])])
+        self.assertEqual(s.writes, [("/series/editor", "remove", [3], [7]), ("/series/editor", "add", [2], [7])])
+
+    def test_an_item_deleted_there_isn_t_sent(self):
+        s = FakeServer(tags=[{"id": 7, "label": "framemedic-corrupt"}])
+        client(s).set_tag("framemedic-corrupt", {1, 99})
+        self.assertEqual(s.writes, [("/series/editor", "add", [1], [7])])
 
     def test_radarr_uses_its_movie_editor(self):
         s = FakeServer("radarr", tags=[{"id": 7, "label": "framemedic-corrupt"}])
@@ -119,9 +124,39 @@ class TestBrokenItemsAreTagged(_Rules):
         self.assertEqual(self.arr.asked, [("framemedic-corrupt", {2, 9}, True)])
 
     def test_when_a_file_can_t_be_matched_tags_are_only_added(self):
-        self.arr.fail_match = {self.files[1]}
+        self.arr.ambiguous = True
         engine.sync_broken_tags(self.con, self.ctx)
         self.assertEqual(self.arr.asked, [("framemedic-corrupt", set(), False)])
+
+    def test_a_connection_that_errors_is_left_alone(self):
+        self.arr.fail_match = {self.files[1]}
+        engine.sync_broken_tags(self.con, self.ctx)
+        self.assertEqual(self.arr.asked, [])
+
+    def test_never_from_an_imported_database_s_results(self):
+        self.con.execute("UPDATE files SET imported=1 WHERE path=?", (self.files[1],))
+        self.con.commit()
+        engine.sync_broken_tags(self.con, self.ctx)
+        self.assertEqual(self.arr.asked, [("framemedic-corrupt", set(), True)])
+
+    def test_a_server_that_doesn_t_answer_is_asked_nothing_more(self):
+        self.con.execute("UPDATE files SET verdict='corrupt'")
+        self.con.commit()
+        calls = []
+
+        def down(path):
+            calls.append(path)
+            raise ApiError("unreachable")
+        self.arr.match = down
+        engine.sync_broken_tags(self.con, self.ctx)
+        self.assertEqual((len(calls), self.arr.asked), (1, []))
+
+    def test_out_of_time_sends_nothing(self):
+        class Spent:
+            def expired(self):
+                return True
+        self.assertEqual(engine.sync_broken_tags(self.con, self.ctx, Spent()), 0)
+        self.assertEqual(self.arr.asked, [])
 
     def test_a_server_error_doesn_t_stop_the_others(self):
         class Down(TagArr):
@@ -129,8 +164,20 @@ class TestBrokenItemsAreTagged(_Rules):
                 raise ApiError("unreachable")
         other = TagArr(self.files)
         self.ctx.arrs = {"c0": Down(self.files), "c1": self.arr, "c2": other}
+        for i, a in enumerate(self.ctx.arrs.values()):
+            a.url = f"http://server{i}.invalid"
         engine.sync_broken_tags(self.con, self.ctx)
         self.assertEqual(len(self.arr.asked) + len(other.asked), 2)
+
+    def test_one_server_added_twice_is_tagged_once(self):
+        twin = TagArr(self.files)
+        self.arr.url, twin.url = "http://sonarr.invalid:8989", "http://SONARR.invalid:8989/"
+        self.ctx.arrs = {"c1": self.arr, "c2": twin}
+        self.con.execute("INSERT INTO actions (pkey, path, status, service, parent_id, created) "
+                         "VALUES ('k', 'x', 'pending', 'c2', 9, 0)")
+        self.con.commit()
+        engine.sync_broken_tags(self.con, self.ctx)
+        self.assertEqual((self.arr.asked, twin.asked), ([("framemedic-corrupt", {2, 9}, True)], []))
 
 
 class CfServer:
@@ -146,7 +193,7 @@ class CfServer:
     def call(self, method, path, body=None, _timeout=60, **params):
         if (method, path) == ("GET", "/customformat"):
             if self.no_formats:
-                raise ApiError("HTTP 404")
+                raise ApiError("HTTP error", getattr(self, "status", 404))
             return self.cfs
         if (method, path) == ("POST", "/customformat"):
             self.writes.append(("format", body))
@@ -170,7 +217,8 @@ class TestAvoidAReleaseGroup(unittest.TestCase):
     def test_only_plain_names_are_kept(self):
         for good in ("FLUX", "NTb", "d3g", "SPARKS", "Tigole (QxR)", "EVO-x"):
             self.assertEqual(clients.clean_name(good), good)
-        for bad in ("", " ", "<b>x</b>", "a/b", "http://x", "x" * 31, "A" * 24, "-x", None, 7, "line\nbreak"):
+        for bad in ("", " ", "<b>x</b>", "a/b", "http://x", "x" * 31, "A" * 24, "-x", None, 7, "line\nbreak",
+                    "203.0.113.20", "198.51.100.5 (Jackett)", "localhost"):
             self.assertIsNone(clients.clean_name(bad), bad)
         self.assertIsNone(clients.clean_name("kkkkkkkkkk", "k" * 32))                    # (part of the key)
 
@@ -184,7 +232,7 @@ class TestAvoidAReleaseGroup(unittest.TestCase):
     def test_then_exactly_that_change(self):
         s = CfServer()
         r = self._client(s).avoid_group("EVO-x", [1])                                     # only the profile shown
-        self.assertEqual(r["changed"], 1)
+        self.assertEqual((r["added"], r["changed"], r["error"]), (True, 1, None))
         kind, cf = s.writes[0]
         self.assertEqual(kind, "format")
         self.assertEqual(cf["specifications"][0]["implementation"], "ReleaseGroupSpecification")
@@ -203,9 +251,27 @@ class TestAvoidAReleaseGroup(unittest.TestCase):
         a.avoid_group("FLUX", [1, 2])
         self.assertEqual(s.writes, [("profile", 2, [{"format": 9, "score": clients.AVOID_SCORE}], "B")])
 
+    def test_a_failure_half_way_says_what_was_done(self):
+        s = CfServer()
+        real = s.call
+
+        def call(method, path, body=None, **k):
+            if path == "/qualityprofile/2":
+                raise ApiError("PUT qualityprofile -> HTTP 400", 400)
+            return real(method, path, body, **k)
+        s.call = call
+        r = self._client(s).avoid_group("FLUX", [1, 2])
+        self.assertEqual((r["added"], r["changed"]), (True, 1))
+        self.assertIn("HTTP 400", r["error"])
+
     def test_no_custom_formats_and_odd_names_are_refused(self):
         with self.assertRaisesRegex(ApiError, "Sonarr v4"):
             self._client(CfServer(no_formats=True)).avoid_group("FLUX")
+        s = CfServer(no_formats=True)
+        s.status = 401
+        with self.assertRaises(ApiError) as e:
+            self._client(s).avoid_group("FLUX")
+        self.assertNotIn("Sonarr v4", str(e.exception))
         with self.assertRaises(ApiError):
             self._client(CfServer()).avoid_group("a/b")
 
@@ -228,13 +294,12 @@ class TestReleaseGroupsAreCounted(_Rules):
         a = self.con.execute("SELECT release_group FROM actions WHERE id=?", (out[0]["action_id"],)).fetchone()
         self.assertEqual(a["release_group"], "FLUX")
         for status, group in (("verified", "flux"), ("restored", "FLUX"), ("verified", "NTb")):
-            self.con.execute("INSERT INTO actions (pkey, path, status, service, release_group, indexer, created) "
-                             "VALUES ('k', 'x', ?, 'c1', ?, 'Geek', 0)", (status, group))
+            self.con.execute("INSERT INTO actions (pkey, path, status, service, release_group, created) "
+                             "VALUES ('k', 'x', ?, 'c1', ?, 0)", (status, group))
         self.con.commit()
         g = engine.release_groups(self.con)
         self.assertEqual([(x["group"], x["count"]) for x in g], [("FLUX", 2), ("NTb", 1)])   # restored: not counted
         self.assertEqual(g[0]["services"], {"c1"})
-        self.assertEqual(g[0]["indexers"], {"Geek"})
 
     def test_the_dialog_lists_them(self):
         try:

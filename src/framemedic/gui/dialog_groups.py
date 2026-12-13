@@ -4,10 +4,14 @@ from __future__ import annotations
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QLabel, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout)
 
+import logging
+
 from .. import engine
 from ..clients import AVOID_SCORE, ApiError
 from .widgets import choose, plain_tip
 from .worker import run_job
+
+log = logging.getLogger("framemedic")
 
 
 class ReleaseGroupsDialog(QDialog):
@@ -19,27 +23,26 @@ class ReleaseGroupsDialog(QDialog):
         self.resize(680, 440)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 16, 20, 12)
-        note = QLabel("The release groups of broken files FrameMedic replaced, most first (files replaced by "
+        note = QLabel("The release groups of broken files FrameMedic replaced, most first (replaced by "
                       "0.4.0 on). Avoid one to have Sonarr/Radarr never grab its releases: you'll see exactly "
                       "what changes first.")
         note.setWordWrap(True)
         note.setObjectName("muted")
         lay.addWidget(note)
         self.groups = engine.release_groups(con)
-        self.t = QTableWidget(len(self.groups), 3)
-        self.t.setHorizontalHeaderLabels(["Release group", "Broken files", "Indexers"])
+        self.t = QTableWidget(len(self.groups), 2)
+        self.t.setHorizontalHeaderLabels(["Release group", "Broken files"])
         self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.t.setSelectionMode(QAbstractItemView.SingleSelection)
         self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.t.verticalHeader().setVisible(False)
         self.t.horizontalHeader().setStretchLastSection(True)
         for i, g in enumerate(self.groups):
-            for j, v in enumerate([g["group"], str(g["count"]), ", ".join(sorted(g["indexers"])) or "-"]):
+            for j, v in enumerate([g["group"], str(g["count"])]):
                 it = QTableWidgetItem(v)
                 it.setToolTip(plain_tip(v))
                 self.t.setItem(i, j, it)
         self.t.setColumnWidth(0, 220)
-        self.t.setColumnWidth(1, 100)
         self.t.itemSelectionChanged.connect(self._selected)
         lay.addWidget(self.t, 1)
         if not self.groups:
@@ -111,8 +114,9 @@ class ReleaseGroupsDialog(QDialog):
             self._say("\n".join(lines))
             return
         text = (f"To have Sonarr/Radarr never grab a release from {g['group']}, FrameMedic would make these "
-                "changes:\n\n" + "\n".join(lines) + "\n\nNothing else changes. To undo it, delete that custom "
-                "format in Sonarr/Radarr (Settings > Custom Formats).")
+                "changes:\n\n" + "\n".join(lines) + "\n\nFiles you already have from that group then count as "
+                "below your profile's cutoff, so where upgrades are allowed Sonarr/Radarr may fetch better ones. "
+                "To undo it, delete that custom format in Sonarr/Radarr (Settings > Custom Formats).")
         if choose(self, "Avoid a release group", text, ["Make these changes"], plain=True) != 0:
             return
 
@@ -121,9 +125,19 @@ class ReleaseGroupsDialog(QDialog):
             for a, ids in todo:
                 try:
                     r = a.avoid_group(g["group"], ids)
-                    done.append(f"{a.name}: done ({r['changed']} quality profile(s) changed).")
                 except ApiError as e:
-                    done.append(f"{a.name}: not done: {e}.")
+                    r = {"added": False, "changed": 0, "error": str(e)}
+                what = (("custom format added, " if r["added"] else "") +
+                        f"{r['changed']} quality profile(s) changed")
+                log.info("%s: avoid release group %s: %s%s", a.name, g["group"], what,
+                         f"; stopped: {r['error']}" if r["error"] else "")
+                if not r["error"]:
+                    done.append(f"{a.name}: done ({what}).")
+                elif r["added"] or r["changed"]:
+                    done.append(f"{a.name}: partly done ({what}), then: {r['error']}. Check it in Sonarr/Radarr "
+                                "(Settings > Custom Formats and Profiles).")
+                else:
+                    done.append(f"{a.name}: not done: {r['error']}.")
             return done
         run_job(self, apply, key="groups-apply", busy=(self.avoid_btn,),
                 on_done=lambda r: self._say("\n".join(r)),

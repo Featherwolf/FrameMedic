@@ -14,7 +14,7 @@ import threading
 import time
 
 from . import APP_ID, active_hours, checks, credstore, live as live_mod, paths, proc, settings as settings_mod, smart, store
-from .clients import ApiError, Arr, MediaBrowser, Plex
+from .clients import ApiError, Arr, MediaBrowser, Plex, shares_saved_key
 from .util import fmt_ts, key_of, now, quick_id
 
 log = logging.getLogger("framemedic")
@@ -2610,8 +2610,6 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
             grab = arr.find_grab(f["path"], m["parent_id"], m["item_ids"], m.get("file_id")) \
                 if hasattr(arr, "find_grab") else (
                     "legacy" if hasattr(arr, "blocklist_release_of") else "this connection can't blocklist")
-            if isinstance(grab, dict) and hasattr(arr, "grab_indexer"):
-                m = {**m, "indexer": arr.grab_indexer(grab)}
             # a first try never blocklists a pack: that would blocklist all its episodes and fetch them again
             if not strikes and isinstance(grab, dict) and hasattr(arr, "grab_has_other_items") \
                     and arr.grab_has_other_items(grab, m["parent_id"], m["item_ids"]):
@@ -2798,41 +2796,44 @@ _QUEUE_ERRORS: dict[str, str] = {}
 
 
 def release_groups(con) -> list[dict]:
-    """The release groups behind broken files FrameMedic replaced (most first): how many, which connections,
-    and the indexers they came from. Files you restored, or replacements undone, don't count."""
+    """The release groups behind broken files FrameMedic replaced (most first): how many, and which
+    connections. Files you restored, or replacements undone, don't count."""
     out: dict = {}
-    for a in con.execute("SELECT release_group, indexer, service FROM actions WHERE release_group IS NOT NULL "
+    for a in con.execute("SELECT release_group, service FROM actions WHERE release_group IS NOT NULL "
                          "AND status NOT IN ('restored','rolled_back') AND imported IS NULL"):
-        g = out.setdefault(a["release_group"].lower(), {"group": a["release_group"], "count": 0, "services": set(),
-                                                         "indexers": set()})
+        g = out.setdefault(a["release_group"].lower(), {"group": a["release_group"], "count": 0, "services": set()})
         g["count"] += 1
         if a["service"]:
             g["services"].add(a["service"])
-        if a["indexer"]:
-            g["indexers"].add(a["indexer"])
     return sorted(out.values(), key=lambda g: (-g["count"], g["group"].lower()))
 
 
 BROKEN_TAG = "framemedic-corrupt"
 
 
-def sync_broken_tags(con, ctx) -> int:
+def sync_broken_tags(con, ctx, budget=None) -> int:
     """Tag the series/movies with a broken file, or a replacement under way, "framemedic-corrupt" in Sonarr/Radarr,
     and untag the rest (arr.tag_broken, off by default: it changes their data). A connection where a file couldn't
-    be matched only gets tags added, never removed. Returns how many items changed."""
+    be matched only gets tags added, never removed; one that errors is left alone (nothing added or removed).
+    Connections to the same server are tagged together, once. Never from an imported database's results.
+    Returns how many items changed."""
     if not (ctx.cfg.get("arr") or {}).get("tag_broken", False):
         return 0
     want: dict = {}
     partial: set = set()
-    for r in con.execute("SELECT path FROM files WHERE verdict='corrupt'").fetchall():
+    down: set = set()
+    for r in con.execute("SELECT path FROM files WHERE verdict='corrupt' AND imported IS NULL").fetchall():
+        if budget is not None and budget.expired():
+            return 0                                   # (out of time: nothing half-done is sent)
         cid = settings_mod.owner_of(ctx.settings, r["path"])
         arr = ctx.arrs.get(cid) if cid else None
-        if not arr or not hasattr(arr, "set_tag"):
+        if not arr or not hasattr(arr, "set_tag") or cid in down:
             continue
         try:
             m = arr.match(r["path"])
         except ApiError:
             partial.add(cid)
+            down.add(cid)
             continue
         if m and not m.get("ambiguous"):
             want.setdefault(cid, set()).add(m["parent_id"])
@@ -2843,11 +2844,21 @@ def sync_broken_tags(con, ctx) -> int:
         want.setdefault(a["service"], set()).add(a["parent_id"])
     con.commit()
     changed = 0
+    servers: dict = {}                       # the same server added twice: one set of wanted items, sent once
     for cid, arr in ctx.arrs.items():
-        if not hasattr(arr, "set_tag"):
+        if hasattr(arr, "set_tag"):
+            servers.setdefault(str(getattr(arr, "url", cid)).rstrip("/").lower(), []).append(cid)
+    for cids in servers.values():
+        if down & set(cids):
             continue
+        arr = ctx.arrs[cids[0]]
+        keep_others = bool(partial & set(cids))
+        if keep_others:
+            log.info("%s: a broken file isn't known there, so %s is only added this time, not removed", arr.name,
+                     BROKEN_TAG)
         try:
-            changed += arr.set_tag(BROKEN_TAG, want.get(cid, set()), remove_others=cid not in partial)
+            changed += arr.set_tag(BROKEN_TAG, set().union(*(want.get(c, set()) for c in cids)),
+                                   remove_others=not keep_others)
         except ApiError as e:
             log.info("%s: couldn't update its %s tag (%s)", arr.name, BROKEN_TAG, e)
     if changed:
@@ -3037,13 +3048,19 @@ def restore_monitoring(con, ctx) -> int:
     return done
 
 
+def _kept_group(m) -> str | None:
+    """A match's release group, kept only if it shares nothing with any key saved in FrameMedic."""
+    g = m.get("release_group") if m else None
+    return g if g and not shares_saved_key(g) else None
+
+
 def _record(con, f, m, conn_id, reason, qpath, status, strike, note, item_key=None, stage=None) -> int:
     cur = con.execute(
         """INSERT INTO actions(pkey,path,service,item_key,parent_id,item_ids,file_id,label,reason,quarantine_path,
-           status,strike,created,updated,note,stage,release_group,indexer) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           status,strike,created,updated,note,stage,release_group) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (f["pkey"], f["path"], conn_id, item_key, m and m["parent_id"], json.dumps(m["item_ids"]) if m else None,
          m and m["file_id"], m and m["label"], reason, qpath, status, strike, now(), now(), note, stage,
-         m and m.get("release_group"), m and m.get("indexer")))
+         _kept_group(m)))
     con.commit()
     return cur.lastrowid
 
@@ -3497,7 +3514,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             stats["deleted_by_you"] = stats.get("deleted_by_you", 0) + delete_requested(con, ctx)["deleted"]
             if not budget.expired():
                 try:
-                    stats["tagged"] = sync_broken_tags(con, ctx)
+                    stats["tagged"] = sync_broken_tags(con, ctx, budget)
                 except Exception as e:                 # (a tag is never worth a failed scan)
                     log.info("tags not updated: %s", e)
             stats["minutes"] = round((now() - rec.t0) / 60, 1)

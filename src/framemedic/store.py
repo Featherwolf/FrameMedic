@@ -51,8 +51,8 @@ _MIGRATIONS = {
                 ("wait_reason", "TEXT"), ("wait_kind", "TEXT"), ("wait_since", "REAL"),
                 # items FrameMedic monitored to search that weren't before: unmonitored again once replaced (0.4.0)
                 ("restore_unmonitored", "TEXT"),
-                # the release group and indexer the broken file came from, when Sonarr/Radarr said (0.4.0)
-                ("release_group", "TEXT"), ("indexer", "TEXT")],
+                # the release group the broken file came from, when Sonarr/Radarr said (0.4.0)
+                ("release_group", "TEXT")],
     "junk": [("file_id", "TEXT")],
     "files": [("hash", "TEXT"), ("hash_at", "REAL"), ("hash_status", "TEXT"), ("hash_detail", "TEXT"),
               ("expected_minutes", "REAL"), ("meta_status", "TEXT"), ("meta_detail", "TEXT"),
@@ -304,7 +304,7 @@ def _repair_v16(con) -> None:
 
 
 # never copied from another database: they record what was done on this PC
-LOCAL_ONLY = {"local_deep_at", "local_deep_qid", "local_deep_fid", "local_deep_seq", "local_deep_proof", "arrival_seq",
+LOCAL_ONLY = {"release_group", "local_deep_at", "local_deep_qid", "local_deep_fid", "local_deep_seq", "local_deep_proof", "arrival_seq",
               "verified_proof", "verified_seq", "wait_reason", "wait_kind", "wait_since", "restore_unmonitored"}
 
 

@@ -105,13 +105,15 @@ _SERVICE_WORDS = {"sonarr", "radarr", "plex", "jellyfin", "emby", "api", "web", 
 
 
 def clean_name(v, secret: str = "", longest: int = 30) -> str | None:
-    """A release group or indexer name as Sonarr/Radarr sent it, kept only if it's plainly a name: letters,
-    digits and . _ - + ( ) and spaces, at most `longest` characters, nothing like a code or part of the key."""
+    """A release group or profile name as Sonarr/Radarr sent it, kept only if it's plainly a name: letters,
+    digits and . _ - + ( ) and spaces, at most `longest` characters, nothing like a code, an address or part of
+    the key."""
     if not isinstance(v, str):
         return None
     v = v.strip()
     if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ ()+-]*", v) or len(v) > longest
-            or re.search(r"[A-Za-z0-9_-]{24,}", v) or scrub_credentials(v) != v or (secret and has_key_run(v, secret))):
+            or re.search(r"[A-Za-z0-9_-]{24,}", v) or scrub_credentials(v) != v or (secret and has_key_run(v, secret))
+            or re.match(r"\d{1,3}(\.\d{1,3}){3}\b", v) or "localhost" in v.lower()):
         return None
     return v
 
@@ -192,7 +194,7 @@ def _redact(text: str, headers: dict) -> str:
 _API_WORDS = {"api", "v1", "v2", "v3", "system", "status", "config", "mediamanagement", "rootfolder", "series",
               "movie", "queue", "episode", "episodefile", "moviefile", "monitor", "editor", "command", "history",
               "failed", "identity", "library", "sections", "all", "refresh", "sessions", "emby", "info", "users",
-              "items", "virtualfolders", "blocklist", "health", "since"}
+              "items", "virtualfolders", "blocklist", "health", "since", "tag", "customformat", "qualityprofile"}
 
 
 def op_of(path: str) -> str:
@@ -626,17 +628,13 @@ class Arr:
         m["release_group"] = clean_name(m.get("release_group"), self._key)
         return m
 
-    def grab_indexer(self, grab) -> str | None:
-        """The indexer a grab came from, if it's plainly a name."""
-        d = grab.get("data") if isinstance(grab, dict) and isinstance(grab.get("data"), dict) else {}
-        return clean_name(d.get("indexer"), self._key, 60)
-
     @_readable
     def avoid_group(self, group: str, profile_ids: list | None = None) -> dict:
         """Make Sonarr/Radarr never grab a release from `group`: a custom format matching exactly that release
         group, scored AVOID_SCORE in each quality profile. With profile_ids None it only reads and says what it
         would change: {"format", "pattern", "new", "profiles": [(id, name, score now)]}. With the ids shown it
-        makes exactly those changes (only those profiles, and only where the score isn't that already)."""
+        makes exactly those changes (only those profiles, and only where the score isn't that already) and
+        returns {"format", "added", "changed", "error"}: error says what stopped it, after what was done."""
         if clean_name(group) != group:
             raise ApiError("that release group name can't be used")
         name = f"FrameMedic avoid {group}"
@@ -644,8 +642,10 @@ class Arr:
         try:
             cfs = self.call("GET", "/customformat")
         except ApiError as e:
-            raise ApiError(f"it has no custom formats ({'Sonarr v4' if self.kind == 'sonarr' else 'Radarr v3'} "
-                           "or later needed)") from e
+            if e.status == 404:
+                raise ApiError(f"it has no custom formats ({'Sonarr v4' if self.kind == 'sonarr' else 'Radarr v3'} "
+                               "or later needed)") from e
+            raise
         cf = next((c for c in (cfs if isinstance(cfs, list) else []) if isinstance(c, dict)
                    and c.get("name") == name and _ok_id(c.get("id"))), None)
         profiles = [p for p in (self.call("GET", "/qualityprofile") or []) if isinstance(p, dict) and _ok_id(p.get("id"))]
@@ -654,30 +654,36 @@ class Arr:
             return next((i.get("score") for i in (p.get("formatItems") or [])
                          if isinstance(i, dict) and cf and i.get("format") == cf["id"]), 0)
         if profile_ids is None:
+            def shown(p):
+                n = clean_name(p.get("name"), self._key, 60)
+                return n if n and not shares_saved_key(n) else f"profile {p['id']}"
             return {"format": name, "pattern": pattern, "new": cf is None,
-                    "profiles": [(p["id"], clean_name(p.get("name"), self._key, 60) or f"profile {p['id']}",
-                                  score_now(p)) for p in profiles]}
-        if cf is None:
-            cf = self.call("POST", "/customformat", {
-                "name": name, "includeCustomFormatWhenRenaming": False,
-                "specifications": [{"name": "Release group", "implementation": "ReleaseGroupSpecification",
-                                    "negate": False, "required": True,
-                                    "fields": [{"name": "value", "value": pattern}]}]})
-            if not isinstance(cf, dict) or not _ok_id(cf.get("id")):
-                raise ApiError("the custom format couldn't be made")
-        changed = 0
-        for p in profiles:
-            if p["id"] not in profile_ids or score_now(p) == AVOID_SCORE:
-                continue
-            items = [i for i in (p.get("formatItems") or []) if isinstance(i, dict)]
-            entry = next((i for i in items if i.get("format") == cf["id"]), None)
-            if entry is None:
-                items.append({"format": cf["id"], "name": name, "score": AVOID_SCORE})
-            else:
-                entry["score"] = AVOID_SCORE
-            self.call("PUT", f"/qualityprofile/{p['id']}", {**p, "formatItems": items})
-            changed += 1
-        return {"format": name, "changed": changed}
+                    "profiles": [(p["id"], shown(p), score_now(p)) for p in profiles]}
+        out = {"format": name, "added": False, "changed": 0, "error": None}
+        try:
+            if cf is None:
+                cf = self.call("POST", "/customformat", {
+                    "name": name, "includeCustomFormatWhenRenaming": False,
+                    "specifications": [{"name": "Release group", "implementation": "ReleaseGroupSpecification",
+                                        "negate": False, "required": True,
+                                        "fields": [{"name": "value", "value": pattern}]}]})
+                if not isinstance(cf, dict) or not _ok_id(cf.get("id")):
+                    raise ApiError("the custom format couldn't be made")
+                out["added"] = True
+            for p in profiles:
+                if p["id"] not in profile_ids or score_now(p) == AVOID_SCORE:
+                    continue
+                items = [i for i in (p.get("formatItems") or []) if isinstance(i, dict)]
+                entry = next((i for i in items if i.get("format") == cf["id"]), None)
+                if entry is None:
+                    items.append({"format": cf["id"], "name": name, "score": AVOID_SCORE})
+                else:
+                    entry["score"] = AVOID_SCORE
+                self.call("PUT", f"/qualityprofile/{p['id']}", {**p, "formatItems": items})
+                out["changed"] += 1
+        except ApiError as e:
+            out["error"] = str(e)
+        return out
 
     def _safe_title(self, title) -> str:
         """A series or movie title as Sonarr/Radarr sent it, made fit to store and log: text only, no control
@@ -707,15 +713,16 @@ class Arr:
                 raise ApiError("the tag couldn't be made")
         sonarr = self.kind == "sonarr"
         items = self.series() if sonarr else self.movies()
-        have = {i["id"] for i in (items if isinstance(items, list) else []) if isinstance(i, dict)
-                and _ok_id(i.get("id")) and tid in (i.get("tags") or [])}
-        add = sorted(i for i in set(ids) - have if _ok_id(i))
+        items = [i for i in (items if isinstance(items, list) else []) if isinstance(i, dict) and _ok_id(i.get("id"))]
+        have = {i["id"] for i in items if tid in (i.get("tags") or [])}
+        exists = {i["id"] for i in items}
+        add = sorted((set(ids) & exists) - have)            # (an item deleted there since isn't sent)
         rem = sorted(have - set(ids)) if remove_others else []
         path, field = ("/series/editor", "seriesIds") if sonarr else ("/movie/editor", "movieIds")
-        if add:
-            self.call("PUT", path, {field: add, "tags": [tid], "applyTags": "add"})
         if rem:
             self.call("PUT", path, {field: rem, "tags": [tid], "applyTags": "remove"})
+        if add:
+            self.call("PUT", path, {field: add, "tags": [tid], "applyTags": "add"})
         return len(add) + len(rem)
 
     @_readable

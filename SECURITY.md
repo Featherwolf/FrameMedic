@@ -32,7 +32,8 @@ FrameMedic connects only to:
   the window is showing) and what they imported (every 15 minutes by default while FrameMedic is open); each
   is optional. A replacement asks them to delete a broken file's record, blocklist its download, monitor (and
   afterwards unmonitor) the item, and search; restoring a file asks them to rescan it. If you turn it on, a
-  scan also sets the tag `framemedic-corrupt` on the items with a broken file. Avoiding a release group adds
+  scan also sets the tag `framemedic-corrupt` on items with a broken file or a replacement under way, and
+  removes it from the rest. Avoiding a release group adds
   a custom format and its quality-profile scores, only after you confirm the exact changes;
 - GitHub, for updates. The window checks `api.github.com` for new releases when it starts and every
   24 hours while it's open (scheduled scans never check). It downloads one from `github.com` (served

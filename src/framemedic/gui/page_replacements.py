@@ -401,7 +401,9 @@ class ReplacementsPage(QWidget):
 
     def show_groups(self):
         from .dialog_groups import ReleaseGroupsDialog
-        ReleaseGroupsDialog(self.get_con(), self.get_ctx(), self).exec()
+        d = ReleaseGroupsDialog(self.get_con(), self.get_ctx(), self)
+        d.exec()
+        d.deleteLater()
 
     def report_download(self):
         a = self._report_target()
