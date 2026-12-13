@@ -118,6 +118,9 @@ SPEC = {
         ("arr", "blocklist_first", "bool", "Blocklist the download a broken file came from",
          "So Sonarr/Radarr fetches a different release instead of the same one. Needs the download in its history. "
          "A repeat is always blocklisted.", None),
+        ("arr", "health_gate", "bool", "Wait while Sonarr/Radarr can't download",
+         "When its own health checks say all its indexers or download clients are unavailable, nothing is "
+         "replaced (its record would be deleted with no way to get a new copy) until a later scan.", None),
     ],
     "Report broken download": [
         ("report", "my_sites", "lines", "Your indexer and tracker sites",

@@ -400,6 +400,33 @@ class Arr:
             self._queue = {x[field] for x in recs if x.get(field)}
         return self._queue
 
+    # Sonarr/Radarr's own health checks that mean it can't fetch a new copy now (fixed text: never its message)
+    HEALTH_GATES = {"IndexerStatusCheck": "all its indexers are unavailable",
+                    "IndexerLongTermStatusCheck": "all its indexers have been unavailable for hours",
+                    "IndexerSearchCheck": "no indexer can search",
+                    "DownloadClientCheck": "it can't reach its download client",
+                    "DownloadClientStatusCheck": "all its download clients are unavailable"}
+
+    @_readable
+    def health_problem(self) -> str | None:
+        """Why Sonarr/Radarr can't fetch a new copy right now, from its own health checks, or None. Only errors
+        count (some indexers down is a warning: it can still search), and "no indexer can search" at any level.
+        Asked once per connection object (one scan)."""
+        if not hasattr(self, "_health"):
+            r = self.call("GET", "/health")
+            if not isinstance(r, list):
+                raise ApiError("its health checks couldn't be read")
+            found = ""
+            for h in r:
+                if not isinstance(h, dict) or h.get("source") not in self.HEALTH_GATES:
+                    continue
+                if h.get("type") == "error" or (h.get("source") == "IndexerSearchCheck"
+                                                and h.get("type") == "warning"):
+                    found = self.HEALTH_GATES[h["source"]]
+                    break
+            self._health = found
+        return self._health or None
+
     @_readable
     def file_record(self, file_id: int) -> dict | None:
         """The episode/movie file record by id, or None if it no longer exists (raises ApiError otherwise)."""

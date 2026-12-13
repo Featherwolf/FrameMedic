@@ -155,6 +155,94 @@ class TestBlocklistTheFirstBadDownload(_Rules):
         self.assertIn("search", [w[0] for w in self.arr.writes])
 
 
+class SickArr(GrabArr):
+    def __init__(self, files, health=None, readable=True, **kw):
+        super().__init__(files, **kw)
+        self.health, self.readable = health, readable
+
+    def health_problem(self):
+        if not self.readable:
+            raise ApiError("its health checks couldn't be read")
+        return self.health
+
+
+class TestWaitWhileSonarrCantDownload(_Rules):
+    """#4: no replacement while Sonarr/Radarr's own health checks say it can't fetch a new copy."""
+
+    def _go(self, health, readable=True, on=True):
+        self.arr = SickArr(self.files, health=health, readable=readable)
+        self.ctx.arrs = {"c1": self.arr}
+        self.ctx.cfg["arr"]["health_gate"] = on
+        self.confirm(CORRUPT)
+        return self.plan()
+
+    def test_waits_and_says_why_on_the_dashboard(self):
+        out = self._go("all its indexers are unavailable")
+        self.assertEqual(out[0]["outcome"], "deferred", out[0])
+        self.assertIn("Sonarr reports all its indexers are unavailable", out[0]["note"])
+        self.assertEqual(self.arr.writes, [])                                   # nothing moved, nothing asked
+        self.assertTrue(all(os.path.exists(f) for f in self.files))
+        waits = engine.health_waits()
+        self.assertEqual([(w["name"], w["why"]) for w in waits], [("Sonarr", "all its indexers are unavailable")])
+        s = settings.load()
+        s["mode"] = "replace"
+        from unittest import mock
+        from framemedic import advisor
+        with mock.patch.dict(os.environ):                       # (put back exactly as it was afterwards)
+            os.environ.pop("FRAMEMEDIC_DEMO", None)
+            found = advisor.findings(s, self.ctx, {"counts": {}, "files": 0}, check_task=False, held_libs=[])
+        self.assertTrue(any("Sonarr reported all its indexers are unavailable at the last scan" in f["text"]
+                            for f in found), [f["text"] for f in found])
+
+    def test_the_next_run_starts_afresh(self):
+        self._go("all its indexers are unavailable")
+        self.assertTrue(engine.health_waits())
+        out = self._go(None)
+        self.assertEqual(out[0]["outcome"], "replaced", out[0])
+        self.assertEqual(engine.health_waits(), [])
+
+    def test_off_in_settings(self):
+        out = self._go("all its indexers are unavailable", on=False)
+        self.assertEqual(out[0]["outcome"], "replaced", out[0])
+
+    def test_unreadable_health_checks_don_t_hold_it_back(self):
+        out = self._go(None, readable=False)
+        self.assertEqual(out[0]["outcome"], "replaced", out[0])
+
+
+class TestTheClientReadsItsHealthChecks(unittest.TestCase):
+    def _arr(self, reply):
+        a = clients.Arr("sonarr", "http://sonarr.invalid:8989", "k" * 32)
+        asked = []
+
+        def call(method, p, body=None, _timeout=60, **params):
+            asked.append(p)
+            return reply
+        a.call = call
+        return a, asked
+
+    def test_only_what_stops_a_new_copy(self):
+        for reply, want in (
+                ([], None),
+                ([{"source": "IndexerStatusCheck", "type": "warning", "message": "some down"}], None),
+                ([{"source": "IndexerStatusCheck", "type": "error", "message": "x"}], "all its indexers are unavailable"),
+                ([{"source": "IndexerSearchCheck", "type": "warning", "message": "x"}], "no indexer can search"),
+                ([{"source": "DownloadClientCheck", "type": "error", "message": "http://user:pw@host"}],
+                 "it can't reach its download client"),
+                ([{"source": "UpdateCheck", "type": "error", "message": "x"}], None)):
+            a, _ = self._arr(reply)
+            self.assertEqual(a.health_problem(), want, reply)
+
+    def test_asked_once_per_scan_and_an_odd_answer_is_an_error(self):
+        a, asked = self._arr([])
+        a.health_problem()
+        a.health_problem()
+        self.assertEqual(asked, ["/health"])
+        a, _ = self._arr({"not": "a list"})
+        with self.assertRaises(ApiError):
+            a.health_problem()
+
+
 class TestTheClientSaysWhichItemsWerentMonitored(unittest.TestCase):
     def _sonarr(self, eps):
         a = clients.Arr("sonarr", "http://sonarr.invalid:8989", "k" * 32)

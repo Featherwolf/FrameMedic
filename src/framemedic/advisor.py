@@ -123,6 +123,11 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True, held_libs: li
         where = f"the library folder {held[0]}" if len(held) == 1 else "the library folders " + ", ".join(held)
         add("problem", f"The quarantine folder is inside {where}, so nothing there is replaced. Choose one "
                        "outside every library.", "settings:Quarantine")
+    if s.get("mode") == "replace" and not demo:
+        from .engine import health_waits
+        for w in health_waits():          # (the latest Auto-replace run: no network here)
+            add("warning", f"{w['name']} reported {w['why']} at the last scan, so {w['count']} replacement(s) wait "
+                           "for the next one.", "connections")
     if summary.get("confirm_stuck"):
         add("warning", f"Sonarr/Radarr couldn't confirm {summary['confirm_stuck']} replacement(s) for over a day; "
                        "the Replacements page says why.", "replacements")

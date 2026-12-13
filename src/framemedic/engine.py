@@ -2085,6 +2085,9 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     if act and brake_message():
         return [{"outcome": "braked", "note": "Automatic replacement is paused by the safety brake. "
                                               "Release it on the Dashboard once you've checked."}]
+    waiting: dict = {}                    # connection -> why its replacements wait (this run only)
+    if act:
+        _save_health_waits(waiting)
     if act and cfg["smart"].get("enabled") and cfg["smart"].get("pause_replacements_if_failing"):
         bad = _failing_drive(con, ctx)
         if bad:
@@ -2161,6 +2164,14 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         if not arr:
             outcomes.append({**o, "outcome": "needs_attention",
                              "note": "no working Sonarr/Radarr connection for this library (check its API key)"})
+            continue
+        why = _health_gate(ctx, arr)
+        if why:                           # nothing is moved while it couldn't fetch a new copy; next run tries again
+            outcomes.append({**o, "outcome": "deferred", "note": f"{arr.name} reports {why}; replacements wait"})
+            if act:
+                w = waiting.setdefault(conn_id, {"name": arr.name, "why": why, "count": 0, "at": now()})
+                w["count"] += 1
+                _save_health_waits(waiting)
             continue
         try:
             m = arr.match(f["path"])
@@ -2621,6 +2632,48 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
     con.commit()
     log.warning("QUARANTINED for replacement (%s) %s -> %s; %s", m["label"], f["path"], qpath, "; ".join(note))
     return {"outcome": "replaced", "note": "; ".join(note), "action_id": aid, "strike": strikes + 1}
+
+
+def _health_gate(ctx, arr) -> str | None:
+    """Why this Sonarr/Radarr can't fetch a new copy now, from its own health checks (health_gate), or None.
+    Its checks not being readable isn't a reason: the steps that follow find out about a connection that's down."""
+    if not (ctx.cfg.get("arr") or {}).get("health_gate", True) or not hasattr(arr, "health_problem"):
+        return None
+    try:
+        return arr.health_problem()
+    except ApiError as e:
+        log.info("%s: its health checks couldn't be read (%s)", arr.name, e)
+        return None
+
+
+def _health_file() -> str:
+    return os.path.join(paths.sub("state"), "arr_health.json")
+
+
+def _save_health_waits(waiting: dict) -> None:
+    """Which connections made replacements wait in the latest Auto-replace run, for the Dashboard."""
+    try:
+        tmp = _health_file() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(waiting, fh)
+        os.replace(tmp, _health_file())
+    except OSError as e:
+        log.info("couldn't save the replacements' wait: %s", e)
+
+
+def health_waits() -> list[dict]:
+    """[{name, why, count, at}] from the latest Auto-replace run (the Dashboard's notice)."""
+    try:
+        with open(_health_file(), encoding="utf-8") as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    out = []
+    for v in d.values() if isinstance(d, dict) else []:
+        if isinstance(v, dict) and isinstance(v.get("name"), str) and v.get("why") in Arr.HEALTH_GATES.values() \
+                and isinstance(v.get("count"), int) and isinstance(v.get("at"), (int, float)):
+            out.append(v)
+    return out
 
 
 def _note_unmonitored(con, ctx, aid: int, item_key, m) -> None:

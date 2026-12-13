@@ -130,6 +130,8 @@ DEFAULTS: dict = {
         "restore_monitoring": True,
         # the download a broken file came from is blocklisted from the first replacement (always from the second)
         "blocklist_first": True,
+        # no new replacements while Sonarr/Radarr's own health checks say it can't fetch a new copy
+        "health_gate": True,
     },
     "recheck": {
         # deep-check unchanged files again after N days with new random sample points (0 = never)

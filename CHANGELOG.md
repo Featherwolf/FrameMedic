@@ -7,6 +7,8 @@
   get the new copy). Settings > Replacement > Sonarr/Radarr.
 - The download a broken file came from is blocklisted from the first replacement, so Sonarr/Radarr fetches a
   different release (an option, on by default).
+- Nothing is replaced while Sonarr/Radarr's own health checks say it can't download (all indexers or download
+  clients unavailable); the Dashboard says so, and the next scan tries again.
 
 ## 0.3.1
 
