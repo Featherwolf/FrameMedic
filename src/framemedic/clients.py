@@ -621,6 +621,19 @@ class Arr:
             return "(title withheld)"
         return t[:120]
 
+    @_readable
+    def web_page(self, parent_id: int) -> str | None:
+        """The address of the series' or movie's page in Sonarr/Radarr: your own server address plus its page name
+        (lowercase letters, digits and hyphens only). Nothing else from the answer goes into it."""
+        if not _ok_id(parent_id) or not re.match(r"https?://", self.url, re.I):
+            return None
+        what = "series" if self.kind == "sonarr" else "movie"
+        rec = self.call("GET", f"/{what}/{int(parent_id)}")
+        slug = rec.get("titleSlug") if isinstance(rec, dict) and rec.get("id") == parent_id else None
+        if not isinstance(slug, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,149}", slug):
+            return None
+        return f"{self.url}/{what}/{slug}"
+
     def blocklist_release_of(self, path: str, parent_id: int, item_ids: list[int]) -> str:
         """Mark the download that produced local `path` as failed, which blocklists it."""
         grab = self.find_grab(path, parent_id, item_ids)

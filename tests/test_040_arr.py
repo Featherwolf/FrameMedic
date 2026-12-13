@@ -799,6 +799,58 @@ class TestRenamedFilesKeepTheirResults(_HomeCase):
         con.close()
 
 
+class TestOpenInSonarrRadarr(_Rules):
+    """#9: the item's page in Sonarr/Radarr, from your own server address and a page name only."""
+
+    def _client(self, reply, kind="sonarr", url="http://sonarr.invalid:8989"):
+        a = clients.Arr(kind, url, "k" * 32)
+        a.call = lambda method, p, body=None, _timeout=60, **params: reply
+        return a
+
+    def test_only_a_plain_page_name_on_your_own_address(self):
+        self.assertEqual(self._client({"id": 4, "titleSlug": "harbor-lights"}).web_page(4),
+                         "http://sonarr.invalid:8989/series/harbor-lights")
+        self.assertEqual(self._client({"id": 9, "titleSlug": "the-clockmaker-2004"}, "radarr",
+                                      "http://radarr.invalid:7878").web_page(9),
+                         "http://radarr.invalid:7878/movie/the-clockmaker-2004")
+        for bad in ("../admin", "Harbor", "a/b", "javascript:x", "", None, "x" * 200):
+            self.assertIsNone(self._client({"id": 4, "titleSlug": bad}).web_page(4), bad)
+        self.assertIsNone(self._client({"id": 5, "titleSlug": "harbor-lights"}).web_page(4))     # another item
+        self.assertIsNone(self._client({"id": 4, "titleSlug": "x"}, url="file://host/share").web_page(4))
+
+    def test_the_lookup_says_why_it_can_t(self):
+        class PageArr(Arr):
+            def web_page(self, parent_id):
+                return f"http://sonarr.invalid:8989/series/show-{parent_id}"
+        self.ctx.arrs = {"c1": PageArr(self.files)}
+        self.assertEqual(engine.arr_page(self.ctx, path=self.files[0]),
+                         ("Sonarr", "http://sonarr.invalid:8989/series/show-1"))
+        self.assertEqual(engine.arr_page(self.ctx, service="c1", parent_id=7)[1],
+                         "http://sonarr.invalid:8989/series/show-7")
+        outside = os.path.join(tempfile.mkdtemp(prefix="fm-out-"), "x.mkv")
+        self.assertIn("isn't connected", engine.arr_page(self.ctx, path=outside))
+        self.ctx.arrs = {}
+        self.assertIn("can't be used", engine.arr_page(self.ctx, path=self.files[0]))
+
+    def test_the_replacements_button_needs_one_sonarr_radarr_item(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        from framemedic.gui.page_replacements import ReplacementsPage
+        page = ReplacementsPage(lambda: self.con, lambda: self.ctx)
+        page.act_rows = {"1": {"id": 1, "service": "c1", "parent_id": 3, "imported": None},
+                         "2": {"id": 2, "service": "c1", "parent_id": 3, "imported": 1},
+                         "3": {"id": 3, "service": None, "parent_id": None, "imported": None}}
+        for ids, ok in (({"1"}, True), ({"2"}, False), ({"3"}, False), ({"1", "3"}, False)):
+            page._selected_ids = staticmethod(lambda t, ids=ids: ids)
+            self.assertEqual(page._arr_target() is not None, ok, ids)
+        page.deleteLater()
+        app.processEvents()
+
+
 class TestTheClientSaysWhichItemsWerentMonitored(unittest.TestCase):
     def _sonarr(self, eps):
         a = clients.Arr("sonarr", "http://sonarr.invalid:8989", "k" * 32)

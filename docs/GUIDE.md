@@ -58,6 +58,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
     pauses these checks for 3 hours
   - an episode or movie FrameMedic monitored to get its new copy is unmonitored again afterwards, if it
     wasn't monitored before
+  - **Open in Sonarr/Radarr** (Files: right-click; Replacements: a button) opens the item's page there
 - **Your keys stay yours.** API keys and tokens live in Windows Credential Manager, never in a file
   or a log, and are never sent to another address if a server redirects. FrameMedic sends no
   telemetry (see [privacy](../SECURITY.md#privacy)).

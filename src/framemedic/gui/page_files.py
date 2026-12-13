@@ -290,6 +290,8 @@ class FilesPage(QWidget):
         m.addAction("Details", lambda: self.show_details(self.selected()[0]))
         m.addAction("Copy path", lambda: QGuiApplication.clipboard().setText("\n".join(r["path"] for r in self.selected())))
         m.addAction("Open folder", self.open_folder)
+        arr = m.addAction("Open in Sonarr/Radarr", lambda: self.open_in_arr(self.selected()[0]["path"]))
+        arr.setEnabled(len(self.selected()) == 1)
         m.addSeparator()
         m.addAction("Check again next run", self.recheck).setEnabled(self.btns["recheck"].isEnabled())
         now = m.addAction("Check now", lambda: self.check_now(self.selected()[0]["path"]))
@@ -385,6 +387,20 @@ class FilesPage(QWidget):
                                            "Video files (*.mkv *.mp4 *.m4v *.avi *.ts *.m2ts *.mov *.wmv *.mpg *.mpeg *.webm *.flv);;All files (*)")
         if p:
             self.check_now(p)
+
+    def open_in_arr(self, path):
+        """The series' or movie's page in Sonarr/Radarr, looked up in the background."""
+        from . import shell
+        from .worker import run_job
+        ctx = self.get_ctx()
+
+        def done(r):
+            if isinstance(r, tuple):
+                shell.open_url(r[1])
+            else:
+                info(self, "Open in Sonarr/Radarr", f"Can't open it: {r}.")
+        run_job(self, lambda: engine.arr_page(ctx, path=path), key="arr-page", on_done=done,
+                on_fail=lambda e: info(self, "Open in Sonarr/Radarr", "Can't open it: Sonarr/Radarr couldn't be asked."))
 
     def check_now(self, path):
         from .worker import run_job

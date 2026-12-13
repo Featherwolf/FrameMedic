@@ -12,6 +12,7 @@
 - After a replacement, an episode or movie that wasn't monitored is unmonitored again.
 - A file renamed or moved (by Sonarr/Radarr, another program or you) keeps its check results instead of being
   checked again; it's recognised by its content, never by its name.
+- **Open in Sonarr/Radarr** opens a file's series or movie page (Files: right-click; Replacements: a button).
 
 **Changed**
 - The download a broken file came from is now blocklisted from the first replacement (it was the second), so

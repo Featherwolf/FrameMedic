@@ -111,6 +111,11 @@ class ReplacementsPage(QWidget):
         self.report_btn.setEnabled(False)
         self.report_btn.clicked.connect(self.report_download)
         row.addWidget(self.report_btn)
+        self.arr_btn = QPushButton("Open in Sonarr/Radarr")
+        self.arr_btn.setToolTip("Open this item's page in Sonarr/Radarr")
+        self.arr_btn.setEnabled(False)
+        self.arr_btn.clicked.connect(self.open_in_arr)
+        row.addWidget(self.arr_btn)
         row.addStretch(1)
         c.lay.addLayout(row)
         self.act_rows: dict[str, dict] = {}
@@ -364,6 +369,31 @@ class ReplacementsPage(QWidget):
 
     def _acts_selected(self):
         self.report_btn.setEnabled(self._report_target() is not None)
+        self.arr_btn.setEnabled(self._arr_target() is not None)
+
+    def _arr_target(self) -> dict | None:
+        """The one selected replacement, if it belongs to a Sonarr/Radarr item (never another database's)."""
+        ids = self._selected_ids(self.acts)
+        a = self.act_rows.get(next(iter(ids))) if len(ids) == 1 else None
+        return a if a and a.get("service") and a.get("parent_id") and not a.get("imported") else None
+
+    def open_in_arr(self):
+        from .. import engine as eng
+        from . import shell
+        from .worker import run_job
+        a = self._arr_target()
+        if a is None:
+            return
+        ctx = self.get_ctx()
+
+        def done(r):
+            if isinstance(r, tuple):
+                shell.open_url(r[1])
+            else:
+                info(self, "Open in Sonarr/Radarr", f"Can't open it: {r}.")
+        run_job(self, lambda: eng.arr_page(ctx, service=a["service"], parent_id=a["parent_id"]), key="arr-page",
+                on_done=done, on_fail=lambda e: info(self, "Open in Sonarr/Radarr",
+                                                     "Can't open it: Sonarr/Radarr couldn't be asked."))
 
     def report_download(self):
         a = self._report_target()

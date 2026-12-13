@@ -2766,6 +2766,29 @@ def replacement_progress(con, ctx) -> dict[int, str]:
 _QUEUE_ERRORS: dict[str, str] = {}
 
 
+def arr_page(ctx, path: str | None = None, service: str | None = None,
+             parent_id: int | None = None) -> tuple[str, str] | str:
+    """(Sonarr/Radarr's name, the address of the item's page) for a library file, or for a replacement's item
+    (service and parent_id); otherwise why not, in a few words."""
+    if service is None:
+        service = settings_mod.owner_of(ctx.settings, path) if path else None
+        if not service:
+            return "this file's folder isn't connected to Sonarr/Radarr"
+    arr = ctx.arrs.get(service)
+    if not arr or not hasattr(arr, "web_page"):
+        return "its Sonarr/Radarr connection can't be used (see Connections)"
+    try:
+        if parent_id is None:
+            m = arr.match(path)
+            if not m or m.get("ambiguous"):
+                return f"{arr.name} doesn't list this file"
+            parent_id = m["parent_id"]
+        url = arr.web_page(parent_id)
+    except ApiError:
+        return f"{arr.name} couldn't be asked"
+    return (arr.name, url) if url else f"{arr.name} didn't give a page for it"
+
+
 def _health_gate(ctx, arr) -> str | None:
     """Why this Sonarr/Radarr can't fetch a new copy now, from its own health checks (health_gate), or None.
     Its checks not being readable isn't a reason: the steps that follow find out about a connection that's down."""

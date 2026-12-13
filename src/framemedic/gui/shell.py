@@ -16,6 +16,14 @@ def open_path(path: str) -> None:
         os.startfile(path)
 
 
+def open_url(url: str) -> None:
+    """Open a web page in the browser."""
+    if not _testing():
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl(url))
+
+
 def _explorer() -> str:
     """Explorer from Windows' own folder (asked of Windows): never one found next to FrameMedic."""
     import ctypes
