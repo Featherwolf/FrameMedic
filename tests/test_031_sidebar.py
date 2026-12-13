@@ -1,0 +1,136 @@
+"""0.3.1: nothing in the sidebar is cut off: long lines shorten (or the scan's own lines wrap), bubbles wrap to
+the room there is, the page list is never squeezed, and the status block scrolls when open groups don't fit."""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+try:
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+except ImportError:
+    QApplication = None
+
+
+_KEEP = []
+
+LONG_ROWS = [("header", "Scan"), ("item", "Next scan tomorrow 01:00 (Deep checks, then checksums)", "unknown", "t", 0),
+             ("header", "Connections")]
+for _i, _n in enumerate(["Sonarr", "Radarr", "Sonarr 4K Anime Library", "Radarr UHD Remux Collection",
+                         "Plex Media Server", "Jellyfin", "Emby", "Local folders"]):
+    LONG_ROWS.append(("item", _n, ["ok", "warn", "bad", "unknown"][_i % 4], _n, 0))
+    LONG_ROWS.append(("item", rf"\\NAS-SERVER-01\media\television\series-{_i}", "ok", "p", 1))
+LONG_ROWS.append(("header", "Drives"))
+for _i in range(11):
+    LONG_ROWS.append(("item", f"Disk {_i}: Seagate IronWolf Pro 18TB ST18000NE000", ["ok", "warn"][_i % 2], "d", 0))
+
+
+@unittest.skipIf(QApplication is None, "PySide6 not installed")
+class TestNothingInTheSidebarIsCutOff(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        self._env = {k: os.environ.get(k) for k in ("FRAMEMEDIC_HOME", "FRAMEMEDIC_DEMO")}
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-window-")
+        os.environ["FRAMEMEDIC_DEMO"] = "1"       # no network checks, no real scheduled task
+        self._avail = QSystemTrayIcon.isSystemTrayAvailable
+        QSystemTrayIcon.isSystemTrayAvailable = staticmethod(lambda: True)
+        from framemedic.gui import app as gapp, theme
+        self.gapp = gapp
+        theme.apply(self.app)
+        self._patched = {n: getattr(gapp.MainWindow, n) for n in ("first_run_hint", "background_update_check")}
+        gapp.MainWindow.first_run_hint = lambda self: None
+        gapp.MainWindow.background_update_check = lambda self, at_start=False: None
+        self._quit = QApplication.quit
+        QApplication.quit = staticmethod(lambda: None)
+
+    def tearDown(self):
+        QApplication.quit = self._quit
+        QSystemTrayIcon.isSystemTrayAvailable = self._avail
+        for n, f in self._patched.items():
+            setattr(self.gapp.MainWindow, n, f)
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def _window(self, height):
+        w = self.gapp.MainWindow()
+        self.addCleanup(self._done, w)
+        w.resize(1280, height)
+        w.show()
+        self._settle()
+        return w
+
+    def _done(self, w):
+        w.quit_app(force=True)
+        self.gapp.shutdown_window(w)
+        _KEEP.append(w)            # deleted with the application at exit, not by Python's garbage collector
+
+    def _settle(self):
+        for _ in range(30):
+            self.app.processEvents()
+
+    def _show(self, w, rows, opened):
+        sb = w.side_status
+        sb.open = set(opened)
+        sb.set_rows(rows, force=True)
+        self._settle()
+        return sb
+
+    def assertNothingCutOff(self, w):
+        from framemedic.gui import sidebar
+        nav = w.nav
+        self.assertEqual(nav.verticalScrollBar().maximum(), 0)           # every page shows, whole
+        last = nav.visualItemRect(nav.item(nav.count() - 1))
+        self.assertLessEqual(last.bottom(), nav.viewport().height())
+        sb = w.side_status
+        right = sb.contentsRect().right() + 1
+        for lb in sb.findChildren(sidebar.QLabel):
+            if lb.objectName() != "sideLine" or not lb.isVisibleTo(sb):
+                continue
+            if isinstance(lb, sidebar.ElidedLabel):
+                self.assertLessEqual(lb.fontMetrics().horizontalAdvance(lb.text()), lb.contentsRect().width(),
+                                     lb.full_text())
+                self.assertIn(lb.full_text(), [r[1] for r in sb._rows])
+            else:
+                self.assertTrue(lb.wordWrap(), lb.text())
+            self.assertLessEqual(lb.mapTo(sb, QPoint(lb.width(), 0)).x(), right, lb.text())
+        for b in sb.findChildren(sidebar.Bubble):
+            if b.isVisibleTo(sb):
+                self.assertLessEqual(b.mapTo(sb, QPoint(b.width(), 0)).x(), right)
+
+    def test_long_names_many_drives_and_a_short_window(self):
+        for height in (640, 900):
+            w = self._window(height)
+            for opened in (set(), {"Connections", "Drives"}):
+                with self.subTest(height=height, opened=sorted(opened)):
+                    sb = self._show(w, LONG_ROWS, opened)
+                    self.assertNothingCutOff(w)
+                    self.assertGreater(sb.per_row(), 1)
+                    self.assertEqual(sb.lines(), [r[1] for r in LONG_ROWS])      # nothing lost, only shortened
+            w.close()
+
+    def test_an_everyday_sidebar_needs_no_scrolling(self):
+        w = self._window(900)
+        rows = [("header", "Scan"), ("item", "Automatic scans off", "unknown", "t", 0), ("header", "Connections"),
+                ("item", "Sonarr", "ok", "s", 0), ("item", r"D:\TV", "ok", "p", 1), ("item", "Radarr", "ok", "r", 0),
+                ("header", "Drives")] + [("item", f"Disk {i}", "ok", "d", 0) for i in range(4)]
+        self._show(w, rows, {"Connections"})
+        scroll = w.side_status.parentWidget().parentWidget()                   # (its scroll area)
+        self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+        self.assertNothingCutOff(w)
+
+
+if __name__ == "__main__":
+    unittest.main()

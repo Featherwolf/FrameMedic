@@ -7,9 +7,9 @@ from __future__ import annotations
 import json
 import os
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QSize, Qt
+from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QScrollArea, QSizePolicy,
+                               QToolButton, QVBoxLayout, QWidget)
 
 COLLAPSIBLE = ("Connections", "Drives")
 
@@ -32,6 +32,36 @@ def summary_level(level: str, children: list[str]) -> str:
     if level == "unknown" or "unknown" in children:
         return "unknown"
     return level
+
+
+class ElidedLabel(QLabel):
+    """One line of text that never runs past its own edge: shortened with "..." to the room it actually has
+    (in its own, styled font), the whole text in its tooltip. Until it has been laid out it holds the whole text."""
+
+    def __init__(self, text: str, mode=Qt.ElideMiddle):
+        super().__init__(text)
+        self._full, self._mode = text, mode
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)     # takes the room it's given
+        self.setMinimumWidth(1)
+
+    def full_text(self) -> str:
+        return self._full
+
+    def _elide(self):
+        w = self.contentsRect().width()
+        if w > 0:
+            t = self.fontMetrics().elidedText(self._full, self._mode, w)
+            if t != self.text():
+                super().setText(t)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._elide()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() in (e.Type.FontChange, e.Type.StyleChange):
+            self._elide()
 
 
 class Bubble(QLabel):
@@ -71,8 +101,9 @@ class StatusBlock(QFrame):
     busy, or note (a plain line such as "None yet", always shown with its text)."""
 
     BUBBLE = 13           # bubble size in pixels
-    TEXT_W = 150          # room for a row's text next to its bubble
-    PER_ROW = 8           # bubbles per line when a group is collapsed
+    GAP = 7               # between bubbles
+    INDENT = 24           # left of a group's rows (under its caret)
+    PER_ROW = 7           # bubbles per line when a group is collapsed, until its real width is known
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -81,7 +112,21 @@ class StatusBlock(QFrame):
         self.lay.setContentsMargins(8, 6, 8, 6)
         self.lay.setSpacing(3)
         self._rows: list = []
+        self._per_row = 0             # bubbles per line the collapsed groups were built with
         self.open = load_open()
+
+    def per_row(self) -> int:
+        """As many bubbles per line as fit the block's actual width (the sidebar's scroll bar takes some)."""
+        m = self.lay.contentsMargins()
+        w = self.contentsRect().width() - m.left() - m.right() - self.INDENT
+        if w <= 0:
+            return self.PER_ROW
+        return max(1, (w + self.GAP) // (self.BUBBLE + self.GAP))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self._per_row and self.per_row() != self._per_row:
+            self._rebuild()
 
     # ---- building
     def set_rows(self, rows: list[tuple], force: bool = False):
@@ -110,6 +155,7 @@ class StatusBlock(QFrame):
             if w:
                 w.hide()
                 w.deleteLater()
+        self._per_row = 0
         for i, g in enumerate(self._groups()):
             collapsible = g["title"] in COLLAPSIBLE
             is_open = g["title"] in self.open
@@ -122,10 +168,11 @@ class StatusBlock(QFrame):
                 if items:
                     self.lay.addWidget(self._bubbles(items))
                 continue
-            for e in items:
-                self.lay.addWidget(self._line(e["text"], e["level"], e["tip"], 0))
+            for e in items:       # (the scan's own lines wrap; names and folders are shortened, whole in the tooltip)
+                self.lay.addWidget(self._line(e["text"], e["level"], e["tip"], 0, wrap=not collapsible))
                 for text, level, tip in e["children"]:
                     self.lay.addWidget(self._line(text, level, tip, 1))
+        self.updateGeometry()
 
     def _header(self, title: str, collapsible: bool, is_open: bool, top: bool) -> QWidget:
         w = QWidget()
@@ -156,27 +203,31 @@ class StatusBlock(QFrame):
     def _bubbles(self, entries: list[dict]) -> QWidget:
         w = QWidget()
         grid = QGridLayout(w)
-        grid.setContentsMargins(24, 2, 0, 2)
-        grid.setHorizontalSpacing(7)
-        grid.setVerticalSpacing(7)
+        grid.setContentsMargins(self.INDENT, 2, 0, 2)
+        grid.setHorizontalSpacing(self.GAP)
+        grid.setVerticalSpacing(self.GAP)
+        n = self._per_row = self.per_row()
         for i, e in enumerate(entries):
             kids = [c[1] for c in e["children"]]
             lvl = summary_level(e["level"], kids)
             tip = e["tip"] + "".join(f"\n    {c[2]}" for c in e["children"])
-            grid.addWidget(Bubble(lvl, self.BUBBLE, tip), i // self.PER_ROW, i % self.PER_ROW)
-        grid.setColumnStretch(self.PER_ROW, 1)
+            grid.addWidget(Bubble(lvl, self.BUBBLE, tip), i // n, i % n)
+        grid.setColumnStretch(n, 1)
         return w
 
-    def _line(self, text: str, level: str, tip: str, indent: int) -> QWidget:
+    def _line(self, text: str, level: str, tip: str, indent: int, wrap: bool = False) -> QWidget:
         w = QWidget()
         h = QHBoxLayout(w)
-        h.setContentsMargins(24 + 16 * indent, 0, 0, 0)
-        h.setSpacing(7)
-        h.addWidget(Bubble(level, self.BUBBLE - 2 * indent), 0, Qt.AlignVCenter)
-        lb = QLabel()
+        h.setContentsMargins(self.INDENT + 16 * indent, 0, 0, 0)
+        h.setSpacing(self.GAP)
+        h.addWidget(Bubble(level, self.BUBBLE - 2 * indent), 0, Qt.AlignTop if wrap else Qt.AlignVCenter)
+        if wrap:
+            lb = QLabel(text)
+            lb.setWordWrap(True)
+            lb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        else:
+            lb = ElidedLabel(text)
         lb.setObjectName("sideLine")
-        fm = QFontMetrics(lb.font())
-        lb.setText(fm.elidedText(text, Qt.ElideMiddle, self.TEXT_W - 16 * indent))
         lb.setToolTip(tip or text)
         h.addWidget(lb, 1)
         return w
@@ -199,3 +250,67 @@ class StatusBlock(QFrame):
             return []
         return [summary_level(e["level"], [c[1] for c in e["children"]]) for e in g["entries"]
                 if e["level"] != "note"]
+
+
+class FitScroll(QScrollArea):
+    """Holds the status block: as tall as its content when there's room, scrolling when there isn't, so the
+    page list above it is never squeezed. Never scrolls sideways (lines shorten or wrap instead)."""
+
+    MIN_H = 64
+
+    def __init__(self, inner: QWidget):
+        super().__init__()
+        self.setObjectName("sideScroll")
+        self.setWidget(inner)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        inner.installEventFilter(self)
+
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.LayoutRequest:
+            self.updateGeometry()
+        return False
+
+    def _content_h(self) -> int:
+        w = self.widget()
+        vw = self.viewport().width()
+        h = w.heightForWidth(vw) if vw > 0 and w.hasHeightForWidth() else -1
+        return h if h > 0 else w.sizeHint().height()
+
+    def sizeHint(self) -> QSize:
+        return QSize(super().sizeHint().width(), self._content_h() + 2 * self.frameWidth())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(super().minimumSizeHint().width(), min(self.sizeHint().height(), self.MIN_H))
+
+
+class NavList(QListWidget):
+    """The page list: exactly as tall as its pages, never squeezed (the status block below scrolls instead)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._overhead = None          # its height outside the rows (padding, frame), measured once laid out
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+    def _content_h(self) -> int:
+        rows = sum(max(self.sizeHintForRow(i), 0) for i in range(self.count()))
+        if self._overhead is None:
+            m = self.contentsMargins()
+            return rows + m.top() + m.bottom() + 2 * self.frameWidth() + 2
+        return rows + self._overhead
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        vh = self.viewport().height()
+        if vh > 0 and self.height() - vh + 2 != self._overhead:
+            self._overhead = self.height() - vh + 2
+            self.updateGeometry()
+
+    def sizeHint(self) -> QSize:
+        return QSize(super().sizeHint().width(), self._content_h())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(super().minimumSizeHint().width(), self._content_h())

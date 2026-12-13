@@ -7,7 +7,7 @@ import sys
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, QListWidget, QMainWindow, QMenu,
+from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu,
                                QProgressBar, QPushButton, QStackedWidget, QStatusBar, QVBoxLayout, QWidget,
                                QDialog, QDialogButtonBox, QPlainTextEdit)
 
@@ -62,7 +62,8 @@ class MainWindow(QMainWindow):
         bl.addWidget(logo)
         bl.addWidget(brand, 1)
         sl.addWidget(bb)
-        self.nav = QListWidget()
+        from .sidebar import NavList
+        self.nav = NavList()
         self.nav.setObjectName("nav")
         from . import theme as _theme
         from .widgets import NavDelegate
@@ -71,12 +72,13 @@ class MainWindow(QMainWindow):
             self.nav.addItem(label)
         self.nav.addItem("About")
         self.nav.currentRowChanged.connect(self.show_page)
-        sl.addWidget(self.nav, 1)
-        from .sidebar import StatusBlock
+        sl.addWidget(self.nav)
+        sl.addStretch(1)
+        from .sidebar import FitScroll, StatusBlock
         self.side_status = StatusBlock()          # at a glance: the run, the connections, the drives
         box = QVBoxLayout()
         box.setContentsMargins(10, 0, 10, 6)
-        box.addWidget(self.side_status)
+        box.addWidget(FitScroll(self.side_status))      # scrolls when open groups don't fit (the pages never do)
         sl.addLayout(box)
         self.findings: list[dict] = []
         self.lib_status: dict[str, bool] = {}     # library folder -> reachable (checked in the background)

@@ -11,6 +11,8 @@
 - The Replacements page says why an item is waiting or its quarantined original is kept; the sidebar flags a
   replacement Sonarr/Radarr couldn't confirm for a day.
 - Files paused by imported history say so (*Replace on next run* goes ahead).
+- Nothing in the sidebar is cut off: long names shorten (whole in the tooltip), and the status block scrolls
+  instead of squeezing the page list.
 
 ## 0.3.0
 
