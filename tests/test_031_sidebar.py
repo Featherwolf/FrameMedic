@@ -156,10 +156,13 @@ class TestNothingInTheSidebarIsCutOff(unittest.TestCase):
                           (f"k{i}", f"Harbor Lights S01E0{i + 1}"))
         w.con.commit()
         ids = [r[0] for r in w.con.execute("SELECT id FROM actions ORDER BY id")]
-        w.queue_progress = {ids[0]: "downloading 42%, about 12 min left", ids[1]: "import blocked (see Sonarr's queue)",
-                            ids[2]: "queued", ids[3]: "queued", ids[4]: "queued"}
-        w.update_glance()
-        self._settle()
+        from unittest import mock
+        with mock.patch.object(w, "refresh_queue", lambda: None):          # (the window's own refresh waits)
+            w.queue_progress = {ids[0]: "downloading 42%, about 12 min left",
+                                ids[1]: "import blocked (see Sonarr's queue)", ids[2]: "queued", ids[3]: "queued",
+                                ids[4]: "queued"}
+            w.update_glance()
+            self._settle()
         lines = w.side_status.lines()
         self.assertIn("Replacements", lines)
         self.assertIn("Harbor Lights S01E01: downloading 42%, about 12 min left", lines)
