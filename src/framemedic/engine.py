@@ -2634,6 +2634,53 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
     return {"outcome": "replaced", "note": "; ".join(note), "action_id": aid, "strike": strikes + 1}
 
 
+def progress_text(p: dict, arr_name: str) -> str:
+    """One queue entry as a short line: "downloading 42%, about 12 min left", "import blocked (see Sonarr's
+    queue)"."""
+    state = p.get("state") or "downloading"
+    if state in ("import blocked", "download failed", "downloading, with a warning", "download client unavailable"):
+        return f"{state} (see {arr_name}'s queue)"
+    if state != "downloading":
+        return state
+    bits = [f"downloading {p['percent']}%" if isinstance(p.get("percent"), int) else "downloading"]
+    left = p.get("left")
+    if isinstance(left, int) and left > 0:
+        bits.append(f"about {left // 3600} h {left % 3600 // 60} min left" if left >= 3600
+                    else f"about {max(1, left // 60)} min left")
+    return ", ".join(bits)
+
+
+def replacement_progress(con, ctx) -> dict[int, str]:
+    """{action id: how its download is getting on} for replacements waiting for their new copy, read from each
+    Sonarr/Radarr's download queue now (queue_progress). Read only; a connection that can't be read is left
+    out."""
+    if not (ctx.cfg.get("arr") or {}).get("queue_progress", True):
+        return {}
+    by: dict[str, list] = {}
+    for a in con.execute("SELECT id, service, item_ids FROM actions WHERE status='pending' AND imported IS NULL "
+                         "AND service IS NOT NULL").fetchall():
+        by.setdefault(a["service"], []).append(a)
+    con.commit()
+    out = {}
+    for svc, acts in by.items():
+        arr = ctx.arrs.get(svc)
+        if not arr or not hasattr(arr, "queue_progress"):
+            continue
+        try:
+            q = arr.queue_progress()
+        except ApiError as e:
+            log.info("%s: its download queue couldn't be read (%s)", arr.name, e)
+            continue
+        for a in acts:
+            try:
+                ids = [i for i in json.loads(a["item_ids"] or "[]") if isinstance(i, int)]
+            except ValueError:
+                ids = []
+            p = next((q[i] for i in ids if i in q), None)
+            out[a["id"]] = progress_text(p, arr.name) if p else "nothing downloading yet"
+    return out
+
+
 def _health_gate(ctx, arr) -> str | None:
     """Why this Sonarr/Radarr can't fetch a new copy now, from its own health checks (health_gate), or None.
     Its checks not being readable isn't a reason: the steps that follow find out about a connection that's down."""

@@ -149,6 +149,23 @@ class TestNothingInTheSidebarIsCutOff(unittest.TestCase):
         w.refresh_findings()                                              # (what a queued signal could start)
         self.assertFalse(any(t.isRunning() for t in w.findChildren(QThread)))
 
+    def test_replacements_downloading_are_listed(self):
+        w = self._window(700)
+        for i in range(5):
+            w.con.execute("INSERT INTO actions(pkey, label, status, created, updated) VALUES(?, ?, 'pending', 1, 1)",
+                          (f"k{i}", f"Harbor Lights S01E0{i + 1}"))
+        w.con.commit()
+        ids = [r[0] for r in w.con.execute("SELECT id FROM actions ORDER BY id")]
+        w.queue_progress = {ids[0]: "downloading 42%, about 12 min left", ids[1]: "import blocked (see Sonarr's queue)",
+                            ids[2]: "queued", ids[3]: "queued", ids[4]: "queued"}
+        w.update_glance()
+        self._settle()
+        lines = w.side_status.lines()
+        self.assertIn("Replacements", lines)
+        self.assertIn("Harbor Lights S01E01: downloading 42%, about 12 min left", lines)
+        self.assertIn("and 2 more (see Replacements)", lines)
+        self.assertNothingCutOff(w)
+
     def test_an_everyday_sidebar_needs_no_scrolling(self):
         w = self._window(900)
         rows = [("header", "Scan"), ("item", "Automatic scans off", "unknown", "t", 0), ("header", "Connections"),

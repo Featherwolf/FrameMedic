@@ -380,25 +380,47 @@ class Arr:
             self._movies = self.call("GET", "/movie")
         return self._movies
 
+    def _queue_records(self) -> list[dict]:
+        recs, page = [], 1
+        while True:
+            r = self.call("GET", "/queue", page=page, pageSize=500)
+            # a page must be a page: its records and its count; anything else isn't "nothing queued"
+            if not isinstance(r, dict) or not isinstance(r.get("records"), list) \
+                    or not isinstance(r.get("totalRecords"), int) or isinstance(r.get("totalRecords"), bool) \
+                    or any(not isinstance(x, dict) for x in r["records"]):
+                raise ApiError("the download queue's answer couldn't be read")
+            recs += r["records"]
+            if page * 500 >= r["totalRecords"] or not r["records"]:
+                break
+            page += 1
+        return recs
+
     @_readable
     def queued_ids(self) -> set[int]:
         """episodeIds (sonarr) or movieIds (radarr) with something in the download queue."""
         if self._queue is None:
-            recs, page = [], 1
-            while True:
-                r = self.call("GET", "/queue", page=page, pageSize=500)
-                # a page must be a page: its records and its count; anything else isn't "nothing queued"
-                if not isinstance(r, dict) or not isinstance(r.get("records"), list) \
-                        or not isinstance(r.get("totalRecords"), int) or isinstance(r.get("totalRecords"), bool) \
-                        or any(not isinstance(x, dict) for x in r["records"]):
-                    raise ApiError("the download queue's answer couldn't be read")
-                recs += r["records"]
-                if page * 500 >= r["totalRecords"] or not r["records"]:
-                    break
-                page += 1
             field = "episodeId" if self.kind == "sonarr" else "movieId"
-            self._queue = {x[field] for x in recs if x.get(field)}
+            self._queue = {x[field] for x in self._queue_records() if x.get(field)}
         return self._queue
+
+    @_readable
+    def queue_progress(self) -> dict[int, dict]:
+        """{episode or movie id: {"state", "percent", "left"}} from the download queue, read now (never cached):
+        Sonarr/Radarr's own state words mapped to fixed text, and numbers. A release name, a status message or
+        anything else in the queue is never kept: it can carry any text."""
+        field = "episodeId" if self.kind == "sonarr" else "movieId"
+        out = {}
+        for r in self._queue_records():
+            i = r.get(field)
+            if not _ok_id(i):
+                continue
+            size, left = r.get("size"), r.get("sizeleft")
+            pct = None
+            if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (size, left)) and size > 0 \
+                    and 0 <= left <= size:
+                pct = int(round(100 * (size - left) / size))
+            out[i] = {"state": queue_state(r), "percent": pct, "left": _duration_s(r.get("timeleft"))}
+        return out
 
     # Sonarr/Radarr's own health checks that mean it can't fetch a new copy now (fixed text: never its message)
     HEALTH_GATES = {"IndexerStatusCheck": "all its indexers are unavailable",
@@ -623,6 +645,37 @@ class Arr:
         return {"title": "" if has_key_run(title, self._key) or shares_saved_key(title) else title,
                 "indexer": indexer,
                 "site": None if (site is None or has_key_run(site, self._key)) else site}
+
+
+def queue_state(r: dict) -> str:
+    """A download queue entry's state as fixed text, from Sonarr/Radarr's own state words."""
+    tracked, status = r.get("trackedDownloadState"), r.get("status")
+    if tracked == "importBlocked":
+        return "import blocked"
+    if tracked == "importPending" or status == "completed":
+        return "waiting to import"
+    if tracked == "importing":
+        return "importing"
+    if tracked in ("failedPending", "failed") or status == "failed":
+        return "download failed"
+    if status == "paused":
+        return "paused"
+    if status in ("queued", "delay"):
+        return "queued"
+    if status == "downloadClientUnavailable":
+        return "download client unavailable"
+    if status == "warning" or r.get("trackedDownloadStatus") in ("warning", "error"):
+        return "downloading, with a warning"
+    return "downloading"
+
+
+def _duration_s(v) -> int | None:
+    """Seconds from a time left such as "01:02:03" or "1.02:03:04" (days.hours), or None."""
+    m = re.fullmatch(r"(?:(\d{1,4})\.)?(\d{1,2}):(\d{2}):(\d{2})(?:\.\d+)?", v) if isinstance(v, str) else None
+    if not m:
+        return None
+    d, h, mi, s = (int(x or 0) for x in m.groups())
+    return ((d * 24 + h) * 60 + mi) * 60 + s
 
 
 class Plex:

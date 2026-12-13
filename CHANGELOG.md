@@ -9,6 +9,8 @@
   different release (an option, on by default).
 - Nothing is replaced while Sonarr/Radarr's own health checks say it can't download (all indexers or download
   clients unavailable); the Dashboard says so, and the next scan tries again.
+- Replacements show how their download is getting on (progress, time left, a blocked import), on the
+  Replacements page and in the sidebar.
 
 ## 0.3.1
 

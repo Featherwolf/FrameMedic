@@ -132,6 +132,8 @@ DEFAULTS: dict = {
         "blocklist_first": True,
         # no new replacements while Sonarr/Radarr's own health checks say it can't fetch a new copy
         "health_gate": True,
+        # show how each replacement's download is getting on (read from the download queue)
+        "queue_progress": True,
     },
     "recheck": {
         # deep-check unchanged files again after N days with new random sample points (0 = never)

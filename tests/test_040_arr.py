@@ -243,6 +243,108 @@ class TestTheClientReadsItsHealthChecks(unittest.TestCase):
             a.health_problem()
 
 
+class TestDownloadProgress(unittest.TestCase):
+    """#2: how each replacement's download is getting on, from the download queue (read only)."""
+
+    def _arr(self, records):
+        a = clients.Arr("sonarr", "http://sonarr.invalid:8989", "k" * 32)
+        a.call = lambda method, p, body=None, _timeout=60, **params: {"records": records,
+                                                                        "totalRecords": len(records)}
+        return a
+
+    def test_numbers_and_state_words_only(self):
+        a = self._arr([{"episodeId": 7, "size": 1000, "sizeleft": 250, "timeleft": "00:12:30", "status": "downloading",
+                        "title": "Some.Release-GRP", "statusMessages": [{"messages": ["http://user:pw@x"]}]},
+                       {"episodeId": 8, "trackedDownloadState": "importBlocked", "status": "completed"},
+                       {"episodeId": "x", "size": 1}])
+        q = a.queue_progress()
+        self.assertEqual(q, {7: {"state": "downloading", "percent": 75, "left": 750},
+                             8: {"state": "import blocked", "percent": None, "left": None}})
+        self.assertNotIn("Release", repr(q))
+        self.assertNotIn("user", repr(q))
+
+    def test_read_afresh_each_time(self):
+        a = self._arr([])
+        a.queue_progress()
+        a.call = lambda *x, **k: {"records": [{"episodeId": 9, "status": "paused"}], "totalRecords": 1}
+        self.assertEqual(a.queue_progress()[9]["state"], "paused")
+
+    def test_states_and_times(self):
+        st = clients.queue_state
+        self.assertEqual(st({"status": "queued"}), "queued")
+        self.assertEqual(st({"status": "warning"}), "downloading, with a warning")
+        self.assertEqual(st({"status": "failed"}), "download failed")
+        self.assertEqual(st({"status": "downloadClientUnavailable"}), "download client unavailable")
+        self.assertEqual(st({"trackedDownloadState": "importPending"}), "waiting to import")
+        d = clients._duration_s
+        self.assertEqual((d("01:02:03"), d("1.00:00:05"), d("nonsense"), d(None)), (3723, 86405, None, None))
+
+    def test_lines(self):
+        t = engine.progress_text
+        self.assertEqual(t({"state": "downloading", "percent": 42, "left": 720}, "Sonarr"),
+                         "downloading 42%, about 12 min left")
+        self.assertEqual(t({"state": "downloading", "percent": 5, "left": 7500}, "Sonarr"),
+                         "downloading 5%, about 2 h 5 min left")
+        self.assertEqual(t({"state": "import blocked"}, "Sonarr"), "import blocked (see Sonarr's queue)")
+        self.assertEqual(t({"state": "queued"}, "Radarr"), "queued")
+
+
+class QueueArr(GrabArr):
+    def __init__(self, files, queue=None, readable=True, **kw):
+        super().__init__(files, **kw)
+        self.queue, self.readable = queue or {}, readable
+
+    def queue_progress(self):
+        if not self.readable:
+            raise ApiError("couldn't be read")
+        return self.queue
+
+
+class TestProgressOfOpenReplacements(_Rules):
+    def _pending(self):
+        self.arr = QueueArr(self.files)
+        self.ctx.arrs = {"c1": self.arr}
+        self.confirm(CORRUPT)
+        out = self.plan()
+        self.assertEqual(out[0]["outcome"], "replaced", out[0])
+        a = self.con.execute("SELECT * FROM actions WHERE id=?", (out[0]["action_id"],)).fetchone()
+        return a, json.loads(a["item_ids"])[0]
+
+    def test_each_waiting_replacement_gets_a_line(self):
+        a, item = self._pending()
+        self.assertEqual(engine.replacement_progress(self.con, self.ctx), {a["id"]: "nothing downloading yet"})
+        self.arr.queue = {item: {"state": "downloading", "percent": 10, "left": 60}}
+        self.assertEqual(engine.replacement_progress(self.con, self.ctx),
+                         {a["id"]: "downloading 10%, about 1 min left"})
+        self.arr.readable = False
+        self.assertEqual(engine.replacement_progress(self.con, self.ctx), {})
+        self.ctx.cfg["arr"]["queue_progress"] = False
+        self.arr.readable = True
+        self.assertEqual(engine.replacement_progress(self.con, self.ctx), {})
+
+    def test_the_replacements_page_updates_in_place(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        from framemedic.gui.page_replacements import ReplacementsPage
+        a, _item = self._pending()
+        page = ReplacementsPage(lambda: self.con, lambda: self.ctx)
+        page.reload()
+        rows = page.acts.rowCount()
+        first = page.acts.item(0, 2)
+        page.set_progress({a["id"]: "downloading 50%"})
+        self.assertEqual(page.acts.rowCount(), rows)
+        self.assertIs(page.acts.item(0, 2), first)                      # the same cell, changed in place
+        self.assertIn("downloading 50%", first.text())
+        qcells = [page.q.item(r, 3).text() for r in range(page.q.rowCount())]
+        self.assertIn("downloading 50%", qcells)
+        page.deleteLater()
+        app.processEvents()
+
+
 class TestTheClientSaysWhichItemsWerentMonitored(unittest.TestCase):
     def _sonarr(self, eps):
         a = clients.Arr("sonarr", "http://sonarr.invalid:8989", "k" * 32)

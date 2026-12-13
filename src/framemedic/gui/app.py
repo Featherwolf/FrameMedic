@@ -83,6 +83,7 @@ class MainWindow(QMainWindow):
         self.findings: list[dict] = []
         self.lib_status: dict[str, bool] = {}     # library folder -> reachable (checked in the background)
         self.quarantine_held = False               # a library folder holds the quarantine folder (background)
+        self.queue_progress: dict[int, str] = {}   # replacement -> how its download is getting on (background)
         self._run_text = ""
         self._glance_at = 0.0
         sup = QPushButton("\u2665  Support FrameMedic")
@@ -840,6 +841,24 @@ class MainWindow(QMainWindow):
             else:
                 rows.append(("item", "Automatic scans off", "unknown", "Turn them on in Settings > Schedule", 0))
 
+        prog = getattr(self, "queue_progress", None) or {}
+        if prog:                                   # replacements waiting for their new copy, and how it's going
+            rows.append(("header", "Replacements"))
+            try:
+                ids = sorted(prog)[:3]
+                labels = {a["id"]: a["label"] or os.path.basename(a["path"] or "") for a in self.con.execute(
+                    f"SELECT id, label, path FROM actions WHERE id IN ({','.join('?' * len(ids))})", ids)}
+            except Exception:
+                labels = {}
+            for aid in sorted(prog)[:3]:
+                text = prog[aid]
+                level = ("warn" if "see " in text else "busy" if text.startswith(("downloading", "importing"))
+                         else "unknown")
+                line = f"{labels.get(aid) or f'#{aid}'}: {text}"
+                rows.append(("item", line, level, line, 0))
+            if len(prog) > 3:
+                rows.append(("item", f"and {len(prog) - 3} more (see Replacements)", "note", "", 0))
+
         s = settings_mod.load()
         demo = getattr(self, "_demo", False)
         conns = sorted((c for c in s["connections"] if c.get("enabled", True)),
@@ -919,6 +938,38 @@ class MainWindow(QMainWindow):
         run_job(self, work, key="findings", on_done=self._set_findings,
                 on_fail=lambda e: engine.log.info("setup check: %s", e))
 
+    def refresh_queue(self):
+        """How the replacements' downloads are getting on, read from Sonarr/Radarr's queues in the background,
+        and only while some replacement is waiting for its new copy."""
+        from .worker import run_job
+        try:
+            on = settings_mod.load()["arr"].get("queue_progress", True)
+            waiting = on and not self._demo and self.con.execute(
+                "SELECT 1 FROM actions WHERE status='pending' AND imported IS NULL LIMIT 1").fetchone()
+        except Exception:
+            return
+        if not waiting:
+            self._set_queue({})
+            return
+        ctx = self.ctx()
+
+        def work():
+            from .. import store
+            con = store.connect()
+            try:
+                return engine.replacement_progress(con, ctx)
+            finally:
+                con.close()
+        run_job(self, work, key="queue", on_done=self._set_queue,
+                on_fail=lambda e: engine.log.info("download queue: %s", e))
+
+    def _set_queue(self, d: dict):
+        if d == self.queue_progress:
+            return
+        self.queue_progress = dict(d)
+        self.update_glance()
+        self.pages["replacements"].set_progress(self.queue_progress)
+
     def _set_findings(self, result):
         """The Setup check's results show as dashboard notices (problems, warnings, tips); the library
         reachability it measured feeds the sidebar."""
@@ -956,6 +1007,7 @@ class MainWindow(QMainWindow):
         except Exception as e:
             engine.log.info("sidebar status: %s", e)
         self.refresh_findings()
+        self.refresh_queue()
         # a run in another process (the nightly task) changes things underneath the open page: keep it current
         if not (self.worker and self.worker.isRunning()) and engine.run_active():
             i = self.stack.currentIndex()

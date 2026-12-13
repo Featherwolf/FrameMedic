@@ -70,6 +70,7 @@ class ReplacementsPage(QWidget):
     def __init__(self, get_con, get_ctx, parent=None):
         super().__init__(parent)
         self.get_con, self.get_ctx = get_con, get_ctx
+        self.progress: dict[int, str] = {}        # replacement -> how its download is getting on (from the window)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 20, 24, 16)
         lay.setSpacing(10)
@@ -212,7 +213,7 @@ class ReplacementsPage(QWidget):
         for a in rows:
             i = self.acts.rowCount()
             self.acts.insertRow(i)
-            vals = [str(a["id"]), a["label"] or os.path.basename(a["path"] or ""), status_text(a),
+            vals = [str(a["id"]), a["label"] or os.path.basename(a["path"] or ""), self._status_cell(a),
                     fmt_ts(a["created"]), (a["reason"] or "")[:200], note_text(a)]
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(v)
@@ -232,9 +233,7 @@ class ReplacementsPage(QWidget):
             tick.setCheckState(Qt.Checked if x["id"] in self.ticked else Qt.Unchecked)
             tick.setData(Qt.UserRole, x["id"])
             self.q.setItem(i, 0, tick)
-            state = "deleting soon" if x.get("delete_requested") else REPLACEMENT_STATE.get(x["status"], x["status"])
-            if wait_shown(x) and not x.get("delete_requested"):
-                state = ("downloaded" if x["status"] == "replaced" else state) + ". " + x["wait_reason"]
+            state = self._replacement_cell(x)
             for j, v in enumerate([str(x["id"]), x["label"] or os.path.basename(x["path"]), state, fmt_ts(x["created"]),
                                    human_size(x["size"]), x["quarantine_path"]], start=1):
                 it = QTableWidgetItem(v)
@@ -244,6 +243,43 @@ class ReplacementsPage(QWidget):
         self._q_update()
         self.qinfo.setText(f"{len(q)} files, {human_size(sum(x['size'] for x in q))}. Restore puts a file back where "
                            "it was; Ready to delete removes it for good now instead of after the quarantine period.")
+
+    # ---- how each replacement's download is getting on (read in the background by the window)
+    def _status_cell(self, a) -> str:
+        t = status_text(a)
+        p = self.progress.get(a["id"]) if a["status"] == "pending" else None
+        return f"{t}: {p}" if p else t
+
+    def _replacement_cell(self, x) -> str:
+        if x.get("delete_requested"):
+            return "deleting soon"
+        state = REPLACEMENT_STATE.get(x["status"], x["status"])
+        if x["status"] == "pending" and self.progress.get(x["id"]):
+            return self.progress[x["id"]]
+        if wait_shown(x):
+            state = ("downloaded" if x["status"] == "replaced" else state) + ". " + x["wait_reason"]
+        return state
+
+    def set_progress(self, d: dict):
+        """New download progress: only the cells that show it change (the lists aren't rebuilt, so neither
+        scrolling nor selection moves)."""
+        self.progress = dict(d)
+        for r in range(self.acts.rowCount()):
+            it = self.acts.item(r, 0)
+            a = self.act_rows.get(it.text()) if it else None
+            cell = self.acts.item(r, 2)
+            if a and cell and cell.text() != (t := self._status_cell(a)):
+                cell.setText(t)
+                cell.setToolTip(t)
+        for r in range(self.q.rowCount()):
+            it = self.q.item(r, 0)
+            x = getattr(self, "q_rows", {}).get(it.data(Qt.UserRole)) if it else None
+            cell = self.q.item(r, 3)
+            if x and cell and cell.text() != (t := self._replacement_cell(x)):
+                self.q.blockSignals(True)
+                cell.setText(t)
+                cell.setToolTip(t)
+                self.q.blockSignals(False)
 
     # ---- ticking quarantined files
     def _q_ticked(self, item):

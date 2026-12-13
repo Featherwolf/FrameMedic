@@ -121,6 +121,9 @@ SPEC = {
         ("arr", "health_gate", "bool", "Wait while Sonarr/Radarr can't download",
          "When its own health checks say all its indexers or download clients are unavailable, nothing is "
          "replaced (its record would be deleted with no way to get a new copy) until a later scan.", None),
+        ("arr", "queue_progress", "bool", "Show how replacements are downloading",
+         "Reads Sonarr/Radarr's download queue while a replacement waits for its new copy: progress, time left, "
+         "and when an import is blocked. Shown on Replacements and in the sidebar.", None),
     ],
     "Report broken download": [
         ("report", "my_sites", "lines", "Your indexer and tracker sites",
