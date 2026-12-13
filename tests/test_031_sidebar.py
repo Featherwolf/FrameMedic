@@ -121,6 +121,24 @@ class TestNothingInTheSidebarIsCutOff(unittest.TestCase):
                     self.assertEqual(sb.lines(), [r[1] for r in LONG_ROWS])      # nothing lost, only shortened
             w.close()
 
+    def test_the_window_keeps_its_size_when_stop_appears(self):
+        w = self._window(640)
+        self._show(w, LONG_ROWS, set())
+        before = w.minimumSizeHint().height()
+        w.stop_btn.show()
+        self._settle()
+        self.assertLessEqual(w.minimumSizeHint().height(), before)
+        self.assertNothingCutOff(w)
+        w.stop_btn.hide()
+
+    def test_the_real_scheduled_task_is_never_asked_in_demo_mode(self):
+        from unittest import mock
+        from framemedic import advisor, scheduler
+        advisor._task_cache.update(at=0, value=None)
+        with mock.patch.object(scheduler, "status", side_effect=AssertionError("asked the real task")):
+            self.assertTrue(advisor._task_status()["installed"])
+        advisor._task_cache.update(at=0, value=None)
+
     def test_an_everyday_sidebar_needs_no_scrolling(self):
         w = self._window(900)
         rows = [("header", "Scan"), ("item", "Automatic scans off", "unknown", "t", 0), ("header", "Connections"),

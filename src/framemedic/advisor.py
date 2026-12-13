@@ -22,7 +22,10 @@ def _task_status() -> dict:
     """Slow checks, cached: the scheduled task, and a tool report (it runs each tool once)."""
     if time.time() - _task_cache["at"] > 120 or _task_cache["value"] is None:
         try:
-            _task_cache["value"] = scheduler.status()
+            if os.environ.get("FRAMEMEDIC_DEMO") == "1":     # screenshots and tests: never this PC's real task
+                _task_cache["value"] = {"installed": True, "state": "Ready"}
+            else:
+                _task_cache["value"] = scheduler.status()
         except Exception:
             _task_cache["value"] = {"installed": False, "error": True}
         try:

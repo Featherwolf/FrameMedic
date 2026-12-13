@@ -256,7 +256,7 @@ class FitScroll(QScrollArea):
     """Holds the status block: as tall as its content when there's room, scrolling when there isn't, so the
     page list above it is never squeezed. Never scrolls sideways (lines shorten or wrap instead)."""
 
-    MIN_H = 64
+    MIN_H = 26            # about one line: a short window keeps its size when Stop appears
 
     def __init__(self, inner: QWidget):
         super().__init__()
@@ -266,12 +266,13 @@ class FitScroll(QScrollArea):
         self.setFrameShape(QFrame.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.setFocusPolicy(Qt.NoFocus)          # (no Tab stop: the wheel scrolls it)
         inner.installEventFilter(self)
 
     def eventFilter(self, obj, e):
         if e.type() == QEvent.LayoutRequest:
             self.updateGeometry()
-        return False
+        return super().eventFilter(obj, e)       # (QScrollArea's own handling of its widget)
 
     def _content_h(self) -> int:
         w = self.widget()
