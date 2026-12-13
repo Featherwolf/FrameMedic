@@ -2,7 +2,7 @@
 
 ## 0.4.0
 
-**New** (Settings > Replacement > Sonarr/Radarr; each optional)
+**New**
 - Nothing is replaced while Sonarr/Radarr's own health checks say it can't download (all its indexers, or a
   download client, unavailable); the Dashboard says so, and the next scan tries again.
 - Replacements show how their download is getting on (progress, time left, a blocked import), on the
@@ -10,10 +10,10 @@
 - While FrameMedic is open, new downloads are checked once they've settled (about an hour after Sonarr/Radarr
   import them), instead of at the next scan.
 - After a replacement, an episode or movie that wasn't monitored is unmonitored again.
-
-**Also new**
-- A file renamed or moved on its drive (by Sonarr/Radarr, another program or you) keeps its check results instead
-  of being checked again as new (Settings > Checks). It's matched by size, time and fingerprint, never by name.
+- Each of these is an option under Settings > Replacement > Sonarr/Radarr.
+- A file renamed or moved on its drive keeps its check results instead of being checked again as new: the same
+  file (its ID, size, time and fingerprint), never matched by name (Settings > Checks; from files deep-checked by
+  0.4.0 on).
 - **Open in Sonarr/Radarr** opens a file's series or movie page (Files: right-click; Replacements: a button).
 
 **Changed**

@@ -58,7 +58,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
     pauses these checks for 3 hours
   - an episode or movie FrameMedic monitored to get its new copy is unmonitored again afterwards, if it
     wasn't monitored before
-  - **Open in Sonarr/Radarr** (Files: right-click; Replacements: a button) opens the item's page there
+- **Open in Sonarr/Radarr** (Files: right-click; Replacements: a button) opens the item's page on your server.
 - **Your keys stay yours.** API keys and tokens live in Windows Credential Manager, never in a file
   or a log, and are never sent to another address if a server redirects. FrameMedic sends no
   telemetry (see [privacy](../SECURITY.md#privacy)).
@@ -178,9 +178,10 @@ language tracks.
 ## What gets checked first
 
 Every file gets the quick check before any deep check starts. Files you asked to re-check, then new or
-changed files, always go first. A file renamed or moved on its drive (same size, modified time and fingerprint)
-keeps its results instead of counting as new (Settings > Checks); a copy to another drive doesn't. When more than
-a fifth of the files seem to vanish at once, nothing is forgotten or carried over that scan. The deep checks then follow the warning signs the quick checks found, in
+changed files, always go first. A file deep-checked from 0.4.0 on and renamed or moved on its drive (the same
+file: its ID, size, time and fingerprint) keeps its results instead of counting as new (Settings > Checks); a
+copy doesn't. When more than a fifth of the files (and over 500) seem to vanish at once, nothing is forgotten or
+carried over that scan. The deep checks then follow the warning signs the quick checks found, in
 the order set in **Settings > Checks > Deep-check order** (top first; drag to reorder). A file with a
 higher sign always comes before one without it. The default order:
 

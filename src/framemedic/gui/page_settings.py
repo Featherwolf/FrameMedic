@@ -90,8 +90,8 @@ SPEC = {
         ("checks", "new_file_days", "int", "A file counts as new for (days)", "New files are checked first.", (0, 365)),
         ("checks", "min_file_age_minutes", "int", "Skip files changed in the last (minutes)", "They may still be importing.", (0, 1440)),
         ("checks", "follow_renames", "bool", "Keep results when a file is renamed or moved",
-         "On the same drive, with the same size, modified time and fingerprint (never by name), it isn't checked "
-         "again as new. A copy to another drive is.", None),
+         "A file deep-checked from 0.4.0 on, renamed or moved on its drive (the same file: its ID, size, time and "
+         "fingerprint, never its name), isn't checked again as new. A copy is.", None),
     ],
     "Content checks": CONTENT,
     "Tolerances (advanced)": TOLERANCES,
