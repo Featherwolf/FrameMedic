@@ -473,7 +473,8 @@ class ConnectionsPage(QWidget):
         lay.addWidget(self.noarr)
         self.retry = None              # set by the main window: re-checks every connection
         self.health: dict = {}
-        c = Card("Sonarr and Radarr")
+        c = Card("Sonarr and Radarr", "Broken files in their library folders are replaced: Sonarr/Radarr get a new "
+                                      "copy (in Auto-replace mode).")
         self.t = QTableWidget(0, 6)
         self.t.setHorizontalHeaderLabels(["Status", "Name", "Type", "URL", "Library folders", "Key"])
         self.t_cw = setup_table(self.t, "connections")
@@ -491,7 +492,7 @@ class ConnectionsPage(QWidget):
         lay.addWidget(c)
 
         fc = Card("Folders without Sonarr or Radarr",
-                  "Scanned and reported. Files here can't be replaced automatically.")
+                  "Scanned and reported only: broken files here aren't replaced (no Sonarr/Radarr to get a new copy).")
         self.folders = QTableWidget(0, 2)
         self.folders.setHorizontalHeaderLabels(["Scan", "Folder"])
         self.f_cw = setup_table(self.folders, "standalone_folders", defaults={0: 60}, select_rows=True)

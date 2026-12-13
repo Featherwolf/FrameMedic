@@ -58,6 +58,14 @@ CONFIRM_STUCK_SQL = ("SELECT COUNT(*) FROM actions WHERE wait_kind='confirm' AND
                      "AND status IN ('replaced','verified','needs_attention') AND delete_requested IS NULL")
 
 
+def corrupt_note(s: dict) -> str:
+    """Under the Corrupt count: how many can be replaced, when some are in folders without Sonarr/Radarr."""
+    n, u = s["counts"].get("corrupt", 0), s.get("corrupt_unlinked", 0)
+    if not u:
+        return "eligible for replacement"
+    return f"{n - u:,} can be replaced, {u:,} reported only" if n > u else "reported only (no Sonarr/Radarr)"
+
+
 def summary(con, ctx=None) -> dict:
     tot = con.execute("SELECT COUNT(*), COALESCE(SUM(size),0) FROM files").fetchone()
     counts = {k: 0 for k in VERDICT_ORDER}
@@ -65,15 +73,23 @@ def summary(con, ctx=None) -> dict:
         counts[v] = n
     probed = con.execute("SELECT COUNT(*) FROM files WHERE probe_status IS NOT NULL").fetchone()[0]
     deep = con.execute("SELECT COUNT(*) FROM files WHERE deep_status IS NOT NULL").fetchone()[0]
-    names = {}
+    status = {}
     if ctx is not None:
-        for root, cid in ctx.cfg["general"]["roots"].items():
-            names[os.path.normcase(root)] = ctx.conn_name(cid)
+        from . import settings as settings_mod
+        status = settings_mod.root_status(ctx.settings)
+
+    def st(root):
+        return status.get(os.path.normcase(os.path.normpath(root or "")), ("", "")) if root else ("", "")
     libs: dict[str, dict] = {}
     for root, v, n in con.execute("SELECT root, COALESCE(verdict,'unchecked'), COUNT(*) FROM files GROUP BY 1,2"):
         libs.setdefault(root, {k: 0 for k in VERDICT_ORDER})[v] = n
-    libraries = [{"root": r, "service": names.get(os.path.normcase(r or ""), ""), "counts": c,
-                  "total": sum(c.values())} for r, c in sorted(libs.items(), key=lambda x: x[0] or "")]
+    libraries = [{"root": r, "service": st(r)[0] if st(r)[1] == "arr" else
+                  ({"scan": "scan only: reported, not replaced", "none": "no Sonarr/Radarr: reported, not replaced"}
+                   .get(st(r)[1], "")),
+                  "kind": st(r)[1], "counts": c, "total": sum(c.values())}
+                 for r, c in sorted(libs.items(), key=lambda x: x[0] or "")]
+    # broken files no Sonarr/Radarr will replace (their folder has none, or it's set to scan only)
+    corrupt_unlinked = sum(lib["counts"].get("corrupt", 0) for lib in libraries if lib["kind"] in ("scan", "none"))
     runs = []
     tsum = {"probe": [0.0, 0], "deep": [0.0, 0], "hash": [0.0, 0], "bytes": [0, 0.0]}
     # scans only: a short run of new downloads isn't the "last scan", nor part of the history
@@ -133,7 +149,7 @@ def summary(con, ctx=None) -> dict:
     junk = {k: n for k, n in con.execute("SELECT kind, COUNT(*) FROM junk GROUP BY 1")}
     return {"generated": now(), "files": tot[0], "bytes": tot[1], "counts": counts, "probed": probed,
             "timing": timing, "backlog": backlog,
-            "hashed": hashed, "bitrot": bitrot, "junk": junk,
+            "hashed": hashed, "bitrot": bitrot, "junk": junk, "corrupt_unlinked": corrupt_unlinked,
             "deep": deep, "libraries": libraries, "runs": runs, "actions": acts, "attention": attention,
             "in_progress": in_progress, "quarantine_count": qcount, "quarantine_bytes": qsize,
             "confirm_stuck": stuck,
@@ -370,7 +386,7 @@ def build_html(con, ctx=None, title: str = "Library health report") -> str:
              ("Deep-checked", f"{100 * s['deep'] / max(tot, 1):.0f}%", f"{s['deep']:,} files"),
              ("Checksummed", f"{100 * s['hashed'] / max(tot, 1):.0f}%", f"{s['hashed']:,} files"),
              ("Avg. deep check", f"{s['timing']['deep']:.1f} s" if s["timing"].get("deep") else "-", "per file"),
-             ("Corrupt", f"{c['corrupt']:,}", "eligible for replacement"),
+             ("Corrupt", f"{c['corrupt']:,}", corrupt_note(s)),
              ("Suspect", f"{c['suspect']:,}", "reported only"),
              ("Replacements in progress", f"{len(s['in_progress']):,}", ""),
              ("Needs attention", f"{len(s['attention']):,}", ""),

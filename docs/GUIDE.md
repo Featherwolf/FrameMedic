@@ -96,7 +96,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 - **Run what you need.** Run now offers a full scan, quick checks only, deep checks only, checksums
   only, or a sample of random files.
 - **Act on many files at once.** Tick files on the Files page; a *Scheduled* column shows what's
-  queued for them, and nothing can be queued twice.
+  queued for them, and nothing can be queued twice. *Replaced by* shows who gets a new copy of a broken
+  file: its folder's Sonarr/Radarr, or nobody (a folder without one, or set to scan only: reported only).
 - **Report broken download.** If a replacement's new copy is bad too, select it on the Replacements page
   and press *Report broken download*: FrameMedic copies the release name and, if the release came from a
   site in your list (Settings > Replacement > Your indexer and tracker sites), opens that site's home page,

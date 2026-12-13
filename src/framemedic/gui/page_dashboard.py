@@ -464,7 +464,7 @@ class DashboardPage(QWidget):
         nj = sum(s["junk"].values())
         self.junk_btn.setVisible(bool(nj))
         self.tiles["junk"].set(f"{nj:,}", f"{s['junk'].get('dangerous', 0)} programs/shortcuts" if nj else "none found")
-        self.tiles["corrupt"].set(f"{c['corrupt']:,}", "eligible for replacement")
+        self.tiles["corrupt"].set(f"{c['corrupt']:,}", reports.corrupt_note(s))
         self.tiles["suspect"].set(f"{c['suspect']:,}", "reported only")
         self.tiles["progress"].set(f"{len(s['in_progress']):,}", "waiting for download or check")
         self.tiles["attention"].set(f"{len(s['attention']):,}", "")

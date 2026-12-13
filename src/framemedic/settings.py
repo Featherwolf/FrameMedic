@@ -427,6 +427,28 @@ def connected(c: dict | None) -> bool:
     return bool(c and c.get("enabled", True) and c.get("connected", True))
 
 
+def replaced_by(s: dict, cid: str | None) -> tuple[str, str]:
+    """What happens to a broken file in a library folder of connection `cid`, for display: (label, kind).
+    kind "arr": that Sonarr/Radarr gets a new copy (in Auto-replace mode); "scan": its Sonarr/Radarr is set to
+    scan only; "none": a folder without Sonarr/Radarr. Either way the last two are reported, not replaced."""
+    if not cid:
+        return "No Sonarr/Radarr", "none"
+    c = next((c for c in s["connections"] if c["id"] == cid), None)
+    if not connected(c):
+        return "Scan only", "scan"
+    return (c.get("name") or str(c.get("kind", "")).title() or "Sonarr/Radarr"), "arr"
+
+
+def root_status(s: dict) -> dict[str, tuple[str, str]]:
+    """{library folder (normalised, case-folded): replaced_by(...)} for every library folder."""
+    return {os.path.normcase(os.path.normpath(r)): replaced_by(s, cid) for r, cid in library_roots(s).items()}
+
+
+REPLACED_TIP = {"arr": "Sonarr/Radarr gets a new copy of a broken file here (in Auto-replace mode)",
+                "scan": "This Sonarr/Radarr is set to scan only: broken files here are reported, not replaced",
+                "none": "This folder has no Sonarr/Radarr: broken files here are reported, not replaced"}
+
+
 def unlinked_roots(s: dict) -> list[str]:
     """Library folders whose files FrameMedic can't have replaced (no connected Sonarr/Radarr)."""
     by_id = {c["id"]: c for c in s["connections"]}

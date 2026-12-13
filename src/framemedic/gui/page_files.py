@@ -18,7 +18,9 @@ from .shell import open_path, show_in_folder
 FILTERS = [("Flagged (corrupt + suspect)", ("corrupt", "suspect")), ("Corrupt", ("corrupt",)),
            ("Suspect", ("suspect",)), ("Ignored", ("ignored",)), ("Quick-checked only", ("pending",)),
            ("OK", ("ok",)), ("Not checked yet", (None,)), ("Everything", None)]
-COLS = ["", "Verdict", "Scheduled", "File", "Size", "Modified", "Last checked", "Problem"]
+COLS = ["", "Verdict", "Scheduled", "Replaced by", "File", "Size", "Modified", "Last checked", "Problem"]
+WHERE = [("All folders", None), ("Sonarr/Radarr folders (replaced)", ("arr",)),
+         ("Other folders (reported only)", ("scan", "none"))]
 
 
 def scheduled_text(r: dict) -> str:
@@ -68,6 +70,8 @@ class FilesModel(QAbstractTableModel):
             return COLS[s]
         if o == Qt.Horizontal and role == Qt.ToolTipRole and s == 0:
             return "Tick files to act on several at once"
+        if o == Qt.Horizontal and role == Qt.ToolTipRole and s == 3:
+            return "Who gets a new copy of a broken file: its folder's Sonarr/Radarr, or nobody (reported only)"
         return None
 
     def flags(self, idx):
@@ -102,15 +106,18 @@ class FilesModel(QAbstractTableModel):
         if role == Qt.CheckStateRole and c == 0:
             return Qt.Checked if r["pkey"] in self.checked else Qt.Unchecked
         if role == Qt.DisplayRole:
-            return ["", reports.VERDICT_LABEL.get(v, v), scheduled_text(r), r["path"], human_size(r["size"]),
+            return ["", reports.VERDICT_LABEL.get(v, v), scheduled_text(r), r["by"], r["path"], human_size(r["size"]),
                     fmt_ts(r["mtime"]), fmt_ts(r["checked"]), r["problem"]][c]
-        if role == Qt.ToolTipRole and c in (2, 3, 7):
-            return {2: SCHEDULED_TIP.get(scheduled_text(r), ""), 3: r["path"], 7: r["problem"]}[c]
+        if role == Qt.ToolTipRole and c in (2, 3, 4, 8):
+            return {2: SCHEDULED_TIP.get(scheduled_text(r), ""), 3: settings_mod.REPLACED_TIP.get(r["by_kind"], ""),
+                    4: r["path"], 8: r["problem"]}[c]
+        if role == Qt.ForegroundRole and c == 3 and r["by_kind"] != "arr":
+            return QColor(theme.current["ink2"])
         if role == Qt.DecorationRole and c == 1:
             return QColor(theme.current["status"].get(v, theme.current["status"]["pending"]))
         if role == Qt.ForegroundRole and c == 2 and scheduled_text(r):
             return QColor(theme.current["accent"])
-        if role == Qt.TextAlignmentRole and c == 4:
+        if role == Qt.TextAlignmentRole and c == 5:
             return int(Qt.AlignRight | Qt.AlignVCenter)
         if role == Qt.UserRole:
             return r
@@ -118,7 +125,7 @@ class FilesModel(QAbstractTableModel):
 
     def sort(self, column, order=Qt.AscendingOrder):
         keyf = [lambda r: r["pkey"] in self.checked, lambda r: r["verdict"] or "", scheduled_text,
-                lambda r: r["path"].lower(), lambda r: r["size"] or 0, lambda r: r["mtime"] or 0,
+                lambda r: r["by"].lower(), lambda r: r["path"].lower(), lambda r: r["size"] or 0, lambda r: r["mtime"] or 0,
                 lambda r: r["checked"] or 0, lambda r: r["problem"]][column]
         self.layoutAboutToBeChanged.emit()
         self.rows.sort(key=keyf, reverse=(order == Qt.DescendingOrder))
@@ -147,6 +154,12 @@ class FilesPage(QWidget):
         for label, _ in FILTERS:
             self.filter.addItem(label)
         self.filter.currentIndexChanged.connect(self.reload)
+        self.where = QComboBox()
+        for label, _ in WHERE:
+            self.where.addItem(label)
+        self.where.setToolTip("Files in folders Sonarr/Radarr replace from, or in folders where broken files are "
+                              "only reported")
+        self.where.currentIndexChanged.connect(self.reload)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search path or problem")
         self.search.setClearButtonEnabled(True)
@@ -157,6 +170,7 @@ class FilesPage(QWidget):
         check = QPushButton("Check a file...")
         check.clicked.connect(self.check_file_dialog)
         bar.addWidget(self.filter)
+        bar.addWidget(self.where)
         bar.addWidget(self.search, 1)
         bar.addWidget(self.count)
         bar.addWidget(check)
@@ -170,8 +184,8 @@ class FilesPage(QWidget):
         self.view.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.view.setAlternatingRowColors(False)
         from .tables import setup_table
-        setup_table(self.view, "files", defaults={0: 34, 1: 100, 2: 125, 3: 320, 4: 80, 5: 120, 6: 120})
-        self.view.horizontalHeader().setSortIndicator(5, Qt.DescendingOrder)     # the list comes newest first
+        setup_table(self.view, "files_v2", defaults={0: 34, 1: 100, 2: 125, 3: 130, 4: 320, 5: 80, 6: 120, 7: 120})
+        self.view.horizontalHeader().setSortIndicator(6, Qt.DescendingOrder)     # the list comes newest first
         self.view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self.menu)
         self.view.doubleClicked.connect(lambda i: i.column() > 0 and self.show_details(self.model.rows[i.row()]))
@@ -274,11 +288,21 @@ class FilesPage(QWidget):
                                  else a["status"]) for a in con.execute(
             "SELECT pkey, status, imported FROM actions WHERE status IN ('pending','in_progress','replaced',"
             "'needs_attention') ORDER BY imported IS NULL, id")}     # (this PC's own last: they win)
+        try:
+            status = settings_mod.root_status(self.get_ctx().settings)
+        except Exception:                                    # noqa: BLE001 - (no settings yet: nothing to label)
+            status = {}
+        kinds = WHERE[self.where.currentIndex()][1]
         rows = []
         for r in con.execute(sql, params):
+            by, kind = status.get(os.path.normcase(os.path.normpath(r["root"])), ("", "none")) if r["root"] \
+                else ("", "none")
+            if kinds is not None and kind not in kinds:
+                continue
             rows.append({"pkey": r["pkey"], "verdict": r["verdict"], "path": r["path"], "size": r["size"],
                          "mtime": r["mtime"], "checked": r["deep_at"] or r["probe_at"], "problem": reports.problem_text(r),
-                         "override": r["user_override"], "queued": r["queued"], "action": open_acts.get(r["pkey"])})
+                         "override": r["user_override"], "queued": r["queued"], "action": open_acts.get(r["pkey"]),
+                         "by": by, "by_kind": kind})
         self.model.set_rows(rows)
         self.count.setText(f"{len(rows):,} files" + (" (first 50,000)" if len(rows) >= 50000 else ""))
 

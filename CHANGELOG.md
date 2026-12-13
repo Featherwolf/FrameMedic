@@ -21,6 +21,8 @@
   Sonarr/Radarr avoid one, after showing you exactly what it changes.
 
 **Changed**
+- Clearer which folders Sonarr/Radarr replace from: Files has a *Replaced by* column and a filter, the Dashboard
+  splits broken files into "can be replaced" and "reported only", and By library labels folders without one.
 - The download a broken file came from is now blocklisted from the first replacement (it was the second), so
   Sonarr/Radarr fetches a different release; you can turn that off. A first try blocklists only when the file is
   clearly still what that download brought (not a pack, nor a file changed since, by a transcode say).
