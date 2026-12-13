@@ -2,17 +2,18 @@
 
 ## 0.4.0
 
-**New**
-- After a replacement, an episode or movie that wasn't monitored is unmonitored again (FrameMedic monitors it to
-  get the new copy). Settings > Replacement > Sonarr/Radarr.
-- The download a broken file came from is blocklisted from the first replacement, so Sonarr/Radarr fetches a
-  different release (an option, on by default).
-- Nothing is replaced while Sonarr/Radarr's own health checks say it can't download (all indexers or download
-  clients unavailable); the Dashboard says so, and the next scan tries again.
+**New** (Settings > Replacement > Sonarr/Radarr; each optional)
+- Nothing is replaced while Sonarr/Radarr's own health checks say it can't download (all its indexers, or a
+  download client, unavailable); the Dashboard says so, and the next scan tries again.
 - Replacements show how their download is getting on (progress, time left, a blocked import), on the
   Replacements page and in the sidebar.
-- New downloads are checked soon after Sonarr/Radarr import them, while FrameMedic is open, instead of at the
-  next scan (every 15 minutes by default).
+- While FrameMedic is open, new downloads are checked once they've settled (about an hour after Sonarr/Radarr
+  import them), instead of at the next scan.
+- After a replacement, an episode or movie that wasn't monitored is unmonitored again.
+
+**Changed**
+- The download a broken file came from is now blocklisted from the first replacement (it was the second), so
+  Sonarr/Radarr fetches a different release. A whole season pack still isn't, on a first try.
 
 ## 0.3.1
 

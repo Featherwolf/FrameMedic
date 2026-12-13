@@ -559,9 +559,26 @@ class MainWindow(QMainWindow):
         self.bar.hide()
         self.current.setText("")
         self._ctx = None
-        self.refresh_current()
+        i = self.stack.currentIndex()
+        if not (i < len(PAGES) and PAGES[i][0] == "settings"):     # (never undo edits you haven't saved yet)
+            self.refresh_current()
+
+    def _short_run_ended(self, stopped: bool) -> bool:
+        """A short run of new downloads ended: it was automatic, so no dialog. Stopped by you: none for a while."""
+        import time as _t
+        paths = getattr(self.worker, "paths", None)
+        if not (isinstance(paths, list) and paths):
+            return False
+        if stopped:
+            self._imports_paused_until = _t.monotonic() + 3 * 3600
+        return True
 
     def on_done(self, st):
+        if self._short_run_ended(st.get("status") == "stopped"):
+            self._end_scan()
+            self.phase.setText(f"Checked {st.get('probed', 0)} new download(s)" if st.get("status") == "completed"
+                               else "Stopped checking new downloads")
+            return
         self._end_scan()
         self.check_connections()
         from ..util import fmt_ts
@@ -577,6 +594,11 @@ class MainWindow(QMainWindow):
                            f"{len(rep)} replaced")
 
     def on_fail(self, msg):
+        if self._short_run_ended(False):          # (nobody asked for it: noted, never a dialog)
+            self._end_scan()
+            engine.log.info("checking new downloads didn't go ahead: %s", msg)
+            self.phase.setText("Checking new downloads didn't go ahead (see the activity log)")
+            return
         page = getattr(self.worker, "fail_page", None)
         self._end_scan()
         self.phase.setText("The scan couldn't go ahead" if page else "The scan failed")
@@ -943,7 +965,11 @@ class MainWindow(QMainWindow):
     def refresh_queue(self):
         """How the replacements' downloads are getting on, read from Sonarr/Radarr's queues in the background,
         and only while some replacement is waiting for its new copy."""
+        import time as _t
         from .worker import run_job
+        if not self.isVisible() or _t.monotonic() - getattr(self, "_queue_at", -1e9) < 55:
+            return                                  # (only while you can see it, once a minute)
+        self._queue_at = _t.monotonic()
         try:
             on = settings_mod.load()["arr"].get("queue_progress", True)
             waiting = on and not self._demo and self.con.execute(
@@ -974,17 +1000,24 @@ class MainWindow(QMainWindow):
             every = int(settings_mod.load()["arr"].get("new_imports_minutes", 15) or 0)
         except (TypeError, ValueError, KeyError):
             return
-        if every <= 0 or self._demo or _t.monotonic() - getattr(self, "_imports_at", -1e9) < every * 60:
+        if every <= 0 or self._demo or _t.monotonic() - getattr(self, "_imports_at", -1e9) < every * 60 \
+                or _t.monotonic() < getattr(self, "_imports_paused_until", 0):
             return
         if (self.worker and self.worker.isRunning()) or engine.run_active():
             return                                  # (a scan checks new files first anyway)
+        import datetime as dt
+        from .. import active_hours
+        sch = settings_mod.load()["schedule"]
+        if not active_hours.in_window(dt.datetime.now(), sch["start_at"], sch.get("end_at")):
+            return                                  # only in FrameMedic active hours (the next scan does them first)
         self._imports_at = _t.monotonic()
         ctx = self.ctx()
         run_job(self, lambda: engine.poll_new_imports(ctx), key="imports", on_done=self._check_new_imports,
                 on_fail=lambda e: engine.log.info("new downloads: %s", e))
 
     def _check_new_imports(self, ready: list):
-        if not ready or (self.worker and self.worker.isRunning()) or engine.run_active():
+        if not ready or (self.worker and self.worker.isRunning()) or engine.run_active() \
+                or getattr(self, "_shut_down", False) or getattr(self, "_quitting", False):
             return
         engine.log.info("checking %d new download(s) Sonarr/Radarr imported", len(ready))
         self.start_scan(paths=list(ready))

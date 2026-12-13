@@ -44,12 +44,15 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   - a library folder that's offline is skipped for that run; its files aren't forgotten
 - **Repeat offenders.** The release a broken file came from is blocklisted in Sonarr/Radarr, so a
   different one is fetched (from the first replacement, unless you turn that off; always from the second).
+  A season pack isn't blocklisted on a first try: that would blocklist all its episodes and fetch them again.
   If a replacement turns out bad too, the item is flagged for you.
 - **Working with Sonarr/Radarr** (Settings > Replacement > Sonarr/Radarr, each optional):
-  - nothing is replaced while Sonarr/Radarr's own health checks say it can't download (all its indexers or
-    download clients unavailable); the Dashboard says so
+  - nothing is replaced while Sonarr/Radarr's own health checks say it can't download (all its indexers, or
+    a download client, unavailable); the Dashboard says so
   - Replacements and the sidebar show how each replacement's download is getting on
-  - while FrameMedic is open, files Sonarr/Radarr import are checked soon after, in a short run of their own
+  - while FrameMedic is open, in its active hours, files Sonarr/Radarr import are checked once they've
+    settled, in a short run of their own (up to 25 at a time). It only checks: replacing waits for the next
+    scan. A scan that starts meanwhile stops it and goes ahead
   - an episode or movie FrameMedic monitored to get its new copy is unmonitored again afterwards, if it
     wasn't monitored before
 - **Your keys stay yours.** API keys and tokens live in Windows Credential Manager, never in a file

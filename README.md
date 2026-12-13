@@ -113,6 +113,8 @@ that on. [How a file is judged →](docs/GUIDE.md#how-a-file-is-judged)
   way.
 - **Logged.** Every permanent deletion goes in a deletion log.
 - **Crash-safe.** A run that stops part-way never leaves a replacement half-done.
+- **Works with Sonarr/Radarr.** The bad release is blocklisted, nothing is replaced while they can't download,
+  their download progress shows as it happens, and new downloads are checked soon after they arrive.
 
 [Every safety rule →](docs/GUIDE.md#safety-in-detail)
 

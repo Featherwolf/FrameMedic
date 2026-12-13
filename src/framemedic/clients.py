@@ -380,10 +380,10 @@ class Arr:
             self._movies = self.call("GET", "/movie")
         return self._movies
 
-    def _queue_records(self) -> list[dict]:
+    def _queue_records(self, timeout: float = 60) -> list[dict]:
         recs, page = [], 1
         while True:
-            r = self.call("GET", "/queue", page=page, pageSize=500)
+            r = self.call("GET", "/queue", _timeout=timeout, page=page, pageSize=500)
             # a page must be a page: its records and its count; anything else isn't "nothing queued"
             if not isinstance(r, dict) or not isinstance(r.get("records"), list) \
                     or not isinstance(r.get("totalRecords"), int) or isinstance(r.get("totalRecords"), bool) \
@@ -407,7 +407,7 @@ class Arr:
     def imports_since(self, since_iso: str) -> tuple[list[str], str | None]:
         """This PC's paths of the files Sonarr/Radarr imported (new downloads and upgrades) since `since_iso`,
         and the newest record's date. Only those paths are kept from its history."""
-        r = self.call("GET", "/history/since", date=since_iso)
+        r = self.call("GET", "/history/since", _timeout=30, date=since_iso)
         if not isinstance(r, list):
             raise ApiError("its history couldn't be read")
         out, last = [], None
@@ -429,14 +429,14 @@ class Arr:
         anything else in the queue is never kept: it can carry any text."""
         field = "episodeId" if self.kind == "sonarr" else "movieId"
         out = {}
-        for r in self._queue_records():
+        for r in self._queue_records(timeout=15):
             i = r.get(field)
             if not _ok_id(i):
                 continue
             size, left = r.get("size"), r.get("sizeleft")
             pct = None
-            if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (size, left)) and size > 0 \
-                    and 0 <= left <= size:
+            if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (size, left)) \
+                    and 0 < size < 2 ** 53 and 0 <= left <= size:
                 pct = int(round(100 * (size - left) / size))
             out[i] = {"state": queue_state(r), "percent": pct, "left": _duration_s(r.get("timeleft"))}
         return out
@@ -444,15 +444,14 @@ class Arr:
     # Sonarr/Radarr's own health checks that mean it can't fetch a new copy now (fixed text: never its message)
     HEALTH_GATES = {"IndexerStatusCheck": "all its indexers are unavailable",
                     "IndexerLongTermStatusCheck": "all its indexers have been unavailable for hours",
-                    "IndexerSearchCheck": "no indexer can search",
-                    "DownloadClientCheck": "it can't reach its download client",
+                    "DownloadClientCheck": "it can't reach a download client",
                     "DownloadClientStatusCheck": "all its download clients are unavailable"}
 
     @_readable
     def health_problem(self) -> str | None:
         """Why Sonarr/Radarr can't fetch a new copy right now, from its own health checks, or None. Only errors
-        count (some indexers down is a warning: it can still search), and "no indexer can search" at any level.
-        Asked once per connection object (one scan)."""
+        count (some indexers down is a warning: it can still search). Asked once per connection object (one
+        scan)."""
         if not hasattr(self, "_health"):
             r = self.call("GET", "/health")
             if not isinstance(r, list):
@@ -461,8 +460,7 @@ class Arr:
             for h in r:
                 if not isinstance(h, dict) or h.get("source") not in self.HEALTH_GATES:
                     continue
-                if h.get("type") == "error" or (h.get("source") == "IndexerSearchCheck"
-                                                and h.get("type") == "warning"):
+                if h.get("type") == "error":
                     found = self.HEALTH_GATES[h["source"]]
                     break
             self._health = found
@@ -630,24 +628,50 @@ class Arr:
         return "blocklisted the release it came from"
 
     @_readable
-    def find_grab(self, path: str, parent_id: int, item_ids: list[int]) -> dict | str:
+    def find_grab(self, path: str, parent_id: int, item_ids: list[int], file_id: int | None = None) -> dict | str:
         """The history record of the download that produced local `path` (looked up while the file is still
-        there), or a message saying why it couldn't be identified."""
+        there), or a message saying why it couldn't be identified. The file there now came from the newest import
+        at that path (the history's own order isn't relied on); where an import records the file's ID it must be
+        this file's. Nothing found means nothing is blocklisted."""
         k = key_of(path)
         if self.kind == "sonarr":
             hist = self.call("GET", "/history/series", seriesId=parent_id, episodeId=item_ids[0])
         else:
             hist = self.call("GET", "/history/movie", movieId=parent_id)
         hist = hist if isinstance(hist, list) else hist.get("records", [])
-        imp = next((h for h in hist if h.get("eventType") == "downloadFolderImported"
-                    and key_of(self.to_local((h.get("data") or {}).get("importedPath", "") or "")) == k), None)
+        hist = [h for h in hist if isinstance(h, dict)]
+
+        def fid(h):                                    # the imported file's ID, where the import records it
+            d = h.get("data") or {}
+            v = next((d[x] for x in d if isinstance(x, str) and x.lower() == "fileid"), None) \
+                if isinstance(d, dict) else None
+            return int(v) if isinstance(v, (int, str)) and str(v).isdigit() else None
+        imps = [h for h in hist if h.get("eventType") == "downloadFolderImported"
+                and key_of(self.to_local((h.get("data") or {}).get("importedPath", "") or "")) == k
+                and (file_id is None or fid(h) in (None, file_id))]
+        imps.sort(key=lambda h: h.get("date") if isinstance(h.get("date"), str) else "", reverse=True)
+        imp = imps[0] if imps else None
         if not imp or not imp.get("downloadId"):
             return "could not find the download history for this file, so nothing was blocklisted"
-        grab = next((h for h in hist if h.get("eventType") == "grabbed"
-                     and h.get("downloadId") == imp["downloadId"]), None)
-        if not grab:
+        grabs = [h for h in hist if h.get("eventType") == "grabbed" and h.get("downloadId") == imp["downloadId"]]
+        grabs.sort(key=lambda h: h.get("date") if isinstance(h.get("date"), str) else "", reverse=True)
+        if not grabs:
             return "found the import but not the matching grab, so nothing was blocklisted"
-        return grab
+        return grabs[0]
+
+    @_readable
+    def grab_has_other_items(self, grab: dict, parent_id: int, item_ids: list[int]) -> bool:
+        """The download also brought other episodes (a season or multi-episode pack): blocklisting it would
+        blocklist the whole pack and make Sonarr fetch all of them again. When in doubt: True."""
+        if self.kind != "sonarr":
+            return False
+        hist = self.call("GET", "/history/series", seriesId=parent_id)
+        hist = hist if isinstance(hist, list) else (hist.get("records") if isinstance(hist, dict) else None)
+        if not isinstance(hist, list):
+            return True
+        did = grab.get("downloadId")
+        return not did or any(isinstance(h, dict) and h.get("downloadId") == did and h.get("eventType") == "grabbed"
+                              and h.get("episodeId") not in item_ids for h in hist)
 
     def release_of(self, path: str, parent_id: int, item_ids: list[int]) -> dict | str:
         """The release that produced local `path`, from the download history: {title, indexer, site}. site is

@@ -76,7 +76,8 @@ def summary(con, ctx=None) -> dict:
                   "total": sum(c.values())} for r, c in sorted(libs.items(), key=lambda x: x[0] or "")]
     runs = []
     tsum = {"probe": [0.0, 0], "deep": [0.0, 0], "hash": [0.0, 0], "bytes": [0, 0.0]}
-    for r in con.execute("SELECT * FROM runs WHERE COALESCE(status,'') != 'outside_hours' "
+    # scans only: a short run of new downloads isn't the "last scan", nor part of the history
+    for r in con.execute("SELECT * FROM runs WHERE COALESCE(status,'') != 'outside_hours' AND kind IS NULL "
                          "ORDER BY id DESC LIMIT 60").fetchall()[::-1]:
         try:
             st = json.loads(r["stats"] or "{}")
@@ -442,7 +443,7 @@ def build_html(con, ctx=None, title: str = "Library health report") -> str:
 
 def coverage_points(con) -> list[tuple[float, float]]:
     """(run end time, % of files deep-checked by then), reconstructed from check timestamps."""
-    runs = [r[0] for r in con.execute("SELECT ended FROM runs WHERE ended IS NOT NULL "
+    runs = [r[0] for r in con.execute("SELECT ended FROM runs WHERE ended IS NOT NULL AND kind IS NULL "
                                       "AND COALESCE(status,'') != 'outside_hours' ORDER BY id")]
     tot = con.execute("SELECT COUNT(*) FROM files").fetchone()[0] or 1
     out = []

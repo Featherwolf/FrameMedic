@@ -30,7 +30,7 @@ class ScanWorker(QThread):
     def run(self):
         try:
             ctx = engine.Context(settings_mod.load())
-            ctx.started_by = "window"
+            ctx.started_by = "auto" if self.paths else "window"     # (a short run of new downloads: automatic)
             ctx.progress = lambda ph, d, t, cur="": self.progress.emit(ph, d, t, cur)
             self.ctx = ctx
             if self._cancel_asked:

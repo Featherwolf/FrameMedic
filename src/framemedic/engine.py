@@ -464,11 +464,11 @@ def _recheck_clause(cfg) -> str:
 class RunRecord:
     """This run's row in the runs table, kept up to date so a crash still leaves a trace."""
 
-    def __init__(self, con, mode: str):
+    def __init__(self, con, mode: str, kind: str | None = None):
         self.con = con
         self.t0 = now()
-        self.id = con.execute("INSERT INTO runs(started,ended,mode,stats,status,updated) VALUES(?,?,?,?,?,?)",
-                              (self.t0, None, mode, "{}", "running", self.t0)).lastrowid
+        self.id = con.execute("INSERT INTO runs(started,ended,mode,stats,status,updated,kind) VALUES(?,?,?,?,?,?,?)",
+                              (self.t0, None, mode, "{}", "running", self.t0, kind)).lastrowid
         con.commit()
         self._last = 0.0
 
@@ -1234,13 +1234,20 @@ def recover_interrupted_replacements(con, ctx: Context) -> int:
     return n
 
 
-def _in_library(ctx, p) -> bool:
-    """p is an existing file inside one of your library folders (a path Sonarr/Radarr named is only taken as a
-    file of yours once it's really there)."""
-    if not isinstance(p, str) or not os.path.isabs(p) or not os.path.isfile(p):
+def _under_a_library(cfg, p) -> bool:
+    """p is inside one of your library folders as written: decided from the text alone, nothing on disk or the
+    network is touched. A path a server named is checked this way before anything opens it (a share it names
+    could be on any computer, and opening one signs in to it with your Windows account)."""
+    if not isinstance(p, str) or not os.path.isabs(p):
         return False
     k = key_of(p)
-    return any(k.startswith(key_of(r) + os.sep) for r in ctx.cfg["general"]["roots"])
+    return any(k.startswith(key_of(r).rstrip("\\/") + os.sep) for r in cfg["general"]["roots"])
+
+
+def _in_library(ctx, p) -> bool:
+    """p is an existing file inside one of your library folders (a path Sonarr/Radarr named is only taken as a
+    file of yours once it's really there). The folder is checked first, from the text alone."""
+    return _under_a_library(ctx.cfg, p) and os.path.isfile(p)
 
 
 def _shares_key(text: str) -> bool:
@@ -2068,6 +2075,16 @@ def apply_brake(ctx: Context, new_corrupt: int) -> bool:
 
 def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                       budget: Budget | None = None) -> list[dict]:
+    ctx.health_waiting = {}
+    try:
+        return _plan_replacements(con, ctx, act, limit, budget)
+    finally:
+        if act:                           # the latest Auto-replace run's waits, for the Dashboard (none: cleared)
+            _save_health_waits(ctx.health_waiting)
+
+
+def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
+                       budget: Budget | None = None) -> list[dict]:
     """Decide (and, if act, perform) up to `limit` replacements. When the budget expires it stops
     between files, never in the middle of one.
 
@@ -2085,9 +2102,7 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     if act and brake_message():
         return [{"outcome": "braked", "note": "Automatic replacement is paused by the safety brake. "
                                               "Release it on the Dashboard once you've checked."}]
-    waiting: dict = {}                    # connection -> why its replacements wait (this run only)
-    if act:
-        _save_health_waits(waiting)
+    waiting = ctx.health_waiting          # connection -> why its replacements wait (this run only)
     if act and cfg["smart"].get("enabled") and cfg["smart"].get("pause_replacements_if_failing"):
         bad = _failing_drive(con, ctx)
         if bad:
@@ -2171,7 +2186,6 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             if act:
                 w = waiting.setdefault(conn_id, {"name": arr.name, "why": why, "count": 0, "at": now()})
                 w["count"] += 1
-                _save_health_waits(waiting)
             continue
         try:
             m = arr.match(f["path"])
@@ -2227,7 +2241,8 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             done += 1
             outcomes.append({**o, "outcome": "would_replace",
                              "note": f"would quarantine, delete {arr.name} file #{m['file_id']} and search"
-                                     + (" (and blocklist the bad release: 2nd time)" if strikes else "")})
+                                     + (" (and blocklist the bad release)" if strikes or
+                                        (cfg.get("arr") or {}).get("blocklist_first", True) else "")})
             continue
         qid = _still_same_and_broken(con, ctx, f, o, outcomes)
         if not qid or not _still_wanted(con, f, o, outcomes):
@@ -2509,8 +2524,13 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
     blocklist = bool(strikes) or bool((ctx.cfg.get("arr") or {}).get("blocklist_first", True))
     if blocklist:                       # which download is it? looked up while the file is still in place
         try:
-            grab = arr.find_grab(f["path"], m["parent_id"], m["item_ids"]) if hasattr(arr, "find_grab") else (
-                "legacy" if hasattr(arr, "blocklist_release_of") else "this connection can't blocklist")
+            grab = arr.find_grab(f["path"], m["parent_id"], m["item_ids"], m.get("file_id")) \
+                if hasattr(arr, "find_grab") else (
+                    "legacy" if hasattr(arr, "blocklist_release_of") else "this connection can't blocklist")
+            # a first try never blocklists a pack: that would blocklist all its episodes and fetch them again
+            if not strikes and isinstance(grab, dict) and hasattr(arr, "grab_has_other_items") \
+                    and arr.grab_has_other_items(grab, m["parent_id"], m["item_ids"]):
+                grab = "it came in a pack with other episodes, so it isn't blocklisted on a first try"
         except ApiError as e:
             grab = f"couldn't look up its download ({e}), so nothing was blocklisted"
     # still that file, and still wanted: something may have taken its place, or you may have changed your mind,
@@ -2668,17 +2688,24 @@ def replacement_progress(con, ctx) -> dict[int, str]:
             continue
         try:
             q = arr.queue_progress()
-        except ApiError as e:
-            log.info("%s: its download queue couldn't be read (%s)", arr.name, e)
+        except Exception as e:                     # (any connection's odd answer leaves only that one out)
+            msg = str(e) if isinstance(e, ApiError) else type(e).__name__
+            if _QUEUE_ERRORS.get(svc) != msg:      # logged when it changes, not every minute
+                log.info("%s: its download queue couldn't be read (%s)", arr.name, msg)
+            _QUEUE_ERRORS[svc] = msg
             continue
+        _QUEUE_ERRORS.pop(svc, None)
         for a in acts:
             try:
                 ids = [i for i in json.loads(a["item_ids"] or "[]") if isinstance(i, int)]
             except ValueError:
                 ids = []
             p = next((q[i] for i in ids if i in q), None)
-            out[a["id"]] = progress_text(p, arr.name) if p else "nothing downloading yet"
+            out[a["id"]] = progress_text(p, arr.name) if p else f"not in {arr.name}'s download queue"
     return out
+
+
+_QUEUE_ERRORS: dict[str, str] = {}
 
 
 def _health_gate(ctx, arr) -> str | None:
@@ -2697,13 +2724,29 @@ def _health_file() -> str:
     return os.path.join(paths.sub("state"), "arr_health.json")
 
 
+def _save_json(path: str, data) -> None:
+    """Write a small state file whole (never half): a reader holding it open (the window) is waited for briefly."""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    for i in range(10):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if i == 9:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
+            time.sleep(0.05)
+
+
 def _save_health_waits(waiting: dict) -> None:
     """Which connections made replacements wait in the latest Auto-replace run, for the Dashboard."""
     try:
-        tmp = _health_file() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(waiting, fh)
-        os.replace(tmp, _health_file())
+        _save_json(_health_file(), waiting)
     except OSError as e:
         log.info("couldn't save the replacements' wait: %s", e)
 
@@ -2748,6 +2791,10 @@ def restore_monitoring(con, ctx) -> int:
     passed its check, or you restored the original. Kept for the next pass when Sonarr/Radarr can't be reached.
     Returns how many were put back."""
     done = 0
+    if not (ctx.cfg.get("arr") or {}).get("restore_monitoring", True):
+        con.execute("UPDATE actions SET restore_unmonitored=NULL WHERE restore_unmonitored IS NOT NULL")
+        con.commit()                     # (you turned it off: nothing noted before is put back either)
+        return 0
     for a in con.execute("SELECT id, service, restore_unmonitored FROM actions WHERE restore_unmonitored IS NOT NULL "
                          "AND imported IS NULL AND status IN ('verified','purged','restored')").fetchall():
         con.commit()                     # never hold the database while asking Sonarr/Radarr
@@ -2985,9 +3032,10 @@ class RunLock:
     held_here = 0               # how many this process holds right now (see lock_held_here)
     _count_lock = threading.Lock()
 
-    def __init__(self, wait: float = 0.0):
+    def __init__(self, wait: float = 0.0, yield_short: bool = False):
         self.f = open(os.path.join(paths.sub("state"), "run.lock"), "a+")
         self.wait = wait        # a real run retries briefly: the window may be checking the lock right then
+        self.yield_short = yield_short      # a scan: a short run of new downloads gives way to it
         self._held = False
 
     def __enter__(self):
@@ -3002,6 +3050,12 @@ class RunLock:
                 self._held = True
                 return self
             except OSError:
+                if self.yield_short and _short_run_going():
+                    # the nightly scan is never lost to a short run of new downloads: it stops now, we wait
+                    self.yield_short = False
+                    log.info("a short run of new downloads is going: asking it to stop for this scan")
+                    request_stop(now_too=True)
+                    until = time.time() + 120
                 if time.time() >= until:
                     self.f.close()
                     raise SetupError("Another scan is already running.") from None
@@ -3019,6 +3073,12 @@ class RunLock:
             self._held = False
             with RunLock._count_lock:
                 RunLock.held_here -= 1
+
+
+def _short_run_going() -> bool:
+    """The run holding the lock is a short run of new downloads (from its live progress file)."""
+    d = live_mod.read() or {}
+    return d.get("kind") == "new" and d.get("state") == "running"
 
 
 def request_stop(now_too: bool = False) -> bool:
@@ -3093,7 +3153,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
     if proc.setup_running():
         raise SetupError("FrameMedic is being installed or updated: try again once that's done (the scheduled scan "
                          "starts as usual).")
-    with RunLock(wait=5):
+    with RunLock(wait=5, yield_short=True):
         clear_stop_request(older_than=now())    # one from before this run held the lock is stale; a later one stops it
         con = store.connect()
         try:
@@ -3260,12 +3320,23 @@ def _load_imports() -> dict:
 
 def _save_imports(d: dict) -> None:
     try:
-        tmp = _imports_file() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(d, fh)
-        os.replace(tmp, _imports_file())
+        _save_json(_imports_file(), d)
     except OSError as e:
         log.info("couldn't save the new downloads to check: %s", e)
+
+
+NEW_IMPORTS_PER_RUN = 25           # a short run checks at most this many (the rest wait for the next one)
+
+
+def _just_after(iso: str | None) -> str | None:
+    """One second after a history record's time (the next look starts after it, so it isn't read again)."""
+    if not iso:
+        return None
+    try:
+        t = dt.datetime.fromisoformat(iso.replace("Z", "+00:00")[:19] + "+00:00")
+    except ValueError:
+        return iso
+    return (t + dt.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def poll_new_imports(ctx) -> list[str]:
@@ -3286,13 +3357,16 @@ def poll_new_imports(ctx) -> list[str]:
         except ApiError as e:
             log.info("%s: its history couldn't be read (%s)", arr.name, e)
             continue
-        st["since"][cid] = last or since
+        st["since"][cid] = _just_after(last) or since
         for p in found:
-            st["pending"].setdefault(p, now())
+            if _under_a_library(ctx.cfg, p):           # (anything else is never kept, let alone opened)
+                st["pending"].setdefault(p, now())
     st["done"] = {p: v for p, v in st["done"].items() if now() - v[1] < 2 * 86400}
     ready, keep = [], {}
     age = 60 * ctx.cfg["checks"].get("min_file_age_minutes", 60)
     for p, seen in st["pending"].items():
+        if not _under_a_library(ctx.cfg, p):          # before anything opens it
+            continue
         try:
             mtime = os.stat(p).st_mtime
         except OSError:
@@ -3301,7 +3375,7 @@ def poll_new_imports(ctx) -> list[str]:
             continue
         if p in st["done"] and abs(st["done"][p][0] - mtime) <= 1:
             continue                               # already handed over, unchanged since
-        if now() - mtime >= age:
+        if now() - mtime >= age and len(ready) < NEW_IMPORTS_PER_RUN:
             ready.append(p)
             st["done"][p] = [mtime, now()]
         elif now() - seen < 2 * 86400:
@@ -3320,8 +3394,8 @@ def sync_paths(con, ctx, paths_: list[str]) -> list[str]:
     roots = sorted(cfg["general"]["roots"], key=lambda r: len(key_of(r)), reverse=True)
     keys, ts = [], now()
     for p in paths_:
-        name = os.path.basename(p).lower()
-        if os.path.splitext(name)[1] not in exts or any(s in name for s in skips) \
+        name = os.path.basename(p).lower() if isinstance(p, str) else ""
+        if not _under_a_library(cfg, p) or os.path.splitext(name)[1] not in exts or any(s in name for s in skips) \
                 or settings_mod.in_quarantine(ctx.settings, p):
             continue
         k = key_of(p)
@@ -3363,7 +3437,7 @@ def run_new_imports(ctx: Context, paths_: list[str]) -> dict:
         try:
             mark_interrupted_runs(con)
             mode = ctx.cfg["mode"]
-            rec = RunRecord(con, mode)
+            rec = RunRecord(con, mode, kind="new")        # (still seen by the brake: check_unbraked_runs)
             stats: dict = {"mode": mode, "probed": 0, "deep_checked": 0, "new_corrupt": [], "new_suspect": [],
                            "outcomes": [], "kind": "new downloads"}
             log.info("=== checking %d new download(s) ===", len(paths_))
@@ -3388,6 +3462,7 @@ def run_new_imports(ctx: Context, paths_: list[str]) -> dict:
             if keys:
                 run_checks(con, ctx, budget, keys, rec, stats, kinds=kinds)
             follow_up_actions(con, ctx, purge=False)          # and its check, if it passed
+            stats["deleted_by_you"] = delete_requested(con, ctx)["deleted"]      # (Ready to delete, asked meanwhile)
             status = "stopped" if budget.reason == "user" else "completed"
             stats["minutes"] = round((now() - rec.t0) / 60, 1)
             stats["status"], stats["resume_at"] = status, None

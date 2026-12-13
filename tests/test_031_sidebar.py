@@ -166,6 +166,19 @@ class TestNothingInTheSidebarIsCutOff(unittest.TestCase):
         self.assertIn("and 2 more (see Replacements)", lines)
         self.assertNothingCutOff(w)
 
+    def test_an_automatic_check_never_pops_up_an_error(self):
+        from unittest import mock
+        w = self._window(700)
+        w.worker = mock.Mock(fail_page=None)
+        w.worker.paths = ["x.mkv"]
+        w.worker.isRunning.return_value = False
+        with mock.patch.object(self.gapp, "error") as err, mock.patch.object(self.gapp, "error_with_action") as ewa:
+            w.on_fail("Another scan is already running.")
+        err.assert_not_called()
+        ewa.assert_not_called()
+        self.assertIn("didn't go ahead", w.phase.text())
+        w.worker = None
+
     def test_an_everyday_sidebar_needs_no_scrolling(self):
         w = self._window(900)
         rows = [("header", "Scan"), ("item", "Automatic scans off", "unknown", "t", 0), ("header", "Connections"),

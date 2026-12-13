@@ -21,7 +21,8 @@ STALE_AFTER = 120          # seconds without news from the run before the panel 
 
 KIND = {"full": "Full scan", "quick": "Quick checks only", "deep": "Deep checks only", "checksums": "Checksums only",
         "new": "New downloads"}
-WHO = {"task": "Scheduled scan", "window": "Manual scan", "command": "Manual scan"}   # by who started it
+WHO = {"task": "Scheduled scan", "window": "Manual scan", "command": "Manual scan",   # by who started it
+       "auto": "Automatic check"}
 
 
 def fmt_dur(secs: float) -> str:

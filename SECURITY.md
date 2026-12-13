@@ -27,7 +27,10 @@ Only the latest release gets fixes.
 FrameMedic connects only to:
 
 - the Sonarr, Radarr, Plex, Jellyfin and Emby servers you add under Connections, to read library
-  information, request replacements and see what a media server couldn't play;
+  information and see what a media server couldn't play. From Sonarr/Radarr it can also read the download
+  queue, their health checks and what they imported (every 15 minutes while the window is open; each is
+  optional). A replacement asks them to delete a broken file's record, blocklist its download, monitor
+  (and afterwards unmonitor) the item, and search;
 - GitHub, for updates. The window checks `api.github.com` for new releases when it starts and every
   24 hours while it's open (scheduled scans never check). It downloads one from `github.com` (served
   from `*.githubusercontent.com`) when you choose to install it, or by itself if you turn on automatic

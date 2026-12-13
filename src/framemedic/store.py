@@ -40,7 +40,9 @@ VERDICTS = ("ok", "pending", "suspect", "corrupt", "ignored")
 # columns added after 0.1.0 (added to existing databases on open)
 _MIGRATIONS = {
     "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL"),
-             ("imported", "INTEGER")],
+             ("imported", "INTEGER"),
+             # "new": a short run of new downloads (0.4.0): not a scan, so never the "last scan" or in the history
+             ("kind", "TEXT")],
     "actions": [("arrival_seq", "INTEGER"), ("verified_proof", "TEXT"), ("verified_seq", "INTEGER"), ("stage", "TEXT"), ("arrived_at", "REAL"), ("verified_at", "REAL"), ("delete_requested", "REAL"),
                 ("verified_size", "INTEGER"), ("verified_mtime", "REAL"), ("delete_risk_ok", "INTEGER"),
                 ("verified_qid", "TEXT"), ("quarantine_qid", "TEXT"), ("auto_attempt", "REAL"), ("delete_qid", "TEXT"),

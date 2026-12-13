@@ -108,7 +108,8 @@ class TestExactDownload(_Rules):
     def test_the_download_is_identified_before_the_move(self):
         self.confirm(CORRUPT)
         seen = []
-        self.arr.find_grab = lambda path, pid, ids: seen.append(os.path.exists(path)) or {"id": 7, "sourceTitle": "x"}
+        self.arr.find_grab = lambda path, pid, ids, file_id=None: seen.append(os.path.exists(path)) or \
+            {"id": 7, "sourceTitle": "x"}
         self.arr.mark_failed = lambda grab: self.arr.writes.append(("blocklist", grab["id"])) or "blocklisted"
         self.con.execute("INSERT INTO actions(pkey, path, item_key, status, created, updated) "
                          "VALUES('x', 'x', 'c1:100', 'verified', 0, 0)")    # an earlier try: strike 2

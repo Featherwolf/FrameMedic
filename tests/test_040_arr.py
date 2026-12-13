@@ -119,7 +119,7 @@ class GrabArr(MonitoredArr):
         super().__init__(files, unmonitored=False, **kw)
         self.grab = grab
 
-    def find_grab(self, path, parent_id, item_ids):
+    def find_grab(self, path, parent_id, item_ids, file_id=None):
         if self.grab:
             return {"id": 900 + self.files.index(path), "eventType": "grabbed"}
         return "could not find the download history for this file, so nothing was blocklisted"
@@ -229,9 +229,9 @@ class TestTheClientReadsItsHealthChecks(unittest.TestCase):
                 ([], None),
                 ([{"source": "IndexerStatusCheck", "type": "warning", "message": "some down"}], None),
                 ([{"source": "IndexerStatusCheck", "type": "error", "message": "x"}], "all its indexers are unavailable"),
-                ([{"source": "IndexerSearchCheck", "type": "warning", "message": "x"}], "no indexer can search"),
+                ([{"source": "IndexerSearchCheck", "type": "warning", "message": "x"}], None),   # (maybe interactive)
                 ([{"source": "DownloadClientCheck", "type": "error", "message": "http://user:pw@host"}],
-                 "it can't reach its download client"),
+                 "it can't reach a download client"),
                 ([{"source": "UpdateCheck", "type": "error", "message": "x"}], None)):
             a, _ = self._arr(reply)
             self.assertEqual(a.health_problem(), want, reply)
@@ -315,7 +315,8 @@ class TestProgressOfOpenReplacements(_Rules):
 
     def test_each_waiting_replacement_gets_a_line(self):
         a, item = self._pending()
-        self.assertEqual(engine.replacement_progress(self.con, self.ctx), {a["id"]: "nothing downloading yet"})
+        self.assertEqual(engine.replacement_progress(self.con, self.ctx),
+                         {a["id"]: "not in Sonarr's download queue"})
         self.arr.queue = {item: {"state": "downloading", "percent": 10, "left": 60}}
         self.assertEqual(engine.replacement_progress(self.con, self.ctx),
                          {a["id"]: "downloading 10%, about 1 min left"})
@@ -396,6 +397,31 @@ class TestNewDownloadsCheckedSoon(_HomeCase):
         self.arr.found = [outside, os.path.join(self.lib, "gone.mkv")]
         self.assertEqual(engine.poll_new_imports(self.ctx), [])
 
+    def test_a_path_outside_every_library_is_never_opened(self):
+        from unittest import mock
+        engine.poll_new_imports(self.ctx)
+        share = "\\\\host.invalid\\share\\x.mkv"                 # \\host.invalid\share\x.mkv
+        self.arr.found = [share, os.path.join(self.lib, "..", "elsewhere", "y.mkv")]
+        seen = []
+        real_stat, real_rp = os.stat, os.path.realpath
+
+        def outside(p):                     # (never handed to the real call: that could reach the network)
+            seen.append(str(p))
+            return "host.invalid" in str(p) or "elsewhere" in str(p)
+
+        def spy_stat(p, *a, **k):
+            if outside(p):
+                raise OSError("not opened in tests")
+            return real_stat(p, *a, **k)
+
+        def spy_rp(p, *a, **k):
+            return str(p) if outside(p) else real_rp(p, *a, **k)
+        with mock.patch.object(os, "stat", spy_stat), mock.patch.object(os.path, "realpath", spy_rp):
+            self.assertEqual(engine.poll_new_imports(self.ctx), [])
+            self.assertEqual(engine.sync_paths(store.connect(), self.ctx, [share]), [])
+        self.assertFalse([x for x in seen if "host.invalid" in x or "elsewhere" in x], seen)
+        self.assertNotIn(share, engine._load_imports()["pending"])        # never even kept
+
     def test_a_short_run_checks_just_those_files_and_replaces_nothing(self):
         from framemedic import checks
         from test_resume import fake_probe
@@ -419,6 +445,148 @@ class TestNewDownloadsCheckedSoon(_HomeCase):
             {"eventType": "downloadFolderImported", "date": "2026-12-12T09:40:00Z", "data": {"importedPath": "relative.mkv"}}]
         found, last = a.imports_since("2026-12-12T08:00:00Z")
         self.assertEqual((found, last), ([p], "2026-12-12T09:40:00Z"))
+
+
+class TestReviewRound1(_Rules):
+    """0.4.0-beta.1, round 1: what the reviewers found."""
+
+    def test_the_newest_import_at_the_path_and_its_own_file(self):
+        a = clients.Arr("sonarr", "http://sonarr.invalid:8989", "k" * 32)
+        p = self.files[0]
+        hist = [{"eventType": "downloadFolderImported", "date": "2026-12-01T10:00:00Z", "downloadId": "OLD",
+                 "data": {"importedPath": p}},
+                {"eventType": "downloadFolderImported", "date": "2026-12-05T10:00:00Z", "downloadId": "NEW",
+                 "data": {"importedPath": p}},
+                {"eventType": "grabbed", "downloadId": "OLD", "id": 1, "date": "2026-12-01T09:00:00Z"},
+                {"eventType": "grabbed", "downloadId": "NEW", "id": 2, "date": "2026-12-05T09:00:00Z"}]
+        a.call = lambda *x, **k: hist
+        self.assertEqual(a.find_grab(p, 1, [7])["id"], 2)                    # whatever order the reply is in
+        hist.reverse()
+        self.assertEqual(a.find_grab(p, 1, [7])["id"], 2)
+        imports = {h["downloadId"]: h for h in hist if h["eventType"] == "downloadFolderImported"}
+        imports["NEW"]["data"]["fileId"] = 55
+        imports["OLD"]["data"]["fileId"] = 44
+        self.assertEqual(a.find_grab(p, 1, [7], file_id=44)["id"], 1)        # the import that made this file
+        self.assertIsInstance(a.find_grab(p, 1, [7], file_id=99), str)         # none: nothing blocklisted
+
+    def test_a_pack_isn_t_blocklisted_on_a_first_try(self):
+        self.arr = GrabArr(self.files)
+        self.arr.grab_has_other_items = lambda grab, parent, items: True
+        self.ctx.arrs = {"c1": self.arr}
+        self.confirm(CORRUPT)
+        out = self.plan()
+        self.assertEqual(out[0]["outcome"], "replaced", out[0])
+        self.assertNotIn("failed", [w[0] for w in self.arr.writes])
+        self.assertIn("came in a pack", out[0]["note"])
+
+    def test_a_scan_takes_the_lock_from_a_short_run(self):
+        import threading
+        from unittest import mock
+        short = engine.RunLock()
+        short.__enter__()
+        engine.clear_stop_request()
+
+        def short_run_stops():
+            for _ in range(200):
+                if engine.stop_now_requested():
+                    break
+                time.sleep(0.05)
+            short.__exit__(None, None, None)
+        t = threading.Thread(target=short_run_stops)
+        t.start()
+        try:
+            with mock.patch.object(engine, "_short_run_going", return_value=True):
+                with engine.RunLock(wait=0.5, yield_short=True):
+                    pass                                          # (got it: the short run gave way)
+        finally:
+            t.join(15)
+            engine.clear_stop_request()
+        with self.assertRaises(engine.SetupError):                # without that, a held lock still refuses
+            other = engine.RunLock()
+            other.__enter__()
+            try:
+                engine.RunLock(wait=0.3).__enter__()
+            finally:
+                other.__exit__(None, None, None)
+
+    def test_monitoring_isn_t_put_back_once_you_turn_it_off(self):
+        self.arr = MonitoredArr(self.files)
+        self.ctx.arrs = {"c1": self.arr}
+        self.confirm(CORRUPT)
+        out = self.plan()
+        aid = out[0]["action_id"]
+        self.con.execute("UPDATE actions SET status='verified' WHERE id=?", (aid,))
+        self.con.commit()
+        self.ctx.cfg["arr"]["restore_monitoring"] = False
+        self.assertEqual(engine.restore_monitoring(self.con, self.ctx), 0)
+        self.assertNotIn("monitored", [w[0] for w in self.arr.writes])
+        self.assertIsNone(self.con.execute("SELECT restore_unmonitored FROM actions WHERE id=?", (aid,)).fetchone()[0])
+
+    def test_the_waits_are_reset_even_when_the_brake_stops_planning(self):
+        engine._save_health_waits({"c1": {"name": "Sonarr", "why": "all its indexers are unavailable",
+                                          "count": 1, "at": time.time()}})
+        engine.set_brake("test brake\n")
+        try:
+            engine.plan_replacements(self.con, self.ctx, True)
+        finally:
+            engine.release_brake(reviewed=engine.brake_text())
+        self.assertEqual(engine.health_waits(), [])
+
+    def test_the_notice_only_while_it_s_current(self):
+        from unittest import mock
+        from framemedic import advisor
+        s = settings.load()
+        s["mode"] = "replace"
+        for at, gate, shown in ((time.time(), True, True), (time.time() - 3 * 86400, True, False),
+                                (time.time(), False, False)):
+            engine._save_health_waits({"c1": {"name": "Sonarr", "why": "all its indexers are unavailable",
+                                              "count": 2, "at": at}})
+            s["arr"]["health_gate"] = gate
+            with mock.patch.dict(os.environ):
+                os.environ.pop("FRAMEMEDIC_DEMO", None)
+                found = advisor.findings(s, self.ctx, {"counts": {}, "files": 0}, check_task=False, held_libs=[])
+            self.assertEqual(any("reported all its indexers" in f["text"] for f in found), shown, (at, gate))
+
+    def test_a_short_run_isn_t_the_last_scan(self):
+        from framemedic import reports
+        engine.RunRecord(self.con, "report").finish({"status": "completed"}, "completed", "", None)
+        engine.RunRecord(self.con, "report", kind="new").finish({"status": "completed"}, "completed", "", None)
+        self.assertEqual(len(reports.summary(self.con)["runs"]), 1)
+
+
+class TestReviewRound1Polling(_HomeCase):
+    def test_at_most_25_at_a_time_and_the_next_look_starts_after(self):
+        ctx = engine.Context(settings.load())
+        arr = ImportsArr()
+        ctx.arrs = {"c1": arr}
+        engine.poll_new_imports(ctx)
+        many = []
+        for i in range(30):
+            p = os.path.join(self.lib, "Show", f"New - S02E{i + 1:02d}.mkv")
+            with open(p, "wb") as fh:
+                fh.write(b"x" * 10)
+            os.utime(p, (1, 1))
+            many.append(p)
+        arr.found = many
+        first = engine.poll_new_imports(ctx)
+        self.assertEqual(len(first), 25)
+        arr.found = []
+        self.assertEqual(sorted(first + engine.poll_new_imports(ctx)), sorted(many))     # the rest next time
+        self.assertEqual(engine._load_imports()["since"]["c1"], "2026-12-12T10:00:01Z")
+        self.assertEqual(engine._just_after("2026-12-12T09:40:00.1234567Z"), "2026-12-12T09:40:01Z")
+
+    def test_uninstall_removes_the_new_state_files(self):
+        import types
+        from unittest import mock
+        from framemedic import cli, credstore, paths, scheduler
+        for n in ("new_imports.json", "new_imports.json.tmp", "arr_health.json", "arr_health.json.tmp"):
+            with open(os.path.join(paths.sub("state"), n), "w") as fh:
+                fh.write("{}")
+        with mock.patch.object(scheduler, "status", return_value={"installed": False}), \
+                mock.patch.object(credstore, "delete_secret"):
+            cli.cmd_uninstall_cleanup(types.SimpleNamespace(all=True))
+        left = os.listdir(paths.sub("state")) if os.path.isdir(os.path.join(paths.home(), "state")) else []
+        self.assertFalse([n for n in left if n.startswith(("new_imports", "arr_health"))], left)
 
 
 class TestTheClientSaysWhichItemsWerentMonitored(unittest.TestCase):

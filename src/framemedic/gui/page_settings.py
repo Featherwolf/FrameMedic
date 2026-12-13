@@ -113,20 +113,20 @@ SPEC = {
     ],
     "Sonarr/Radarr": [
         ("arr", "restore_monitoring", "bool", "Put monitoring back after a replacement",
-         "To get a new copy, FrameMedic monitors the episode or movie. If it wasn't monitored before, it's "
-         "unmonitored again once the new copy has passed its check (or you restore the original).", None),
+         "FrameMedic monitors an episode or movie to get its new copy. If it wasn't monitored before, it's "
+         "unmonitored again once the new copy passed its check (or you restore the original). Off: never.", None),
         ("arr", "blocklist_first", "bool", "Blocklist the download a broken file came from",
-         "So Sonarr/Radarr fetches a different release instead of the same one. Needs the download in its history. "
-         "A repeat is always blocklisted.", None),
+         "So Sonarr/Radarr fetches a different release (if it's still in its history; never a whole pack on a "
+         "first try). A repeat is always blocklisted.", None),
         ("arr", "health_gate", "bool", "Wait while Sonarr/Radarr can't download",
-         "When its own health checks say all its indexers or download clients are unavailable, nothing is "
-         "replaced (its record would be deleted with no way to get a new copy) until a later scan.", None),
+         "When its own health checks report all its indexers, or a download client, unavailable, nothing is "
+         "replaced until a later scan (its record would be deleted with no way to get a new copy).", None),
         ("arr", "queue_progress", "bool", "Show how replacements are downloading",
          "Reads Sonarr/Radarr's download queue while a replacement waits for its new copy: progress, time left, "
          "and when an import is blocked. Shown on Replacements and in the sidebar.", None),
         ("arr", "new_imports_minutes", "int", "Check new downloads every (minutes)",
-         "While FrameMedic is open, it asks Sonarr/Radarr what they imported and checks those files soon after, "
-         "instead of at the next scan. 0 = off.", (0, 1440)),
+         "While FrameMedic is open, in its active hours, it asks Sonarr/Radarr what they imported and checks those "
+         "files once they've settled (see Skip files changed), up to 25 at a time. 0 = off.", (0, 1440)),
     ],
     "Report broken download": [
         ("report", "my_sites", "lines", "Your indexer and tracker sites",
