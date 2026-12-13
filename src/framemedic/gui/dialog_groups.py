@@ -24,7 +24,7 @@ class ReleaseGroupsDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 16, 20, 12)
         note = QLabel("The release groups of broken files FrameMedic replaced, most first (replaced by "
-                      "0.4.0 on). Avoid one to have Sonarr/Radarr never grab its releases: you'll see exactly "
+                      "0.4.0 on). Avoid one to have Sonarr/Radarr stop grabbing its releases: you'll see exactly "
                       "what changes first.")
         note.setWordWrap(True)
         note.setObjectName("muted")
@@ -60,6 +60,13 @@ class ReleaseGroupsDialog(QDialog):
         close.clicked.connect(self.reject)
         row.addWidget(close)
         lay.addLayout(row)
+
+    def reject(self):
+        """Close, except while changes are being made: their result is always shown (and closing a dialog whose
+        job is still running would take FrameMedic down with it)."""
+        if "groups-apply" in getattr(self, "_job_keys", set()):
+            return
+        super().reject()
 
     def _say(self, text: str):
         choose(self, "Avoid a release group", text, [], plain=True)       # (shown as plain text, never markup)
@@ -100,7 +107,7 @@ class ReleaseGroupsDialog(QDialog):
             if isinstance(p, str):
                 lines.append(f"{a.name}: can't: {p}.")
                 continue
-            change = [(pid, name) for pid, name, score in p["profiles"] if score != AVOID_SCORE]
+            change = [(pid, name) for pid, name, score in p["profiles"] if score > AVOID_SCORE]
             if not change and not p["new"]:
                 lines.append(f"{a.name}: already avoided.")
                 continue
@@ -113,7 +120,7 @@ class ReleaseGroupsDialog(QDialog):
         if not todo:
             self._say("\n".join(lines))
             return
-        text = (f"To have Sonarr/Radarr never grab a release from {g['group']}, FrameMedic would make these "
+        text = (f"To have Sonarr/Radarr stop grabbing releases from {g['group']}, FrameMedic would make these "
                 "changes:\n\n" + "\n".join(lines) + "\n\nFiles you already have from that group then count as "
                 "below your profile's cutoff, so where upgrades are allowed Sonarr/Radarr may fetch better ones. "
                 "To undo it, delete that custom format in Sonarr/Radarr (Settings > Custom Formats).")

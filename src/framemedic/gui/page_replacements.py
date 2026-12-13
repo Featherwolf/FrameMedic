@@ -401,9 +401,12 @@ class ReplacementsPage(QWidget):
 
     def show_groups(self):
         from .dialog_groups import ReleaseGroupsDialog
-        d = ReleaseGroupsDialog(self.get_con(), self.get_ctx(), self)
+        old = getattr(self, "_groups_dialog", None)
+        # the last one is freed only once its Sonarr/Radarr work is over: a thread deleted while running aborts Qt
+        if old is not None and not any(j.isRunning() for j in getattr(old, "_jobs", [])):
+            old.deleteLater()
+        d = self._groups_dialog = ReleaseGroupsDialog(self.get_con(), self.get_ctx(), self)
         d.exec()
-        d.deleteLater()
 
     def report_download(self):
         a = self._report_target()

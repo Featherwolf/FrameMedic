@@ -2822,8 +2822,17 @@ def sync_broken_tags(con, ctx, budget=None) -> int:
     want: dict = {}
     partial: set = set()
     down: set = set()
-    for r in con.execute("SELECT path FROM files WHERE verdict='corrupt' AND imported IS NULL").fetchall():
-        if budget is not None and budget.expired():
+
+    def out_of_time():                      # (asked without making a finished run look paused)
+        if budget is None:
+            return False
+        before = budget.reason
+        spent = budget.expired()
+        budget.reason = before
+        return spent
+    for r in con.execute("SELECT path FROM files WHERE verdict='corrupt' AND imported IS NULL "
+                         "AND COALESCE(user_override, '') <> 'ignore'").fetchall():
+        if out_of_time():
             return 0                                   # (out of time: nothing half-done is sent)
         cid = settings_mod.owner_of(ctx.settings, r["path"])
         arr = ctx.arrs.get(cid) if cid else None
@@ -2848,6 +2857,11 @@ def sync_broken_tags(con, ctx, budget=None) -> int:
     for cid, arr in ctx.arrs.items():
         if hasattr(arr, "set_tag"):
             servers.setdefault(str(getattr(arr, "url", cid)).rstrip("/").lower(), []).append(cid)
+    # one server added under two addresses can't be told apart: no connection removes the tag from an item that
+    # any connection of the same kind wants (with two real servers, at worst a tag stays until the next scan)
+    by_kind: dict = {}
+    for cid, arr in ctx.arrs.items():
+        by_kind.setdefault(getattr(arr, "kind", None), set()).update(want.get(cid, set()))
     for cids in servers.values():
         if down & set(cids):
             continue
@@ -2858,7 +2872,7 @@ def sync_broken_tags(con, ctx, budget=None) -> int:
                      BROKEN_TAG)
         try:
             changed += arr.set_tag(BROKEN_TAG, set().union(*(want.get(c, set()) for c in cids)),
-                                   remove_others=not keep_others)
+                                   remove_others=not keep_others, keep=by_kind.get(getattr(arr, "kind", None), set()))
         except ApiError as e:
             log.info("%s: couldn't update its %s tag (%s)", arr.name, BROKEN_TAG, e)
     if changed:

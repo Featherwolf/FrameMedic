@@ -113,12 +113,12 @@ def clean_name(v, secret: str = "", longest: int = 30) -> str | None:
     v = v.strip()
     if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ ()+-]*", v) or len(v) > longest
             or re.search(r"[A-Za-z0-9_-]{24,}", v) or scrub_credentials(v) != v or (secret and has_key_run(v, secret))
-            or re.match(r"\d{1,3}(\.\d{1,3}){3}\b", v) or "localhost" in v.lower()):
+            or re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", v) or "localhost" in v.lower()):
         return None
     return v
 
 
-AVOID_SCORE = -10000          # below any profile's minimum score: a release from that group is never grabbed
+AVOID_SCORE = -10000          # far below a profile's usual minimum score: releases from that group aren't grabbed
 
 
 def has_key_run(text: str, secret: str) -> bool:
@@ -630,7 +630,7 @@ class Arr:
 
     @_readable
     def avoid_group(self, group: str, profile_ids: list | None = None) -> dict:
-        """Make Sonarr/Radarr never grab a release from `group`: a custom format matching exactly that release
+        """Make Sonarr/Radarr stop grabbing releases from `group`: a custom format matching exactly that release
         group, scored AVOID_SCORE in each quality profile. With profile_ids None it only reads and says what it
         would change: {"format", "pattern", "new", "profiles": [(id, name, score now)]}. With the ids shown it
         makes exactly those changes (only those profiles, and only where the score isn't that already) and
@@ -671,7 +671,7 @@ class Arr:
                     raise ApiError("the custom format couldn't be made")
                 out["added"] = True
             for p in profiles:
-                if p["id"] not in profile_ids or score_now(p) == AVOID_SCORE:
+                if p["id"] not in profile_ids or score_now(p) <= AVOID_SCORE:      # (never raised)
                     continue
                 items = [i for i in (p.get("formatItems") or []) if isinstance(i, dict)]
                 entry = next((i for i in items if i.get("format") == cf["id"]), None)
@@ -698,9 +698,10 @@ class Arr:
         return t[:120]
 
     @_readable
-    def set_tag(self, label: str, ids: set, remove_others: bool = True) -> int:
+    def set_tag(self, label: str, ids: set, remove_others: bool = True, keep=()) -> int:
         """Give exactly these series/movies (ids) the tag `label`: added where missing, removed from the others
-        (unless remove_others is False). The tag is made only when something needs it. Returns how many changed."""
+        (unless remove_others is False), never from `keep`. The tag is made only when something needs it.
+        Returns how many changed."""
         tags = self.call("GET", "/tag")
         tid = next((t["id"] for t in (tags if isinstance(tags, list) else []) if isinstance(t, dict)
                     and t.get("label") == label and _ok_id(t.get("id"))), None)
@@ -717,7 +718,7 @@ class Arr:
         have = {i["id"] for i in items if tid in (i.get("tags") or [])}
         exists = {i["id"] for i in items}
         add = sorted((set(ids) & exists) - have)            # (an item deleted there since isn't sent)
-        rem = sorted(have - set(ids)) if remove_others else []
+        rem = sorted(have - set(ids) - set(keep)) if remove_others else []
         path, field = ("/series/editor", "seriesIds") if sonarr else ("/movie/editor", "movieIds")
         if rem:
             self.call("PUT", path, {field: rem, "tags": [tid], "applyTags": "remove"})

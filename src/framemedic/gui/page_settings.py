@@ -131,9 +131,9 @@ SPEC = {
          "While FrameMedic is open, it asks Sonarr/Radarr what they imported and checks those files once they've "
          "settled (see Skip files changed), up to 25 at a time. 0 = off.", (0, 1440)),
         ("arr", "tag_broken", "bool", "Tag items with a broken file",
-         "Adds the tag framemedic-corrupt in Sonarr/Radarr to a series or movie with a broken file or a replacement "
-         "under way, and removes it once that's over. It changes their data, so it's off unless you turn it on. "
-         "Turned off, tags stay; remove them with Sonarr/Radarr's mass editor.", None),
+         "Tags a series or movie with a broken file or a replacement under way framemedic-corrupt in "
+         "Sonarr/Radarr, and removes it once that's over. Turned off, tags stay (Sonarr/Radarr's mass editor "
+         "removes them).", None),
     ],
     "Report broken download": [
         ("report", "my_sites", "lines", "Your indexer and tracker sites",

@@ -92,8 +92,9 @@ class TagArr(Arr):
         m["parent_id"] = 1 + self.files.index(path)
         return m
 
-    def set_tag(self, label, ids, remove_others=True):
+    def set_tag(self, label, ids, remove_others=True, keep=()):
         self.asked.append((label, set(ids), remove_others))
+        self.kept = set(keep)
         return len(ids)
 
 
@@ -139,6 +140,12 @@ class TestBrokenItemsAreTagged(_Rules):
         engine.sync_broken_tags(self.con, self.ctx)
         self.assertEqual(self.arr.asked, [("framemedic-corrupt", set(), True)])
 
+    def test_not_a_file_you_marked_fine(self):
+        self.con.execute("UPDATE files SET user_override='ignore' WHERE path=?", (self.files[1],))
+        self.con.commit()
+        engine.sync_broken_tags(self.con, self.ctx)
+        self.assertEqual(self.arr.asked, [("framemedic-corrupt", set(), True)])
+
     def test_a_server_that_doesn_t_answer_is_asked_nothing_more(self):
         self.con.execute("UPDATE files SET verdict='corrupt'")
         self.con.commit()
@@ -151,8 +158,35 @@ class TestBrokenItemsAreTagged(_Rules):
         engine.sync_broken_tags(self.con, self.ctx)
         self.assertEqual((len(calls), self.arr.asked), (1, []))
 
+    def test_one_server_under_two_addresses_keeps_both_tags(self):
+        twin = TagArr(self.files)
+        self.arr.url, twin.url = "http://sonarr.invalid:8989", "http://203.0.113.7:8989"
+        self.ctx.arrs = {"c1": self.arr, "c2": twin}
+        self.con.execute("INSERT INTO actions (pkey, path, status, service, parent_id, created) "
+                         "VALUES ('k', 'x', 'pending', 'c2', 9, 0)")
+        self.con.commit()
+        engine.sync_broken_tags(self.con, self.ctx)
+        self.assertEqual((self.arr.kept, twin.kept), ({2, 9}, {2, 9}))
+        s = FakeServer(tags=[{"id": 7, "label": "framemedic-corrupt"}],
+                       items=[{"id": 2, "tags": [7]}, {"id": 9, "tags": [7]}, {"id": 4, "tags": [7]}])
+        client(s).set_tag("framemedic-corrupt", {2}, keep={2, 9})
+        self.assertEqual(s.writes, [("/series/editor", "remove", [4], [7])])
+
+    def test_a_finished_run_isn_t_made_to_look_paused(self):
+        class Ends:
+            reason = None
+
+            def expired(self):
+                self.reason = "hours"
+                return False
+        b = Ends()
+        engine.sync_broken_tags(self.con, self.ctx, b)
+        self.assertIsNone(b.reason)
+
     def test_out_of_time_sends_nothing(self):
         class Spent:
+            reason = None
+
             def expired(self):
                 return True
         self.assertEqual(engine.sync_broken_tags(self.con, self.ctx, Spent()), 0)
@@ -218,7 +252,7 @@ class TestAvoidAReleaseGroup(unittest.TestCase):
         for good in ("FLUX", "NTb", "d3g", "SPARKS", "Tigole (QxR)", "EVO-x"):
             self.assertEqual(clients.clean_name(good), good)
         for bad in ("", " ", "<b>x</b>", "a/b", "http://x", "x" * 31, "A" * 24, "-x", None, 7, "line\nbreak",
-                    "203.0.113.20", "198.51.100.5 (Jackett)", "localhost"):
+                    "203.0.113.20", "198.51.100.5 (Jackett)", "grp 203.0.113.5", "localhost"):
             self.assertIsNone(clients.clean_name(bad), bad)
         self.assertIsNone(clients.clean_name("kkkkkkkkkk", "k" * 32))                    # (part of the key)
 
@@ -319,6 +353,39 @@ class TestReleaseGroupsAreCounted(_Rules):
         self.assertTrue(d.avoid_btn.isEnabled())
         self.assertEqual(d._arrs(d._group()), [])          # (the stand-in can't change anything)
         d.deleteLater()
+        app.processEvents()
+
+    def test_it_can_t_be_closed_or_freed_while_it_works(self):
+        import threading
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        from unittest import mock
+        from framemedic.gui import dialog_groups, page_replacements
+        from framemedic.gui.worker import run_job
+        page = page_replacements.ReplacementsPage(lambda: self.con, lambda: self.ctx)
+        go = threading.Event()
+        shown = []
+        with mock.patch.object(dialog_groups.ReleaseGroupsDialog, "exec", lambda d: shown.append(d)):
+            page.show_groups()
+            first = shown[0]
+            job = run_job(first, go.wait, 5, key="groups-apply")
+            first.setVisible(True)
+            first.reject()
+            self.assertTrue(first.isVisible())                       # not closed while it makes changes
+            page.show_groups()                                       # and not freed: its thread still runs
+            app.processEvents()
+            self.assertTrue(job.isRunning())
+            first.objectName()                                       # (still alive)
+            go.set()
+            job.wait(5000)
+            app.processEvents()
+            page.show_groups()                                       # now the finished one can go
+        first.reject()
+        page.deleteLater()
         app.processEvents()
 
 
