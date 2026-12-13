@@ -42,8 +42,16 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
     asks them what happened, and keeps the file in quarantine if it can't tell
   - the next run carries on where the last one left off
   - a library folder that's offline is skipped for that run; its files aren't forgotten
-- **Repeat offenders.** If a replacement turns out bad too, that release is blocklisted in
-  Sonarr/Radarr and the item is flagged for you.
+- **Repeat offenders.** The release a broken file came from is blocklisted in Sonarr/Radarr, so a
+  different one is fetched (from the first replacement, unless you turn that off; always from the second).
+  If a replacement turns out bad too, the item is flagged for you.
+- **Working with Sonarr/Radarr** (Settings > Replacement > Sonarr/Radarr, each optional):
+  - nothing is replaced while Sonarr/Radarr's own health checks say it can't download (all its indexers or
+    download clients unavailable); the Dashboard says so
+  - Replacements and the sidebar show how each replacement's download is getting on
+  - while FrameMedic is open, files Sonarr/Radarr import are checked soon after, in a short run of their own
+  - an episode or movie FrameMedic monitored to get its new copy is unmonitored again afterwards, if it
+    wasn't monitored before
 - **Your keys stay yours.** API keys and tokens live in Windows Credential Manager, never in a file
   or a log, and are never sent to another address if a server redirects. FrameMedic sends no
   telemetry (see [privacy](../SECURITY.md#privacy)).
