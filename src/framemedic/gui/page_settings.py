@@ -98,7 +98,7 @@ SPEC = {
         ("replace", "max_per_day", "int", "Files replaced per day, at most",
          "Across all runs in any 24 hours. Limits the damage if a check ever goes wrong.", (0, 10000)),
         ("replace", "min_age_hours", "int", "Don't replace files changed in the last (hours)", "Gives a fresh download time to settle before it can be replaced.", (0, 720)),
-        ("replace", "max_strikes", "int", "Give up after this many bad copies", "The bad release is blocklisted after the first repeat.", (1, 10)),
+        ("replace", "max_strikes", "int", "Give up after this many bad copies", "Each bad release is blocklisted (from the first, if that's on under Sonarr/Radarr).", (1, 10)),
         ("replace", "replacement_timeout_hours", "int", "Flag if no replacement arrives within (hours)", "The replacement is then listed under Needs attention.", (1, 2000)),
     ],
     "Safety brake": [
@@ -115,6 +115,9 @@ SPEC = {
         ("arr", "restore_monitoring", "bool", "Put monitoring back after a replacement",
          "To get a new copy, FrameMedic monitors the episode or movie. If it wasn't monitored before, it's "
          "unmonitored again once the new copy has passed its check (or you restore the original).", None),
+        ("arr", "blocklist_first", "bool", "Blocklist the download a broken file came from",
+         "So Sonarr/Radarr fetches a different release instead of the same one. Needs the download in its history. "
+         "A repeat is always blocklisted.", None),
     ],
     "Report broken download": [
         ("report", "my_sites", "lines", "Your indexer and tracker sites",

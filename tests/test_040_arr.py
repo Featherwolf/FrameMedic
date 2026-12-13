@@ -109,6 +109,52 @@ class TestRestoreMonitoring(_Rules):
         self.assertIn("restore_unmonitored", store.LOCAL_ONLY)
 
 
+class GrabArr(MonitoredArr):
+    """Knows the download each file came from (or not), and records marking it failed."""
+
+    def __init__(self, files, grab=True, **kw):
+        super().__init__(files, unmonitored=False, **kw)
+        self.grab = grab
+
+    def find_grab(self, path, parent_id, item_ids):
+        if self.grab:
+            return {"id": 900 + self.files.index(path), "eventType": "grabbed"}
+        return "could not find the download history for this file, so nothing was blocklisted"
+
+    def mark_failed(self, grab):
+        self.writes.append(("failed", grab["id"]))
+        return "blocklisted the release it came from"
+
+
+class TestBlocklistTheFirstBadDownload(_Rules):
+    """#1: the download a broken file came from is blocklisted from the first replacement (an option)."""
+
+    def _go(self, grab=True, on=True):
+        self.arr = GrabArr(self.files, grab=grab)
+        self.ctx.arrs = {"c1": self.arr}
+        self.ctx.cfg["arr"]["blocklist_first"] = on
+        self.confirm(CORRUPT)
+        out = self.plan()
+        self.assertEqual(out[0]["outcome"], "replaced", out[0])
+        return out[0]
+
+    def test_marked_failed_before_its_record_is_deleted(self):
+        o = self._go()
+        kinds = [w[0] for w in self.arr.writes]
+        self.assertEqual(kinds[:2], ["failed", "delete"])
+        self.assertIn("blocklisted the release it came from", o["note"])
+
+    def test_not_when_it_s_off(self):
+        self._go(on=False)
+        self.assertNotIn("failed", [w[0] for w in self.arr.writes])
+
+    def test_replaced_anyway_when_its_download_isn_t_in_the_history(self):
+        o = self._go(grab=False)
+        self.assertNotIn("failed", [w[0] for w in self.arr.writes])
+        self.assertIn("nothing was blocklisted", o["note"])
+        self.assertIn("search", [w[0] for w in self.arr.writes])
+
+
 class TestTheClientSaysWhichItemsWerentMonitored(unittest.TestCase):
     def _sonarr(self, eps):
         a = clients.Arr("sonarr", "http://sonarr.invalid:8989", "k" * 32)

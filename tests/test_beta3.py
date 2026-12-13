@@ -44,6 +44,7 @@ class TestPauseAfterAFailedReplacement(_Rules):
         self.assertEqual(a["status"], "needs_attention")
         self.assertTrue(os.path.exists(a["quarantine_path"]) and os.path.exists(new))
         self.arr.writes.clear()
+        self.ctx.cfg["arr"]["blocklist_first"] = False     # (so any blocklisting here would be a retry of this one)
         out = self.plan(limit=50)
         mine = [o for o in out if key_of(o["path"]) == key_of(new)]
         self.assertTrue(all(o["outcome"] == "skipped" for o in mine))      # left alone (or not even a candidate)

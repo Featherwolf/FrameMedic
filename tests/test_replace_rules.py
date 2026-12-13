@@ -96,7 +96,8 @@ class TestBeforeMoving(_Rules):
         self.assertEqual(len(moved), 1)
         q = self.con.execute("SELECT quarantine_path FROM actions").fetchone()[0]
         self.assertTrue(q.startswith(self.qroot) and os.path.exists(q))   # moved, not deleted
-        self.assertEqual([w[0] for w in self.arr.writes], ["delete", "monitor", "search"])
+        # the download it came from is blocklisted first (0.4.0: from the first replacement, by default)
+        self.assertEqual([w[0] for w in self.arr.writes], ["blocklist", "delete", "monitor", "search"])
 
     def test_fresh_check_that_passes_leaves_the_file_alone(self):
         self.confirm({"status": "ok", "detail": "", "errors": 0})

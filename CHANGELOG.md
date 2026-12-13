@@ -5,6 +5,8 @@
 **New**
 - After a replacement, an episode or movie that wasn't monitored is unmonitored again (FrameMedic monitors it to
   get the new copy). Settings > Replacement > Sonarr/Radarr.
+- The download a broken file came from is blocklisted from the first replacement, so Sonarr/Radarr fetches a
+  different release (an option, on by default).
 
 ## 0.3.1
 

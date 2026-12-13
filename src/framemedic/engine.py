@@ -2494,9 +2494,12 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
     qpath = unique_path(quarantine_path_for(ctx.cfg, f["path"], stamp))
     checked_qid = checked_qid or quick_id(f["path"])  # the file the fresh check confirmed: the only one that moves
     grab = None
-    if strikes:                         # which download is it? looked up while the file is still in place
+    # blocklist the download it came from: from the first replacement if you chose that, always from the second
+    blocklist = bool(strikes) or bool((ctx.cfg.get("arr") or {}).get("blocklist_first", True))
+    if blocklist:                       # which download is it? looked up while the file is still in place
         try:
-            grab = arr.find_grab(f["path"], m["parent_id"], m["item_ids"]) if hasattr(arr, "find_grab") else "legacy"
+            grab = arr.find_grab(f["path"], m["parent_id"], m["item_ids"]) if hasattr(arr, "find_grab") else (
+                "legacy" if hasattr(arr, "blocklist_release_of") else "this connection can't blocklist")
         except ApiError as e:
             grab = f"couldn't look up its download ({e}), so nothing was blocklisted"
     # still that file, and still wanted: something may have taken its place, or you may have changed your mind,
@@ -2556,7 +2559,7 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
         con.commit()
         return {"outcome": "skipped", "note": f"{changed}; nothing was deleted"
                 + ("" if r == "rolled_back" else " (the original stays in quarantine)")}
-    if strikes:                         # you asked for another try: the exact bad download is blocklisted
+    if blocklist:                       # the exact bad download is blocklisted, so a different one is fetched
         # (only now: Sonarr/Radarr confirmed the record just above, before any change there)
         try:
             if grab == "legacy":

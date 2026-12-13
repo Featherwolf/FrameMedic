@@ -128,6 +128,8 @@ DEFAULTS: dict = {
     "arr": {
         # an episode or movie FrameMedic monitored so it could be searched is unmonitored again once replaced
         "restore_monitoring": True,
+        # the download a broken file came from is blocklisted from the first replacement (always from the second)
+        "blocklist_first": True,
     },
     "recheck": {
         # deep-check unchanged files again after N days with new random sample points (0 = never)
