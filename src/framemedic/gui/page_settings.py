@@ -89,6 +89,8 @@ SPEC = {
         ("checks", "segment_seconds", "int", "Seconds per sample", "How long each decoded sample is.", (2, 60)),
         ("checks", "new_file_days", "int", "A file counts as new for (days)", "New files are checked first.", (0, 365)),
         ("checks", "min_file_age_minutes", "int", "Skip files changed in the last (minutes)", "They may still be importing.", (0, 1440)),
+        ("checks", "follow_renames", "bool", "Keep results when a file is renamed or moved",
+         "Proven by its content (the same size and fingerprint), never by its name, so it isn't checked again.", None),
     ],
     "Content checks": CONTENT,
     "Tolerances (advanced)": TOLERANCES,

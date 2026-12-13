@@ -10,6 +10,8 @@
 - While FrameMedic is open, new downloads are checked once they've settled (about an hour after Sonarr/Radarr
   import them), instead of at the next scan.
 - After a replacement, an episode or movie that wasn't monitored is unmonitored again.
+- A file renamed or moved (by Sonarr/Radarr, another program or you) keeps its check results instead of being
+  checked again; it's recognised by its content, never by its name.
 
 **Changed**
 - The download a broken file came from is now blocklisted from the first replacement (it was the second), so

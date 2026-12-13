@@ -60,6 +60,8 @@ DEFAULTS: dict = {
                        ".mpeg", ".webm", ".flv"],
         "skip_name_contains": ["-sample.", ".sample.", "-trailer.", "-featurette."],
         "min_file_age_minutes": 60,
+        # a file renamed or moved (same content, proven by its fingerprint) keeps its check results
+        "follow_renames": True,
         "new_file_days": 7,
         "deep_segments": 5,
         "deep_segments_new": 10,

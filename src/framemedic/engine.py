@@ -177,6 +177,46 @@ def walk_roots(cfg: dict, junk: list | None = None, failed: list | None = None):
                     continue
 
 
+def _carry_moved(con, new_rows: list, gone: list, ts: float) -> set:
+    """Files renamed or moved since the last listing (by Sonarr/Radarr, another program or you) keep their check
+    results instead of being checked again as new. Proven by content, never by name: same size, and the new
+    file's fingerprint matches the one its deep check recorded, for exactly one file that just went away.
+    A file with a replacement under way is left as it is. Returns the keys of the rows carried over."""
+    if not new_rows or not gone:
+        return set()
+    busy = {r[0] for r in con.execute("SELECT pkey FROM actions WHERE status IN ('pending','in_progress','replaced',"
+                                      "'needs_attention') AND pkey IS NOT NULL")}
+    by_size: dict = {}
+    for i in range(0, len(gone), 500):
+        part = gone[i:i + 500]
+        for r in con.execute(f"SELECT pkey, size, local_deep_qid FROM files WHERE pkey IN ({','.join('?' * len(part))})"
+                             " AND local_deep_qid IS NOT NULL", part):
+            if r["pkey"] not in busy:
+                by_size.setdefault(r["size"], []).append(r)
+    pairs: dict = {}                       # gone key -> the new files whose content matches it
+    for row in new_rows:
+        k, path, root, size, mtime = row
+        cands = by_size.get(size, [])
+        if not cands:
+            continue
+        q = quick_id(path)
+        hits = [g for g in cands if q and g["local_deep_qid"] == q]
+        if len(hits) == 1:
+            pairs.setdefault(hits[0]["pkey"], []).append(row)
+    taken: set = set()
+    for gk, rows in pairs.items():
+        if len(rows) != 1:
+            continue                       # two copies of the same file: neither is surely this file's history
+        k, path, root, size, mtime = rows[0]
+        con.execute("DELETE FROM files WHERE pkey=?", (k,))
+        con.execute("UPDATE files SET pkey=?, path=?, root=?, mtime=?, last_seen=? WHERE pkey=?",
+                    (k, path, root, mtime, ts, gk))
+        taken.add(gk)
+    if taken:
+        log.info("%d file(s) renamed or moved: their check results are kept (same content)", len(taken))
+    return taken
+
+
 def sync_inventory(con, ctx: Context) -> dict:
     cfg = ctx.cfg
     t0 = now()
@@ -217,6 +257,7 @@ def sync_inventory(con, ctx: Context) -> dict:
     ts = now()
     junk: list = []
     failed: list = []
+    new_rows: list = []
     for root, path, size, mtime in walk_roots(cfg, junk, failed):
         k = key_of(path)
         seen.add(k)
@@ -225,6 +266,7 @@ def sync_inventory(con, ctx: Context) -> dict:
             con.execute("INSERT INTO files(pkey,path,root,size,mtime,first_seen,last_seen) VALUES(?,?,?,?,?,?,?)",
                         (k, path, root, size, mtime, ts, ts))
             new += 1
+            new_rows.append((k, path, root, size, mtime))
         elif old[0] != size or abs((old[1] or 0) - mtime) > 1:
             con.execute("""UPDATE files SET path=?, root=?, size=?, mtime=?, last_seen=?, probe_at=NULL,
                            probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
@@ -244,6 +286,9 @@ def sync_inventory(con, ctx: Context) -> dict:
         log.warning("%d known files are missing (%.0f%%) - not forgetting them this run", len(gone),
                     100 * len(gone) / len(known))
         gone = []
+    moved = _carry_moved(con, new_rows, gone, ts) if (cfg.get("checks") or {}).get("follow_renames", True) else set()
+    gone = [k for k in gone if k not in moved]
+    new -= len(moved)
     for k in gone:
         con.execute("DELETE FROM files WHERE pkey=?", (k,))
     first = {r[0]: r[1] for r in con.execute("SELECT pkey, first_seen FROM junk")}
@@ -252,7 +297,8 @@ def sync_inventory(con, ctx: Context) -> dict:
                     "VALUES(?,?,?,?,?,?,?,?)",
                     [(key_of(p), p, r, kind, sz, mt, first.get(key_of(p), ts), fid) for r, p, kind, sz, mt, fid in junk])
     con.commit()
-    stats = {"files": len(seen), "new": new, "changed": changed, "gone": len(gone), "junk": len(junk),
+    stats = {"files": len(seen), "new": new, "changed": changed, "gone": len(gone), "moved": len(moved),
+             "junk": len(junk),
              "walk_seconds": round(now() - t0), "offline": offline, "unreadable_folders": len(failed)}
     log.info("inventory: %(files)d files, %(new)d new, %(changed)d changed, %(gone)d gone (%(walk_seconds)ds)", stats)
     return stats

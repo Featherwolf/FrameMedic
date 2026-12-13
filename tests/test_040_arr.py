@@ -724,6 +724,81 @@ class TestReviewRound1Polling(_HomeCase):
         self.assertFalse([n for n in left if n.startswith(("new_imports", "arr_health"))], left)
 
 
+class TestRenamedFilesKeepTheirResults(_HomeCase):
+    """#10: a file renamed or moved keeps its check results, proven by its content."""
+
+    def _checked(self, con, path):
+        from framemedic.util import key_of, quick_id
+        con.execute("UPDATE files SET probe_status='ok', probe_at=1, deep_status='ok', deep_at=1, local_deep_qid=? "
+                    "WHERE pkey=?", (quick_id(path), key_of(path)))
+        store.refresh_verdict(con, key_of(path))
+        con.commit()
+
+    def _sync(self, con):
+        return engine.sync_inventory(con, engine.Context(settings.load()))
+
+    def test_a_renamed_file_keeps_its_results(self):
+        from framemedic.util import key_of
+        con = store.connect()
+        self._sync(con)
+        old = self.files[0]
+        self._checked(con, old)
+        new = os.path.join(self.lib, "Show", "Show - S01E01 - Pilot.mkv")
+        os.rename(old, new)
+        st = self._sync(con)
+        self.assertEqual((st["moved"], st["new"], st["gone"]), (1, 0, 0), st)
+        r = con.execute("SELECT * FROM files WHERE pkey=?", (key_of(new),)).fetchone()
+        self.assertEqual((r["deep_status"], r["verdict"], r["path"]), ("ok", "ok", new))
+        self.assertIsNone(con.execute("SELECT 1 FROM files WHERE pkey=?", (key_of(old),)).fetchone())
+        con.close()
+
+    def test_not_without_a_fingerprint_or_for_a_copy_or_under_replacement(self):
+        from framemedic.util import key_of
+        con = store.connect()
+        self._sync(con)
+        a, b, c = self.files[0], self.files[1], self.files[2]
+        self._checked(con, b)
+        self._checked(con, c)
+        con.execute("INSERT INTO actions(pkey, status, created, updated) VALUES(?, 'pending', 1, 1)", (key_of(c),))
+        con.commit()
+        for p in (a, b, c):                                       # (a was never deep-checked here)
+            os.rename(p, p.replace("S01E", "Renamed S01E"))
+        st = self._sync(con)
+        self.assertEqual(st["moved"], 1, st)                      # only b: a has no fingerprint, c is busy
+        nb = b.replace("S01E", "Renamed S01E")
+        self.assertEqual(con.execute("SELECT deep_status FROM files WHERE pkey=?", (key_of(nb),)).fetchone()[0], "ok")
+        for p in (a, c):
+            n = p.replace("S01E", "Renamed S01E")
+            self.assertIsNone(con.execute("SELECT deep_status FROM files WHERE pkey=?", (key_of(n),)).fetchone()[0])
+        con.close()
+
+    def test_two_copies_of_one_file_are_never_guessed(self):
+        from framemedic.util import key_of
+        con = store.connect()
+        self._sync(con)
+        a = self.files[0]
+        self._checked(con, a)
+        data = open(a, "rb").read()
+        os.remove(a)
+        for n in ("Copy 1.mkv", "Copy 2.mkv"):
+            with open(os.path.join(self.lib, "Show", n), "wb") as fh:
+                fh.write(data)
+        st = self._sync(con)
+        self.assertEqual(st["moved"], 0, st)
+        con.close()
+
+    def test_off_in_settings(self):
+        con = store.connect()
+        self._sync(con)
+        self._checked(con, self.files[0])
+        s = settings.load()
+        s["checks"]["follow_renames"] = False
+        settings.save(s)
+        os.rename(self.files[0], self.files[0] + ".renamed.mkv")
+        self.assertEqual(self._sync(con)["moved"], 0)
+        con.close()
+
+
 class TestTheClientSaysWhichItemsWerentMonitored(unittest.TestCase):
     def _sonarr(self, eps):
         a = clients.Arr("sonarr", "http://sonarr.invalid:8989", "k" * 32)
