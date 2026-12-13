@@ -290,7 +290,7 @@ class FilesPage(QWidget):
             "'needs_attention') ORDER BY imported IS NULL, id")}     # (this PC's own last: they win)
         try:
             ctx = self.get_ctx()
-            usable = set(getattr(ctx, "arrs", {}) or {})
+            usable = None if os.environ.get("FRAMEMEDIC_DEMO") == "1" else set(getattr(ctx, "arrs", {}) or {})
             status = settings_mod.root_status(ctx.settings, usable)
             per_file = settings_mod.status_lookup(ctx.settings, usable)
         except Exception:                                    # noqa: BLE001 - (no settings yet: nothing to label)

@@ -76,8 +76,9 @@ def summary(con, ctx=None) -> dict:
     status, per_file = {}, None
     if ctx is not None:
         from . import settings as settings_mod
-        status = settings_mod.root_status(ctx.settings, set(getattr(ctx, "arrs", {}) or {}))
-        per_file = settings_mod.status_lookup(ctx.settings, set(getattr(ctx, "arrs", {}) or {}))
+        usable = None if os.environ.get("FRAMEMEDIC_DEMO") == "1" else set(getattr(ctx, "arrs", {}) or {})
+        status = settings_mod.root_status(ctx.settings, usable)     # (screenshots: invented connections count)
+        per_file = settings_mod.status_lookup(ctx.settings, usable)
 
     def st(root):
         return status.get(os.path.normcase(os.path.normpath(root or "")), ("", "none")) if root else ("", "none")
