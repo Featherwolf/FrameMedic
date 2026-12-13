@@ -884,7 +884,7 @@ class Plex:
         r["version"] = "" if shares_saved_key(v, (self.url,)) else v
         return r
 
-    def refresh_folder(self, folder: str, timeout: float = 20) -> bool:
+    def refresh_folder(self, folder: str, timeout: float = 5) -> bool:
         """Ask Plex to rescan just `folder`, in the movie or TV library holding it (Plex's paths are this PC's).
         False when no library holds it."""
         k = key_of(folder)
@@ -999,10 +999,10 @@ class MediaBrowser:
         return {"version": "" if shares_saved_key(ver, (self.url,)) else ver,
                 "name": "" if shares_saved_key(name, (self.url,)) else name}
 
-    def library_folders(self) -> list[str]:
+    def library_folders(self, timeout: float = 120) -> list[str]:
         """The server's own paths of its movie and TV library folders (plain strings, at most 200)."""
         out = []
-        folders = self.get("/Library/VirtualFolders")
+        folders = self.get("/Library/VirtualFolders", timeout=timeout)
         for vf in folders if isinstance(folders, list) else []:
             if not isinstance(vf, dict) or (vf.get("CollectionType") or "") not in ("movies", "tvshows", "mixed", ""):
                 continue
@@ -1029,21 +1029,21 @@ class MediaBrowser:
         exactly as written in the mapping (a Linux server's paths are case-sensitive)."""
         k = key_of(local)
         for r, loc in self.raw_maps:
-            lk = key_of(loc)
-            if k == lk or k.startswith(lk + os.sep):
+            lk = key_of(loc).rstrip(os.sep)                     # (a drive root, E:\, too)
+            if k.rstrip(os.sep) == lk or k.startswith(lk + os.sep):
                 rest = [p for p in local[len(os.path.normpath(loc)):].replace("/", "\\").split("\\") if p]
                 sep = "/" if "/" in r or not re.match(r"^[A-Za-z]:|^\\\\", r) else "\\"
                 return sep.join([r.rstrip("\\/")] + rest)
         return local if os.path.isabs(local) and not local.startswith("/") else None
 
-    def refresh_folder(self, folder: str, timeout: float = 20) -> bool:
+    def refresh_folder(self, folder: str, timeout: float = 5) -> bool:
         """Tell the server `folder` changed, so it rescans just that folder; only one inside its own movie or
         TV library folders. False when none holds it."""
         sp = self.to_server(folder)
         if not sp:
             return False
         k = key_of(sp)
-        if not any(k == key_of(r) or k.startswith(key_of(r) + os.sep) for r in self.library_folders()):
+        if not any(k == key_of(r) or k.startswith(key_of(r) + os.sep) for r in self.library_folders(timeout)):
             return False
         base = self.url + ("/emby" if self.kind == "emby" and not self.url.lower().endswith("/emby") else "")
         try:

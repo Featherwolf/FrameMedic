@@ -20,7 +20,7 @@ FILTERS = [("Flagged (corrupt + suspect)", ("corrupt", "suspect")), ("Corrupt", 
            ("OK", ("ok",)), ("Not checked yet", (None,)), ("Everything", None)]
 COLS = ["", "Verdict", "Scheduled", "Replaced by", "File", "Size", "Modified", "Last checked", "Problem"]
 WHERE = [("All folders", None), ("Sonarr/Radarr folders (replaced)", ("arr",)),
-         ("Other folders (reported only)", ("scan", "none"))]
+         ("Other folders (reported only)", ("scan", "none", "nokey", "overlap", "held"))]
 
 
 def scheduled_text(r: dict) -> str:
@@ -289,16 +289,28 @@ class FilesPage(QWidget):
             "SELECT pkey, status, imported FROM actions WHERE status IN ('pending','in_progress','replaced',"
             "'needs_attention') ORDER BY imported IS NULL, id")}     # (this PC's own last: they win)
         try:
-            status = settings_mod.root_status(self.get_ctx().settings)
+            ctx = self.get_ctx()
+            usable = set(getattr(ctx, "arrs", {}) or {})
+            status = settings_mod.root_status(ctx.settings, usable)
+            per_file = settings_mod.status_lookup(ctx.settings, usable)
         except Exception:                                    # noqa: BLE001 - (no settings yet: nothing to label)
-            status = {}
+            status, per_file = {}, None
+        try:
+            auto = settings_mod.load().get("mode") == "replace"
+        except Exception:                                    # noqa: BLE001
+            auto = True
         kinds = WHERE[self.where.currentIndex()][1]
         rows = []
         for r in con.execute(sql, params):
-            by, kind = status.get(os.path.normcase(os.path.normpath(r["root"])), ("", "none")) if r["root"] \
-                else ("", "none")
+            if per_file is not None and r["verdict"] in ("corrupt", "suspect"):
+                by, kind = per_file(r["path"])            # (a flagged file: exactly as when acting, junctions too)
+            else:
+                by, kind = status.get(os.path.normcase(os.path.normpath(r["root"])), ("", "none")) if r["root"] \
+                    else ("", "none")
             if kinds is not None and kind not in kinds:
                 continue
+            if kind == "arr" and not auto:
+                by += " (Auto-replace off)"
             rows.append({"pkey": r["pkey"], "verdict": r["verdict"], "path": r["path"], "size": r["size"],
                          "mtime": r["mtime"], "checked": r["deep_at"] or r["probe_at"], "problem": reports.problem_text(r),
                          "override": r["user_override"], "queued": r["queued"], "action": open_acts.get(r["pkey"]),

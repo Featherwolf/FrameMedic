@@ -9,8 +9,10 @@ from __future__ import annotations
 import logging
 import re
 
-from . import credstore
+from . import __version__, credstore
 from .clients import ApiError, http_json
+
+_UA = {"User-Agent": f"FrameMedic/{__version__}"}        # (Discord's front end refuses a bare Python one)
 
 log = logging.getLogger("framemedic")
 
@@ -20,6 +22,14 @@ _DISCORD = re.compile(r"^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/w
 _TOPIC = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 EVENTS = {"on_corrupt": "new broken files", "on_attention": "replacements that need attention",
           "on_brake": "the safety brake", "on_drive": "a failing drive"}
+
+
+def check(topic: str | None = None, hook: str | None = None) -> None:
+    """Raise ValueError if either value can't be used (nothing is saved)."""
+    if hook is not None and not _DISCORD.match(hook.strip()):
+        raise ValueError("that isn't a Discord webhook address (https://discord.com/api/webhooks/...)")
+    if topic is not None and not _TOPIC.match(topic.strip()):
+        raise ValueError("a topic is letters, digits, - and _ (up to 64)")
 
 
 def save_discord(webhook_url: str) -> None:
@@ -75,7 +85,7 @@ def send(s: dict, title: str, text: str) -> list[str]:
             out.append(f"ntfy: not sent ({_why(state)})")
         else:
             try:
-                http_json("POST", credstore.origin_of(n["ntfy_server"]), {},
+                http_json("POST", credstore.origin_of(n["ntfy_server"]), dict(_UA),
                           {"topic": topic, "title": title, "message": text, "tags": ["film_frames"]},
                           timeout=20, op="notify")
                 out.append("ntfy: sent")
@@ -87,7 +97,7 @@ def send(s: dict, title: str, text: str) -> list[str]:
             out.append(f"Discord: not sent ({_why(state)})")
         else:
             try:
-                http_json("POST", f"{DISCORD_ORIGIN}/api/webhooks/{hook}", {},
+                http_json("POST", f"{DISCORD_ORIGIN}/api/webhooks/{hook}", dict(_UA),
                           {"content": f"**{title}**\n{text}", "username": "FrameMedic",
                            "allowed_mentions": {"parse": []}}, timeout=20, op="notify")
                 out.append("Discord: sent")

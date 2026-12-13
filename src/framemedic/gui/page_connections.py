@@ -258,7 +258,7 @@ class ConnectionDialog(QDialog):
 
 
 class MediaServerCard(FormCard):
-    """Jellyfin or Emby (optional). Read-only, like Plex: the files it couldn't read are checked first, and
+    """Jellyfin or Emby (optional), like Plex: the files it couldn't read are checked first, and
     checks pause while it transcodes. Library folders map its paths to this PC's when they differ."""
 
     saved = Signal()
@@ -266,7 +266,7 @@ class MediaServerCard(FormCard):
     def __init__(self, kind: str, parent=None):
         self.kind, self.name = kind, MediaBrowser.NAMES[kind]
         super().__init__(f"{self.name} (optional)",
-                         f"Checks files {self.name} couldn't read first, and pauses while it transcodes. Read only.",
+                         f"Checks files {self.name} couldn't read first, and pauses while it transcodes.",
                          label_width=110, parent=parent)
         self.on = QCheckBox()
         self.url = QLineEdit()

@@ -325,7 +325,7 @@ def _secrets(s: dict) -> list[str]:
     out = []
     try:
         from .clients import url_secrets
-        for name, _label, url in credstore.key_names(s):
+        for name, _label, url in credstore.export_names(s):
             out += credstore.every_key_strict(name)   # one strict read each: a failed read stops the export
             out += url_secrets(url)                   # and the sign-in parts of its saved address
         for c in s.get("connections") or []:

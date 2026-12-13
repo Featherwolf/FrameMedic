@@ -42,7 +42,7 @@ DEFAULTS: dict = {
     # Library folders scanned without any Sonarr/Radarr: [{path, enabled}]
     "folders": [],
     "plex": {"enabled": False, "url": "http://127.0.0.1:32400", "flag_unanalysed": True},
-    # Jellyfin / Emby: read-only, like Plex. paths: [{"server": its library folder, "local": the same on this PC}]
+    # Jellyfin / Emby, like Plex (read, and asked to rescan a folder a file moved). paths: [{"server": its library folder, "local": the same on this PC}]
     "jellyfin": {"enabled": False, "url": "http://127.0.0.1:8096", "flag_unanalysed": True, "paths": []},
     "emby": {"enabled": False, "url": "http://127.0.0.1:8096", "flag_unanalysed": True, "paths": []},
     # notifications after a scan (0.4.0): counts only. The ntfy topic and the Discord webhook are kept in
@@ -326,16 +326,26 @@ def owner_of(s: dict, path: str) -> str | None:
     """The connection that may act on a file, decided from today's folders (links and junctions
     resolved). None: the file isn't in any library folder now. "": a folder it's in isn't connected (scan
     only, or a plain folder), so it's never sent to Sonarr/Radarr."""
+    return owner_lookup(s)(path)[0]
+
+
+def owner_lookup(s: dict):
+    """owner_of for many paths: the folders are resolved once. Returns path -> (owner as owner_of gives it, the
+    (folder, connection id) pairs that hold the path)."""
     by_id = {c["id"]: c for c in s["connections"]}
-    k = _real(path)
-    hits = [(r, cid) for r, cid in ((_real(r), cid) for r, cid in all_roots(s)) if _inside(k, r)]
-    if not hits:
-        return None
-    if any(not cid or not connected(by_id.get(cid)) for _r, cid in hits):
-        return ""
-    deepest = max(len(r) for r, _ in hits)
-    owners = {cid for r, cid in hits if len(r) == deepest}
-    return owners.pop() if len(owners) == 1 else ""
+    roots = [(_real(r), cid) for r, cid in all_roots(s)]
+
+    def look(path: str):
+        k = _real(path)
+        hits = [(r, cid) for r, cid in roots if _inside(k, r)]
+        if not hits:
+            return None, hits
+        if any(not cid or not connected(by_id.get(cid)) for _r, cid in hits):
+            return "", hits
+        deepest = max(len(r) for r, _ in hits)
+        owners = {cid for r, cid in hits if len(r) == deepest}
+        return (owners.pop() if len(owners) == 1 else ""), hits
+    return look
 
 
 def folder_overlap(s: dict, path: str, skip_conn: str | None = None) -> str | None:
@@ -445,14 +455,47 @@ def replaced_by(s: dict, cid: str | None) -> tuple[str, str]:
     return (c.get("name") or str(c.get("kind", "")).title() or "Sonarr/Radarr"), "arr"
 
 
-def root_status(s: dict) -> dict[str, tuple[str, str]]:
-    """{library folder (normalised, case-folded): replaced_by(...)} for every library folder."""
-    return {os.path.normcase(os.path.normpath(r)): replaced_by(s, cid) for r, cid in library_roots(s).items()}
+def status_lookup(s: dict, usable: set | None = None):
+    """path -> (label, kind): who gets a new copy of a broken file at that path, by exactly the rules used when
+    acting (owner_of). usable: the connections FrameMedic can reach now (a key saved for their address); one it
+    can't is shown as kind "nokey". kind "overlap": folders of two connections hold it, so neither is asked."""
+    look = owner_lookup(s)
+    by_id = {c["id"]: c for c in s["connections"]}
+    held = [_real(r) for r in libraries_holding_quarantine(s)]    # (the planner never replaces from these)
+
+    def status(path: str) -> tuple[str, str]:
+        owner, hits = look(path)
+        if owner and held and any(_inside(_real(path), r) for r in held):
+            return "Holds quarantine", "held"
+        if owner:
+            if usable is not None and owner not in usable:
+                return replaced_by(s, owner)[0] + " (can't reach)", "nokey"
+            return replaced_by(s, owner)
+        if owner is None:
+            return "Not in a library", "none"
+        if any(not cid for _r, cid in hits):
+            return "No Sonarr/Radarr", "none"
+        if any(not connected(by_id.get(cid)) for _r, cid in hits):
+            return "Scan only", "scan"
+        return "Overlapping folders", "overlap"
+    return status
+
+
+def root_status(s: dict, usable: set | None = None) -> dict[str, tuple[str, str]]:
+    """{library folder (normalised, case-folded): status_lookup's answer for that folder} for every folder."""
+    status = status_lookup(s, usable)
+    return {os.path.normcase(os.path.normpath(r)): status(r) for r in library_roots(s)}
 
 
 REPLACED_TIP = {"arr": "Sonarr/Radarr gets a new copy of a broken file here (in Auto-replace mode)",
                 "scan": "This Sonarr/Radarr is set to scan only: broken files here are reported, not replaced",
-                "none": "This folder has no Sonarr/Radarr: broken files here are reported, not replaced"}
+                "none": "No Sonarr/Radarr for this folder: broken files here are reported, not replaced",
+                "nokey": "FrameMedic can't reach this Sonarr/Radarr (its key isn't saved for its address): broken "
+                         "files are reported until you fix it under Connections",
+                "overlap": "Folders of more than one connection hold this file, so none is asked to replace it: "
+                           "broken files here are reported",
+                "held": "The quarantine folder is inside this library, so nothing here is replaced until it's "
+                        "moved out (Settings > Replacement > Quarantine)"}
 
 
 def unlinked_roots(s: dict) -> list[str]:

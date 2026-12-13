@@ -83,6 +83,10 @@ class NotifyCard(FormCard):
         if not credstore.origin_of(server):
             self.status.setText("The ntfy server needs a full http:// or https:// address.")
             return False
+        import urllib.parse
+        if urllib.parse.urlsplit(server).path.strip("/") or urllib.parse.urlsplit(server).query:
+            self.status.setText("Enter only the server (https://ntfy.sh); the topic goes in its own field.")
+            return False
         topic, hook = self.ntfy_topic.text().strip(), self.hook.text().strip()
         if self.ntfy_on.isChecked() and not topic and credstore.key_for(notify.NTFY, server)[1] != "ok":
             self.status.setText("Enter the ntfy topic (again, if the server changed).")
@@ -96,10 +100,12 @@ class NotifyCard(FormCard):
             (self.discord_on.isChecked() and not was.get("discord_on"))
         if turning_on and not confirm(
                 self, "Notifications", "After each scan, FrameMedic will send a short message (counts only, never "
-                                       "file or show names) to the service you chose, outside your network.\n\n"
+                                       "file or show names) to the service you chose. You can turn it off here "
+                                       "at any time.\n\n"
                                        "Turn notifications on?", "Turn on"):
             return False
         try:
+            notify.check(topic=topic or None, hook=hook or None)      # (both checked before either is saved)
             if topic:
                 notify.save_ntfy(server, topic)
             if hook:

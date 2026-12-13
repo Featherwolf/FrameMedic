@@ -90,6 +90,12 @@ if not getattr(tempfile, "_framemedic_tests_root", None):
     tempfile.tempdir = _root
     tempfile._framemedic_tests_root = _root
     os.environ["TEMP"] = os.environ["TMP"] = _root
+    # never the real data folder: a test that sets no FRAMEMEDIC_HOME of its own (or unsets it) gets this run's
+    # throwaway one, and the fallback (%LOCALAPPDATA%\FrameMedic) points inside this run's folder too
+    for _name, _sub in (("FRAMEMEDIC_HOME", "home-default"), ("LOCALAPPDATA", "localappdata")):
+        os.makedirs(os.path.join(_root, _sub), exist_ok=True)
+        os.environ[_name] = os.path.join(_root, _sub)
+    _DEFAULT_HOME = os.environ["FRAMEMEDIC_HOME"]
 
     def _clean():
         import gc

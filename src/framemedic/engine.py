@@ -72,7 +72,7 @@ class Context:
                 log.warning("Plex: %s; %s", *(credstore.MOVED if state == "moved" else credstore.UNCONFIRMED))
             if tok:
                 self.plex = Plex(s["plex"]["url"], tok)
-        # every media server in use: [(kind, client)]; all read-only
+        # every media server in use: [(kind, client)]: read, and asked to rescan a folder a file moved
         self.media_servers: list[tuple[str, object]] = [("plex", self.plex)] if self.plex else []
         for kind in ("jellyfin", "emby"):
             if s.get(kind, {}).get("enabled"):
@@ -2769,13 +2769,15 @@ def refresh_media(ctx, path: str) -> int:
         return 0
     folder = os.path.dirname(path)
     told = 0
+    down = ctx.__dict__.setdefault("_media_down", {})      # a server that didn't answer: left alone 10 minutes
     for kind, srv in getattr(ctx, "media_servers", []) or []:
-        if not hasattr(srv, "refresh_folder"):
+        if not hasattr(srv, "refresh_folder") or now() - down.get(kind, 0) < 600:
             continue
         try:
             if srv.refresh_folder(folder):
                 told += 1
         except Exception as e:                     # noqa: BLE001 - (never worth a failed step)
+            down[kind] = now()
             log.info("%s: couldn't ask it to rescan a folder (%s)", MediaBrowser.NAMES.get(kind, "Plex"),
                      e if isinstance(e, ApiError) else type(e).__name__)
     return told
@@ -3303,7 +3305,8 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
         log.info("RESTORED %s -> %s", q, dest)
     finally:
         lock.__exit__(None, None, None)
-    refresh_media(ctx, dest)
+    # (in the background: a restore is clicked in the window, which a slow server mustn't hold up)
+    threading.Thread(target=refresh_media, args=(ctx, dest), daemon=True, name="media-refresh").start()
     msg = f"Restored to {dest}."
     arr = ctx.arrs.get(a["service"])
     if arr and a["parent_id"]:

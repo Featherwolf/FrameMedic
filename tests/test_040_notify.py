@@ -20,11 +20,19 @@ TOPIC = "fm-alerts-q7x2k9w4"
 
 class _Vault(unittest.TestCase):
     def setUp(self):
+        import tempfile
+        self._old_home = os.environ.get("FRAMEMEDIC_HOME")
+        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-home-")     # (never the real data folder)
         for n in (notify.NTFY, notify.DISCORD):
             notify.forget(n)
 
     def tearDown(self):
-        self.setUp()
+        for n in (notify.NTFY, notify.DISCORD):
+            notify.forget(n)
+        if self._old_home is None:
+            os.environ.pop("FRAMEMEDIC_HOME", None)
+        else:
+            os.environ["FRAMEMEDIC_HOME"] = self._old_home
 
 
 class TestSaving(_Vault):
@@ -46,11 +54,20 @@ class TestSaving(_Vault):
             with self.assertRaises(ValueError):
                 notify.save_ntfy("https://ntfy.sh", bad)
 
-    def test_they_count_as_saved_keys(self):
+    def test_exports_strip_them_but_a_topic_never_hides_folder_names(self):
         s = settings.load()
-        names = [n for n, _l, _u in credstore.key_names(s)]
+        names = [n for n, _l, _u in credstore.export_names(s)]
         self.assertIn(notify.NTFY, names)
         self.assertIn(notify.DISCORD, names)
+        notify.save_ntfy("https://ntfy.sh", "movies")
+        self.assertFalse(clients.shares_saved_key("D:\\Movies\\Film (2020)\\Film.mkv"))
+        from framemedic import diagnostics
+        self.assertIn("movies", diagnostics._secrets(s))
+
+    def test_both_are_checked_before_either_is_saved(self):
+        with self.assertRaises(ValueError):
+            notify.check(topic="ok-topic", hook="https://example.invalid/x")
+        self.assertFalse(notify.saved(notify.NTFY))
 
 
 class TestSending(_Vault):

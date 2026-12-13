@@ -71,6 +71,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 - **Notifications** (Connections > Notifications; off by default): after a scan, ntfy or a Discord webhook
   gets a short message about new broken files, replacements that need attention, the safety brake or a
   failing drive. Counts only, never file or show names. The topic and webhook stay in Credential Manager.
+  An ntfy server that needs an access token isn't supported yet.
 - **Open in Sonarr/Radarr** (Files: right-click; Replacements: a button) opens the item's page on your server.
 - **Your keys stay yours.** API keys and tokens live in Windows Credential Manager, never in a file
   or a log, and are never sent to another address if a server redirects. FrameMedic sends no
@@ -123,8 +124,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 - **Reports.** Export HTML, PDF or CSV (flagged files, every file, replacements, run history, junk).
 - **Connections.**
   - Any number of Sonarr and Radarr instances, with path mapping for Docker or other machines.
-  - Optional Plex, Jellyfin or Emby (read only): files the server couldn't read go first, and checks pause
-    while it transcodes. For Jellyfin and Emby in Docker or on another PC, map their library folders to
+  - Optional Plex, Jellyfin or Emby: files the server couldn't read go first, checks pause while it
+    transcodes, and it rescans a folder FrameMedic moved a file out of or back into. For Jellyfin and Emby in Docker or on another PC, map their library folders to
     this PC's under Connections (*Read folders* fills the list).
   - Can import connections from a Kometa `config.yml`.
   - Each API key or token is only ever sent to the address it was saved for. Change a connection's address

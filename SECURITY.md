@@ -36,7 +36,7 @@ FrameMedic connects only to:
   it. If you turn it on, a scan also sets the tag `framemedic-corrupt` on items with a broken file or a
   replacement under way, and removes it from the rest. Avoiding a release group adds a custom format and its
   quality-profile scores, only after you confirm the exact changes;
-- ntfy (ntfy.sh, or the server you choose) and Discord, only if you turn notifications on (Connections >
+- ntfy (ntfy.sh, or the server you choose) and Discord (`discord.com`), only if you turn notifications on (Connections >
   Notifications): after a scan, a short message with counts only, never a file or show name;
 - GitHub, for updates. The window checks `api.github.com` for new releases when it starts and every
   24 hours while it's open (scheduled scans never check). It downloads one from `github.com` (served

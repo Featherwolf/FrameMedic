@@ -283,7 +283,7 @@ def cmd_uninstall_cleanup(a):
             credstore.delete_secret(f"conn:{c['id']}")
     except Exception:
         pass
-    for name in ("plex", "jellyfin", "emby"):
+    for name in ("plex", "jellyfin", "emby", *credstore.NOTIFY_NAMES):
         credstore.delete_secret(name)
     # only FrameMedic's own files: the data folder could have been pointed somewhere shared
     home = paths.home()

@@ -46,7 +46,7 @@ class TestJellyfinEmby(unittest.TestCase):
 
     def _mb(self, kind="jellyfin", folders=("/data/TV Shows",)):
         m = clients.MediaBrowser(kind, "http://jf.invalid:8096", "k" * 32, [("/data/TV Shows", "D:\\Media\\TV")])
-        m.library_folders = lambda: list(folders)
+        m.library_folders = lambda timeout=120: list(folders)
         return m
 
     def test_the_server_s_own_path_is_sent(self):
@@ -56,6 +56,10 @@ class TestJellyfinEmby(unittest.TestCase):
         method, url, _headers, body = h.call_args[0][:4]
         self.assertEqual((method, url), ("POST", "http://jf.invalid:8096/Library/Media/Updated"))
         self.assertEqual(body, {"Updates": [{"Path": "/data/TV Shows/Show A/Season 1", "UpdateType": "Modified"}]})
+
+    def test_a_drive_root_maps_too(self):
+        m = clients.MediaBrowser("jellyfin", "http://jf.invalid:8096", "k" * 32, [("/films", "E:\\")])
+        self.assertEqual(m.to_server("E:\\Movie (2020)"), "/films/Movie (2020)")
 
     def test_emby_uses_its_prefix(self):
         m = self._mb("emby")
@@ -98,6 +102,15 @@ class TestAfterAMove(_Rules):
         out = self.plan()
         self.assertEqual(out[0]["outcome"], "replaced", out[0])
         self.assertEqual(ok.folders, [os.path.dirname(self.files[0])])
+
+    def test_a_server_that_didn_t_answer_is_left_alone_a_while(self):
+        down = Server(fail=True)
+        calls = []
+        down.refresh_folder = lambda folder: calls.append(folder) or (_ for _ in ()).throw(ApiError("no answer"))
+        self.ctx.media_servers = [("jellyfin", down)]
+        engine.refresh_media(self.ctx, self.files[0])
+        engine.refresh_media(self.ctx, self.files[1])
+        self.assertEqual(len(calls), 1)
 
     def test_off_tells_nobody(self):
         self.assertTrue(settings.DEFAULTS["replace"]["refresh_media_servers"])

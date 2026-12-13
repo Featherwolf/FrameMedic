@@ -63,7 +63,7 @@ def corrupt_note(s: dict) -> str:
     n, u = s["counts"].get("corrupt", 0), s.get("corrupt_unlinked", 0)
     if not u:
         return "eligible for replacement"
-    return f"{n - u:,} can be replaced, {u:,} reported only" if n > u else "reported only (no Sonarr/Radarr)"
+    return f"{n - u:,} can be replaced, {u:,} reported only" if n > u else "reported only"
 
 
 def summary(con, ctx=None) -> dict:
@@ -73,23 +73,27 @@ def summary(con, ctx=None) -> dict:
         counts[v] = n
     probed = con.execute("SELECT COUNT(*) FROM files WHERE probe_status IS NOT NULL").fetchone()[0]
     deep = con.execute("SELECT COUNT(*) FROM files WHERE deep_status IS NOT NULL").fetchone()[0]
-    status = {}
+    status, per_file = {}, None
     if ctx is not None:
         from . import settings as settings_mod
-        status = settings_mod.root_status(ctx.settings)
+        status = settings_mod.root_status(ctx.settings, set(getattr(ctx, "arrs", {}) or {}))
+        per_file = settings_mod.status_lookup(ctx.settings, set(getattr(ctx, "arrs", {}) or {}))
 
     def st(root):
-        return status.get(os.path.normcase(os.path.normpath(root or "")), ("", "")) if root else ("", "")
+        return status.get(os.path.normcase(os.path.normpath(root or "")), ("", "none")) if root else ("", "none")
     libs: dict[str, dict] = {}
     for root, v, n in con.execute("SELECT root, COALESCE(verdict,'unchecked'), COUNT(*) FROM files GROUP BY 1,2"):
         libs.setdefault(root, {k: 0 for k in VERDICT_ORDER})[v] = n
     libraries = [{"root": r, "service": st(r)[0] if st(r)[1] == "arr" else
-                  ({"scan": "scan only: reported, not replaced", "none": "no Sonarr/Radarr: reported, not replaced"}
-                   .get(st(r)[1], "")),
+                  ({"scan": "scan only: reported, not replaced", "none": "no Sonarr/Radarr: reported, not replaced",
+                    "nokey": f"{st(r)[0]}: reported until it can be reached",
+                    "overlap": "overlapping folders: reported, not replaced",
+                    "held": "holds the quarantine folder: reported, not replaced"}.get(st(r)[1], "")),
                   "kind": st(r)[1], "counts": c, "total": sum(c.values())}
                  for r, c in sorted(libs.items(), key=lambda x: x[0] or "")]
-    # broken files no Sonarr/Radarr will replace (their folder has none, or it's set to scan only)
-    corrupt_unlinked = sum(lib["counts"].get("corrupt", 0) for lib in libraries if lib["kind"] in ("scan", "none"))
+    # broken files no Sonarr/Radarr will be asked to replace: each one by the rules used when acting
+    corrupt_unlinked = 0 if per_file is None else sum(
+        1 for (p,) in con.execute("SELECT path FROM files WHERE verdict='corrupt'") if per_file(p)[1] != "arr")
     runs = []
     tsum = {"probe": [0.0, 0], "deep": [0.0, 0], "hash": [0.0, 0], "bytes": [0, 0.0]}
     # scans only: a short run of new downloads isn't the "last scan", nor part of the history

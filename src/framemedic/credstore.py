@@ -251,18 +251,26 @@ def key_names(s: dict) -> list[tuple[str, str, str]]:
     """(name, label, url) of every key the settings can use."""
     out = [(f"conn:{c['id']}", c.get("name") or c.get("kind", "").capitalize(), c.get("url", ""))
            for c in s.get("connections", []) if c.get("id")]
+    return out + [(k, LABELS[k], (s.get(k) or {}).get("url", "")) for k in ("plex", "jellyfin", "emby")]
+
+
+NOTIFY_NAMES = ("notify-ntfy", "notify-discord")
+
+
+def export_names(s: dict) -> list[tuple[str, str, str]]:
+    """key_names plus the notification secrets (an ntfy topic, a Discord webhook): everything an export strips.
+    Those two aren't screened like keys elsewhere: no server FrameMedic reads ever gets them, and a topic can be
+    an ordinary word ("movies") that would then hide real folder names."""
     n = s.get("notify") or {}
-    return out + [(k, LABELS[k], (s.get(k) or {}).get("url", "")) for k in ("plex", "jellyfin", "emby")] + \
-        [("notify-ntfy", "ntfy", n.get("ntfy_server", "")), ("notify-discord", "Discord", "https://discord.com")]
+    return key_names(s) + [("notify-ntfy", "ntfy", n.get("ntfy_server", "")),
+                           ("notify-discord", "Discord", "https://discord.com")]
 
 
 def _in_use(s: dict) -> set[str]:
     """Names of the keys the settings actually use: connected, enabled connections and media servers on."""
     names = {f"conn:{c['id']}" for c in s.get("connections", [])
              if c.get("id") and c.get("enabled", True) and c.get("connected", True)}
-    n = s.get("notify") or {}
-    return names | {k for k in ("plex", "jellyfin", "emby") if (s.get(k) or {}).get("enabled")} | \
-        ({"notify-ntfy"} if n.get("ntfy_on") else set()) | ({"notify-discord"} if n.get("discord_on") else set())
+    return names | {k for k in ("plex", "jellyfin", "emby") if (s.get(k) or {}).get("enabled")}
 
 
 def _stamp(raw: str) -> str:
