@@ -252,7 +252,10 @@ def key_names(s: dict) -> list[tuple[str, str, str]]:
     """(name, label, url) of every key the settings can use."""
     out = [(f"conn:{c['id']}", c.get("name") or c.get("kind", "").capitalize(), c.get("url", ""))
            for c in s.get("connections", []) if c.get("id")]
-    return out + [(k, LABELS[k], (s.get(k) or {}).get("url", "")) for k in ("plex", "jellyfin", "emby", *SERVICES)]
+    # (SABnzbd's and Bazarr's addresses only by their site: a url_base like /sabnzbd or /sab is no secret, and as one
+    # it would hide ordinary names, "Sabrina", wherever keys are screened)
+    return out + [(k, LABELS[k], (s.get(k) or {}).get("url", "")) for k in ("plex", "jellyfin", "emby")] + \
+        [(k, LABELS[k], origin_of((s.get(k) or {}).get("url", ""))) for k in SERVICES]
 
 
 NOTIFY_NAMES = ("notify-ntfy", "notify-discord")

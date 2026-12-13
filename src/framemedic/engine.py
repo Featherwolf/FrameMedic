@@ -1438,7 +1438,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
             con.execute("UPDATE files SET queued=NULL, queued_at=NULL WHERE pkey=? AND queued='recheck' AND "
                         "queued_at <= ?", (key_of(a["new_path"]), (a["arrived_at"] or 0) + 5))
             log.info("action %d: the new copy passed its check", a["id"])
-            bazarr_search(ctx, a)
+            after_verified(con, ctx, a)
         elif a["status"] == "replaced" and f and \
                 max(f["probe_at"] or 0, f["deep_at"] or 0, f["hash_at"] or 0) >= arrived and f["verdict"] == "corrupt":
             # never replace again automatically: both copies failing (often the same way) usually means the
@@ -2631,6 +2631,11 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
                 grab = _not_as_imported(f, grab) or grab
         except ApiError as e:
             grab = f"couldn't look up its download ({e}), so nothing was blocklisted"
+    elif getattr(ctx, "sab", None) is not None and hasattr(arr, "find_grab"):
+        try:                            # (only for SABnzbd's note: nothing is blocklisted on a first try here)
+            sab_note = download_note(ctx, arr.find_grab(f["path"], m["parent_id"], m["item_ids"], m.get("file_id")))
+        except ApiError:
+            pass
     # still that file, and still wanted: something may have taken its place, or you may have changed your mind,
     # while Sonarr/Radarr was asked (no record and no attempt counted when it stops here)
     why = _still_the_checked_file(con, f, checked_qid)
@@ -2790,6 +2795,13 @@ def download_note(ctx, grab) -> str | None:
     bits = (["SABnzbd had to repair its download"] if r["repaired"] else []) + \
         ([f"{r['missing']} article(s) were missing"] if r["missing"] else [])
     return "; ".join(bits) or None
+
+
+def after_verified(con, ctx, a) -> None:
+    """Once a new copy passed its check: what's recorded is committed first (never hold the database while
+    another service is asked), then Bazarr searches its subtitles."""
+    con.commit()
+    bazarr_search(ctx, a)
 
 
 def bazarr_search(ctx, a) -> bool:

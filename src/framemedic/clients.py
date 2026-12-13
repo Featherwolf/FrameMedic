@@ -1,4 +1,5 @@
-"""Small HTTP clients for Sonarr / Radarr (API v3), Plex, Jellyfin and Emby. Keys only ever go in headers."""
+"""Small HTTP clients for Sonarr / Radarr (API v3), Plex, Jellyfin, Emby, SABnzbd and Bazarr. Keys go in headers,
+except SABnzbd's, which its API takes only in the address: no message ever quotes an address."""
 from __future__ import annotations
 
 import json
@@ -210,10 +211,13 @@ def http_json(method: str, url: str, headers: dict, body=None, timeout: float = 
     if body is not None:
         data = json.dumps(body).encode()
         h["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=h, method=method)
     # the request as FrameMedic's own code names it (op): nothing from the address (a reverse proxy's path you
-    # saved) or from a reply (an ID) is ever part of a message
+    # saved, SABnzbd's key) or from a reply (an ID) is ever part of a message
     where = f"{method} {op if op in _API_WORDS else 'request'}"
+    try:
+        req = urllib.request.Request(url, data=data, headers=h, method=method)
+    except ValueError:                      # (its text would quote the whole address)
+        raise ApiError(f"{where} -> not a usable address (it needs http:// or https://)") from None
     try:
         with _opener.open(req, timeout=timeout) as r:
             raw = r.read()
@@ -868,7 +872,7 @@ def _duration_s(v) -> int | None:
 class Sabnzbd:
     """SABnzbd (0.4.0, optional): only reads its history, to tell whether the download a broken file came from had
     to be repaired, had missing articles or failed. Its API takes the full API key in the address only (no header):
-    the key is never in a message or log, as every request's message names only the request and its status."""
+    every request's message names only the request and its status, never the address."""
 
     name = "SABnzbd"
     _NZO = re.compile(r"SABnzbd_nzo_[A-Za-z0-9_-]{1,80}")
@@ -896,10 +900,14 @@ class Sabnzbd:
         its English log lines, so a translated SABnzbd may not show them."""
         if not isinstance(nzo_id, str) or not self._NZO.fullmatch(nzo_id):
             return None
-        r = self._get(mode="history", nzo_ids=nzo_id, limit=5)
-        slots = ((r or {}).get("history") or {}).get("slots") if isinstance(r, dict) else None
-        slot = next((x for x in (slots if isinstance(slots, list) else []) if isinstance(x, dict)
-                     and x.get("nzo_id") == nzo_id), None)
+        slot = None
+        for extra in ({}, {"archive": 1}):        # (SABnzbd 4.3+ keeps jobs removed after import in its archive)
+            r = self._get(mode="history", nzo_ids=nzo_id, limit=5, **extra)
+            slots = ((r or {}).get("history") or {}).get("slots") if isinstance(r, dict) else None
+            slot = next((x for x in (slots if isinstance(slots, list) else []) if isinstance(x, dict)
+                         and x.get("nzo_id") == nzo_id), None)
+            if slot is not None:
+                break
         if slot is None:
             return None
         lines = [a for st in (slot.get("stage_log") if isinstance(slot.get("stage_log"), list) else [])
@@ -930,8 +938,9 @@ class Bazarr:
             raise ApiError(scrub(str(e), self._key), e.status) from None
 
     def test(self) -> bool:
-        self._call("GET", "/system/status")
-        return True
+        r = self._call("GET", "/system/status")
+        d = r.get("data") if isinstance(r, dict) else None
+        return isinstance(d, dict) and "bazarr_version" in d
 
     def search(self, kind: str, item_id: int) -> None:
         """Search missing subtitles for Sonarr's series `item_id` (kind "sonarr") or Radarr's movie (kind "radarr")."""

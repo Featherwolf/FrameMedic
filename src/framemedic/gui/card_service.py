@@ -11,12 +11,12 @@ from .worker import run_job
 
 SERVICES = {
     "sabnzbd": (Sabnzbd, "SABnzbd (optional)",
-                "When a broken file is replaced, its download's history says whether SABnzbd had to repair it. "
-                "Read only.",
+                "When a broken file is replaced and its download is looked up, SABnzbd's history says whether it "
+                "had to be repaired. Read only.",
                 "Its full API key (Config > General > Security), not the NZB key."),
     "bazarr": (Bazarr, "Bazarr (optional)",
                "Once a replacement's new copy passes its check, Bazarr searches subtitles for it. Only with one "
-               "Sonarr (or Radarr): Bazarr's ids are that one's.",
+               "Sonarr (or Radarr), the same one Bazarr uses: Bazarr's ids are that one's.",
                "Settings > General > Security > API key."),
 }
 
@@ -98,6 +98,9 @@ class ServiceCard(FormCard):
 
     def test(self):
         url = self.url.text().strip()
+        if not credstore.origin_of(url):
+            self.status.setText("Enter a full http:// or https:// address.")
+            return
         key = self.key.text().strip() or credstore.key_for(self.kind, url)[0]
         if not key:
             self.status.setText("Enter the API key first." if self._state(url) == "missing" else
@@ -106,4 +109,6 @@ class ServiceCard(FormCard):
         self.status.setText("Connecting...")
         run_job(self, lambda: self.cls(url, key).test(), key=f"{self.kind}-test", busy=self.test_btn,
                 on_done=lambda ok: self.status.setText("Connected." if ok else "It answered, but not as expected."),
-                on_fail=lambda e: self.status.setText(f"Couldn't connect: {e}"))
+                on_fail=lambda e: self.status.setText(f"Couldn't connect: {e}" + (
+                    " (its certificate isn't trusted by Windows: use its http:// address, or a trusted certificate)"
+                    if "SSLCert" in str(e) else "")))

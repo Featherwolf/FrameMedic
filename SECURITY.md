@@ -16,8 +16,9 @@ Only the latest release gets fixes.
 
 ## How FrameMedic protects your data
 
-- API keys and the Plex token are stored in Windows Credential Manager. They're sent only in
-  request headers to the servers you configure, and never written to settings files, logs or reports.
+- API keys and the Plex token are stored in Windows Credential Manager. They're sent only to the servers you
+  configure, in request headers (SABnzbd's in the address, which its API requires), and never written to
+  settings files, logs, messages or reports.
 - Updates are downloaded only from this repository's GitHub releases and are checked against the
   published SHA-256 checksum before anything is replaced.
 - Files are never deleted directly: bad files are moved to a quarantine folder first.

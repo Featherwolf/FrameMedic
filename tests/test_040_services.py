@@ -49,6 +49,7 @@ class TestSabnzbd(unittest.TestCase):
 
     def test_not_in_its_history_or_not_its_id(self):
         self.assertIsNone(self._sab({"history": {"slots": []}}).download_report(NZO))
+        self.assertIn("archive=1", self.call.call_args[0][1])          # (looked for in the archive too)
         for bad in (None, "", "abc", "SABnzbd_nzo_x/../y", "SABnzbd_nzo_" + "a" * 81):
             self.assertIsNone(clients.Sabnzbd("http://sab.invalid", KEY).download_report(bad))
 
@@ -63,6 +64,16 @@ class TestSabnzbd(unittest.TestCase):
         self.assertNotIn(KEY, str(e.exception))
 
 
+class TestNoKeyInAnAddressError(unittest.TestCase):
+
+    def test_an_address_without_http_never_shows_the_key(self):
+        for url in ("nas/sabnzbd", "sab.example.invalid", ""):
+            with self.assertRaises(ApiError) as e:
+                clients.Sabnzbd(url, KEY).test()
+            self.assertNotIn(KEY, str(e.exception))
+            self.assertIn("not a usable address", str(e.exception))
+
+
 class TestBazarr(unittest.TestCase):
 
     def test_series_and_movies(self):
@@ -74,6 +85,11 @@ class TestBazarr(unittest.TestCase):
         self.assertEqual((m1, u1), ("PATCH", "http://bazarr.invalid:6767/api/series?seriesid=12&action=search-missing"))
         self.assertEqual((m2, u2), ("PATCH", "http://bazarr.invalid:6767/api/movies?radarrid=34&action=search-missing"))
         self.assertEqual(h1, {"X-API-KEY": KEY})
+        with mock.patch.object(clients, "http_json", return_value={"data": {"bazarr_version": "1.6.3"}}):
+            self.assertTrue(bz.test())
+        for odd in (None, {}, [], {"data": {}}):
+            with mock.patch.object(clients, "http_json", return_value=odd):
+                self.assertFalse(bz.test())
         for kind, i in (("sonarr", 0), ("sonarr", "12"), ("lidarr", 1)):
             with self.assertRaises(ApiError):
                 bz.search(kind, i)
@@ -130,12 +146,43 @@ class TestInTheEngine(_Rules):
         self.assertFalse(engine.bazarr_search(self.ctx, a))
         self.assertEqual(len(asked), 1)
 
+    def test_bazarr_is_asked_with_nothing_held_open(self):
+        seen = []
+        con = self.con
+
+        class Watch:
+            def search(self, kind, item):
+                seen.append(con.in_transaction)
+        self.ctx.bazarr = Watch()
+        con.execute("UPDATE files SET queued=NULL")          # (a write in progress, as when verifying)
+        self.assertTrue(con.in_transaction)
+        engine.after_verified(con, self.ctx, {"id": 1, "service": "c1", "parent_id": 7})
+        self.assertEqual(seen, [False])
+
     def test_bazarr_not_answering_changes_nothing(self):
         class Down:
             def search(self, kind, item):
                 raise ApiError("PATCH series -> HTTP 500 Internal Server Error", 500)
         self.ctx.bazarr = Down()
         self.assertFalse(engine.bazarr_search(self.ctx, {"id": 1, "service": "c1", "parent_id": 7}))
+
+    def test_a_url_base_never_hides_ordinary_names(self):
+        s = settings.load()
+        s["sabnzbd"].update(enabled=True, url="http://nas.invalid:8080/sab")
+        s["bazarr"].update(enabled=True, url="http://nas.invalid:6767/bazarr")
+        settings.save(s)
+        self.assertFalse(clients.shares_saved_key("D:\\TV\\Chilling Adventures of Sabrina\\S01E01.mkv", strict=True))
+        self.assertFalse(engine._shares_key("D:\\TV\\bazarr-like show\\x.mkv"))
+
+    def test_the_note_without_blocklisting(self):
+        self.ctx.settings["arr"]["blocklist_first"] = False
+        self.ctx.cfg.setdefault("arr", {})["blocklist_first"] = False
+        self.arr = GrabArr(self.files)
+        self.ctx.arrs = {"c1": self.arr}
+        self.ctx.sab = FakeSab({"failed": False, "repaired": True, "missing": 0})
+        self.confirm(CORRUPT)
+        out = self.plan()
+        self.assertIn("SABnzbd had to repair its download", out[0]["note"])
 
     def test_their_keys_are_screened_and_stripped_like_others(self):
         s = settings.load()
