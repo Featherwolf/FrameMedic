@@ -73,6 +73,20 @@ class TestFoldersAreLabelled(_HomeCase):
         self.ctx = engine.Context(settings.load())
         self.assertEqual(reports.summary(self.con, self.ctx)["corrupt_unlinked"], 2)
 
+    def test_the_window_never_reads_the_folders_itself(self):
+        from unittest import mock
+        settings._FOLDER_STATUS.update(key=None)                   # (nothing worked out yet)
+        with mock.patch.object(settings, "_real", side_effect=AssertionError("read the disk")):
+            s = reports.summary(self.con, self.ctx, resolve=False)
+        self.assertEqual(reports.corrupt_note(s), "checking which can be replaced")
+        self.assertEqual({lib["kind"] for lib in s["libraries"]}, {"unknown"})
+        gen = settings.folder_status_generation()
+        reports.summary(self.con, self.ctx)                         # the background job
+        self.assertGreater(settings.folder_status_generation(), gen)
+        with mock.patch.object(settings, "_real", side_effect=AssertionError("read the disk")):
+            s = reports.summary(self.con, self.ctx, resolve=False)
+        self.assertEqual(reports.corrupt_note(s), "1 can be replaced, 1 reported only")
+
     def test_a_sonarr_it_can_t_reach_isn_t_shown_as_replacing(self):
         self.ctx.arrs = {}
         s = reports.summary(self.con, self.ctx)
@@ -98,6 +112,7 @@ class TestFoldersAreLabelled(_HomeCase):
         settings.save(s)
         page = page_files.FilesPage(lambda: self.con, lambda: self.ctx)
         page.filter.setCurrentIndex([n for n, _ in page_files.FILTERS].index("Corrupt"))
+        reports.summary(self.con, self.ctx)
         page.reload()
         by = {r["path"]: r["by"] for r in page.model.rows}
         self.assertTrue(by[self.files[0]].endswith("(Auto-replace off)"))
@@ -155,6 +170,7 @@ class TestFoldersAreLabelled(_HomeCase):
         from framemedic.gui import page_files
         page = page_files.FilesPage(lambda: self.con, lambda: self.ctx)
         page.filter.setCurrentIndex([n for n, _ in page_files.FILTERS].index("Corrupt"))
+        reports.summary(self.con, self.ctx)                  # (the window's background job works it out)
         page.reload()
         by = {r["path"]: (r["by"], r["by_kind"]) for r in page.model.rows}
         self.assertEqual(by[self.files[0]], (self.ctx.conn_name("c1") + (" (Auto-replace off)" if

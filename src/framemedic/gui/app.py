@@ -1053,6 +1053,11 @@ class MainWindow(QMainWindow):
         reachability it measured feeds the sidebar."""
         found, libs, *rest = result if isinstance(result, tuple) else (result, None)
         held = rest[0] if rest else None
+        gen = settings_mod.folder_status_generation()     # who replaces what, just worked out: shown now
+        if gen != getattr(self, "_folder_gen", None):
+            self._folder_gen = gen
+            if self.stack.currentIndex() < len(PAGES) and PAGES[self.stack.currentIndex()][0] in ("dashboard", "files"):
+                self.refresh_current()
         if libs is not None and libs != self.lib_status:
             self.lib_status = libs
             self.update_glance()

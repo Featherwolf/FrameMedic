@@ -291,10 +291,9 @@ class FilesPage(QWidget):
         try:
             ctx = self.get_ctx()
             usable = None if os.environ.get("FRAMEMEDIC_DEMO") == "1" else set(getattr(ctx, "arrs", {}) or {})
-            status = settings_mod.root_status(ctx.settings, usable)
-            per_file = settings_mod.status_lookup(ctx.settings, usable)
+            fs = settings_mod.cached_folder_status(ctx.settings, usable)   # (never the disk: worked out elsewhere)
         except Exception:                                    # noqa: BLE001 - (no settings yet: nothing to label)
-            status, per_file = {}, None
+            fs = None
         try:
             auto = settings_mod.load().get("mode") == "replace"
         except Exception:                                    # noqa: BLE001
@@ -302,11 +301,13 @@ class FilesPage(QWidget):
         kinds = WHERE[self.where.currentIndex()][1]
         rows = []
         for r in con.execute(sql, params):
-            if per_file is not None and r["verdict"] in ("corrupt", "suspect"):
-                by, kind = per_file(r["path"])            # (a flagged file: exactly as when acting, junctions too)
+            if fs is None:
+                by, kind = settings_mod.CHECKING
+            elif r["verdict"] in ("corrupt", "suspect"):     # (a flagged file: exactly as when acting, junctions too)
+                by, kind = fs["files"].get(r["pkey"], settings_mod.CHECKING)
             else:
-                by, kind = status.get(os.path.normcase(os.path.normpath(r["root"])), ("", "none")) if r["root"] \
-                    else ("", "none")
+                by, kind = fs["roots"].get(os.path.normcase(os.path.normpath(r["root"])), ("", "none")) \
+                    if r["root"] else ("", "none")
             if kinds is not None and kind not in kinds:
                 continue
             if kind == "arr" and not auto:

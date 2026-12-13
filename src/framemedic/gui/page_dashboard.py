@@ -336,7 +336,7 @@ class DashboardPage(QWidget):
         return None             # a run in progress: the run panel below shows it
 
     def refresh(self, con, ctx=None, mode: str = "report", running: bool = False):
-        s = reports.summary(con, ctx)
+        s = reports.summary(con, ctx, resolve=False)     # (folders are worked out in the background, never here)
         c, tot = s["counts"], s["files"] or 0
         last = s["runs"][-1] if s["runs"] else None
         sub = (f"Last run {fmt_ts(last['started'])}, {last['minutes']} min" if last else "No runs yet") + \

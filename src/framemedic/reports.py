@@ -61,27 +61,36 @@ CONFIRM_STUCK_SQL = ("SELECT COUNT(*) FROM actions WHERE wait_kind='confirm' AND
 def corrupt_note(s: dict) -> str:
     """Under the Corrupt count: how many can be replaced, when some are in folders without Sonarr/Radarr."""
     n, u = s["counts"].get("corrupt", 0), s.get("corrupt_unlinked", 0)
+    if n and s.get("corrupt_unknown"):
+        return "checking which can be replaced"
     if not u:
         return "eligible for replacement"
     return f"{n - u:,} can be replaced, {u:,} reported only" if n > u else "reported only"
 
 
-def summary(con, ctx=None) -> dict:
+def summary(con, ctx=None, resolve: bool = True) -> dict:
+    """resolve False (the window): who replaces what comes only from the copy worked out in the background
+    (settings.folder_status), never from the disk; anything not known yet is shown as being checked."""
     tot = con.execute("SELECT COUNT(*), COALESCE(SUM(size),0) FROM files").fetchone()
     counts = {k: 0 for k in VERDICT_ORDER}
     for v, n in con.execute("SELECT COALESCE(verdict,'unchecked'), COUNT(*) FROM files GROUP BY 1"):
         counts[v] = n
     probed = con.execute("SELECT COUNT(*) FROM files WHERE probe_status IS NOT NULL").fetchone()[0]
     deep = con.execute("SELECT COUNT(*) FROM files WHERE deep_status IS NOT NULL").fetchone()[0]
-    status, per_file = {}, None
+    fs = None
     if ctx is not None:
         from . import settings as settings_mod
         usable = None if os.environ.get("FRAMEMEDIC_DEMO") == "1" else set(getattr(ctx, "arrs", {}) or {})
-        status = settings_mod.root_status(ctx.settings, usable)     # (screenshots: invented connections count)
-        per_file = settings_mod.status_lookup(ctx.settings, usable)
+        if resolve:                                                  # (screenshots: invented connections count)
+            flagged = [p for (p,) in con.execute("SELECT path FROM files WHERE verdict IN ('corrupt','suspect')")]
+            fs = settings_mod.folder_status(ctx.settings, usable, flagged)
+        else:
+            fs = settings_mod.cached_folder_status(ctx.settings, usable)
 
     def st(root):
-        return status.get(os.path.normcase(os.path.normpath(root or "")), ("", "none")) if root else ("", "none")
+        if fs is None:
+            return ("", "unknown") if ctx is not None else ("", "")
+        return fs["roots"].get(os.path.normcase(os.path.normpath(root or "")), ("", "none")) if root else ("", "none")
     libs: dict[str, dict] = {}
     for root, v, n in con.execute("SELECT root, COALESCE(verdict,'unchecked'), COUNT(*) FROM files GROUP BY 1,2"):
         libs.setdefault(root, {k: 0 for k in VERDICT_ORDER})[v] = n
@@ -93,8 +102,15 @@ def summary(con, ctx=None) -> dict:
                   "kind": st(r)[1], "counts": c, "total": sum(c.values())}
                  for r, c in sorted(libs.items(), key=lambda x: x[0] or "")]
     # broken files no Sonarr/Radarr will be asked to replace: each one by the rules used when acting
-    corrupt_unlinked = 0 if per_file is None else sum(
-        1 for (p,) in con.execute("SELECT path FROM files WHERE verdict='corrupt'") if per_file(p)[1] != "arr")
+    corrupt_unlinked = corrupt_unknown = 0
+    if ctx is not None:
+        from .util import key_of
+        for (p,) in con.execute("SELECT path FROM files WHERE verdict='corrupt'"):
+            k = (fs or {}).get("files", {}).get(key_of(p))
+            if k is None:
+                corrupt_unknown += 1
+            elif k[1] != "arr":
+                corrupt_unlinked += 1
     runs = []
     tsum = {"probe": [0.0, 0], "deep": [0.0, 0], "hash": [0.0, 0], "bytes": [0, 0.0]}
     # scans only: a short run of new downloads isn't the "last scan", nor part of the history
@@ -155,6 +171,7 @@ def summary(con, ctx=None) -> dict:
     return {"generated": now(), "files": tot[0], "bytes": tot[1], "counts": counts, "probed": probed,
             "timing": timing, "backlog": backlog,
             "hashed": hashed, "bitrot": bitrot, "junk": junk, "corrupt_unlinked": corrupt_unlinked,
+            "corrupt_unknown": corrupt_unknown,
             "deep": deep, "libraries": libraries, "runs": runs, "actions": acts, "attention": attention,
             "in_progress": in_progress, "quarantine_count": qcount, "quarantine_bytes": qsize,
             "confirm_stuck": stuck,

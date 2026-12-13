@@ -487,6 +487,47 @@ def root_status(s: dict, usable: set | None = None) -> dict[str, tuple[str, str]
     return {os.path.normcase(os.path.normpath(r)): status(r) for r in library_roots(s)}
 
 
+# Who replaces what, worked out in the background (it reads the folders on disk: a share that's offline can take
+# a while) and kept for the window, which only ever reads this copy: {"key", "roots", "files", "gen"}
+_FOLDER_STATUS: dict = {"key": None, "roots": {}, "files": {}, "gen": 0}
+
+
+def _folder_status_key(s: dict, usable) -> str:
+    rc = s.get("replace") or {}
+    return json.dumps({"c": s.get("connections"), "f": s.get("folders"),
+                       "q": [rc.get(k) for k in ("quarantine_location", "quarantine_folder", "quarantine_dirname")],
+                       "u": sorted(usable) if usable is not None else None}, sort_keys=True, default=str)
+
+
+def folder_status(s: dict, usable, paths=()) -> dict:
+    """Work out (on disk) who replaces each library folder and each of `paths` (the flagged files), keep it for the
+    window, and return it: {"roots": {folder key: (label, kind)}, "files": {path key: (label, kind)}}. Not on the
+    window's thread."""
+    from .util import key_of
+    status = status_lookup(s, usable)
+    roots = {os.path.normcase(os.path.normpath(r)): status(r) for r in library_roots(s)}
+    files = {key_of(p): status(p) for p in paths}
+    key = _folder_status_key(s, usable)
+    if (key, roots, files) != (_FOLDER_STATUS["key"], _FOLDER_STATUS["roots"], _FOLDER_STATUS["files"]):
+        _FOLDER_STATUS.update(key=key, roots=roots, files=files, gen=_FOLDER_STATUS["gen"] + 1)
+    return {"roots": roots, "files": files}
+
+
+def cached_folder_status(s: dict, usable) -> dict | None:
+    """The last folder_status for these settings, or None (not worked out yet, or the folders changed since).
+    Reads nothing on disk: for the window."""
+    if _FOLDER_STATUS["key"] != _folder_status_key(s, usable):
+        return None
+    return {"roots": _FOLDER_STATUS["roots"], "files": _FOLDER_STATUS["files"]}
+
+
+def folder_status_generation() -> int:
+    return _FOLDER_STATUS["gen"]
+
+
+CHECKING = ("Checking...", "unknown")
+
+
 REPLACED_TIP = {"arr": "Sonarr/Radarr gets a new copy of a broken file here (in Auto-replace mode)",
                 "scan": "This Sonarr/Radarr is set to scan only: broken files here are reported, not replaced",
                 "none": "No Sonarr/Radarr for this folder: broken files here are reported, not replaced",
@@ -495,7 +536,8 @@ REPLACED_TIP = {"arr": "Sonarr/Radarr gets a new copy of a broken file here (in 
                 "overlap": "Folders of more than one connection hold this file, so none is asked to replace it: "
                            "broken files here are reported",
                 "held": "The quarantine folder is inside this library, so nothing here is replaced until it's "
-                        "moved out (Settings > Replacement > Quarantine)"}
+                        "moved out (Settings > Replacement > Quarantine)",
+                "unknown": "Being worked out in the background; shown in a moment"}
 
 
 def unlinked_roots(s: dict) -> list[str]:
