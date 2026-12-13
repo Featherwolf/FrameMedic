@@ -95,8 +95,9 @@ class TestLastChecksAfterBlocklisting(_Rules):
         self.arr.find_grab = lambda *a: "legacy"
         out = engine.replace_one(self.con, self.ctx, self.arr, f, m, "c1", "x", "c1:100", 1, "2026-12-11",
                                  checked_qid=engine.quick_id(f["path"]))
-        self.assertEqual(out["outcome"], "skipped")
-        self.assertEqual([w for w in self.arr.writes if w[0] == "delete"], [])
+        # (0.4.0: blocklisting comes after the delete, so what arrives meanwhile arrives after it: never deleted)
+        self.assertEqual(out["outcome"], "replaced", out)
+        self.assertEqual(len([w for w in self.arr.writes if w[0] == "delete"]), 1)
         self.assertEqual(open(f["path"], "rb").read(), b"good import")
 
 

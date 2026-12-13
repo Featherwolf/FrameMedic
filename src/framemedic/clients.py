@@ -177,7 +177,7 @@ def _redact(text: str, headers: dict) -> str:
 _API_WORDS = {"api", "v1", "v2", "v3", "system", "status", "config", "mediamanagement", "rootfolder", "series",
               "movie", "queue", "episode", "episodefile", "moviefile", "monitor", "editor", "command", "history",
               "failed", "identity", "library", "sections", "all", "refresh", "sessions", "emby", "info", "users",
-              "items", "virtualfolders", "blocklist"}
+              "items", "virtualfolders", "blocklist", "health", "since"}
 
 
 def op_of(path: str) -> str:
@@ -392,6 +392,8 @@ class Arr:
             recs += r["records"]
             if page * 500 >= r["totalRecords"] or not r["records"]:
                 break
+            if page >= 20:                     # (10,000 entries: an answer that never ends isn't read on)
+                raise ApiError("the download queue's answer is too long")
             page += 1
         return recs
 
@@ -412,11 +414,13 @@ class Arr:
             raise ApiError("its history couldn't be read")
         out, last = [], None
         for h in r:
-            if not isinstance(h, dict) or h.get("eventType") != "downloadFolderImported":
+            if not isinstance(h, dict):
                 continue
-            d = h.get("date")
+            d = h.get("date")                  # (any record moves the start on, so none is read twice)
             if isinstance(d, str) and re.fullmatch(r"[0-9T:.\-+Z]{10,40}", d) and (last is None or d > last):
                 last = d
+            if h.get("eventType") != "downloadFolderImported":
+                continue
             p = safe_path(self.to_local((h.get("data") or {}).get("importedPath") or ""), self._key)
             if p and is_rooted(p) and p not in out:
                 out.append(p)
@@ -452,7 +456,10 @@ class Arr:
         """Why Sonarr/Radarr can't fetch a new copy right now, from its own health checks, or None. Only errors
         count (some indexers down is a warning: it can still search). Asked once per connection object (one
         scan)."""
+        if getattr(self, "_health", None) == "unreadable":        # (asked once per scan, even when it failed)
+            raise ApiError("its health checks couldn't be read")
         if not hasattr(self, "_health"):
+            self._health = "unreadable"
             r = self.call("GET", "/health")
             if not isinstance(r, list):
                 raise ApiError("its health checks couldn't be read")
@@ -657,7 +664,9 @@ class Arr:
         grabs.sort(key=lambda h: h.get("date") if isinstance(h.get("date"), str) else "", reverse=True)
         if not grabs:
             return "found the import but not the matching grab, so nothing was blocklisted"
-        return grabs[0]
+        # when the import happened (kept with the grab, never sent anywhere): a file changed after it isn't that
+        # download's doing
+        return {**grabs[0], "_imported": imp.get("date") if isinstance(imp.get("date"), str) else None}
 
     @_readable
     def grab_has_other_items(self, grab: dict, parent_id: int, item_ids: list[int]) -> bool:
@@ -668,7 +677,7 @@ class Arr:
         hist = self.call("GET", "/history/series", seriesId=parent_id)
         hist = hist if isinstance(hist, list) else (hist.get("records") if isinstance(hist, dict) else None)
         if not isinstance(hist, list):
-            return True
+            raise ApiError("its series history couldn't be read")       # (then nothing is blocklisted)
         did = grab.get("downloadId")
         return not did or any(isinstance(h, dict) and h.get("downloadId") == did and h.get("eventType") == "grabbed"
                               and h.get("episodeId") not in item_ids for h in hist)
@@ -695,6 +704,8 @@ def queue_state(r: dict) -> str:
     tracked, status = r.get("trackedDownloadState"), r.get("status")
     if tracked == "importBlocked":
         return "import blocked"
+    if tracked == "importPending" and (status == "warning" or r.get("trackedDownloadStatus") == "warning"):
+        return "waiting to import, with a warning"
     if tracked == "importPending" or status == "completed":
         return "waiting to import"
     if tracked == "importing":

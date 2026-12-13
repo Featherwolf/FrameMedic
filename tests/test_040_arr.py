@@ -141,11 +141,37 @@ class TestBlocklistTheFirstBadDownload(_Rules):
         self.assertEqual(out[0]["outcome"], "replaced", out[0])
         return out[0]
 
-    def test_marked_failed_before_its_record_is_deleted(self):
+    def test_marked_failed_once_its_record_is_deleted(self):
         o = self._go()
         kinds = [w[0] for w in self.arr.writes]
-        self.assertEqual(kinds[:2], ["failed", "delete"])
+        self.assertEqual(kinds[:2], ["delete", "failed"])
         self.assertIn("blocklisted the release it came from", o["note"])
+
+    def test_not_when_the_delete_is_refused(self):
+        from framemedic.clients import ApiError as E
+        self.arr = GrabArr(self.files)
+        self.ctx.arrs = {"c1": self.arr}
+
+        def refuse(fid):
+            raise E("refused", 409)
+        self.arr.delete_file = refuse
+        self.confirm(CORRUPT)
+        self.plan()
+        self.assertNotIn("failed", [w[0] for w in self.arr.writes])
+
+    def test_not_a_file_changed_after_it_was_imported(self):
+        self.arr = GrabArr(self.files)
+        self.arr.find_grab = lambda path, pid, ids, file_id=None: {"id": 5, "_imported": "2020-01-01T00:00:00Z"}
+        self.ctx.arrs = {"c1": self.arr}
+        self.confirm(CORRUPT)
+        out = self.plan()
+        self.assertEqual(out[0]["outcome"], "replaced", out[0])
+        self.assertNotIn("failed", [w[0] for w in self.arr.writes])
+        self.assertIn("changed after Sonarr/Radarr imported it", out[0]["note"])
+        self.arr.writes.clear()                              # (a repeat is still blocklisted: the second try)
+        self.assertTrue(engine._changed_after_import({"mtime": 2e9}, "2020-01-01T00:00:00Z"))
+        self.assertFalse(engine._changed_after_import({"mtime": 1577836900}, "2020-01-01T00:00:00Z"))
+        self.assertFalse(engine._changed_after_import({"mtime": 2e9}, None))
 
     def test_not_when_it_s_off(self):
         self._go(on=False)
@@ -241,9 +267,16 @@ class TestTheClientReadsItsHealthChecks(unittest.TestCase):
         a.health_problem()
         a.health_problem()
         self.assertEqual(asked, ["/health"])
+        a, asked = self._arr({"not": "a list"})
+        for _ in range(3):                                   # (an unreadable answer isn't asked for again)
+            with self.assertRaises(ApiError):
+                a.health_problem()
+        self.assertEqual(asked, ["/health"])
+
+    def test_an_unreadable_series_history_blocklists_nothing(self):
         a, _ = self._arr({"not": "a list"})
         with self.assertRaises(ApiError):
-            a.health_problem()
+            a.grab_has_other_items({"downloadId": "X"}, 1, [7])
 
 
 class TestDownloadProgress(unittest.TestCase):
@@ -574,6 +607,29 @@ class TestReviewRound1Polling(_HomeCase):
         self.assertEqual(sorted(first + engine.poll_new_imports(ctx)), sorted(many))     # the rest next time
         self.assertEqual(engine._load_imports()["since"]["c1"], "2026-12-12T10:00:01Z")
         self.assertEqual(engine._just_after("2026-12-12T09:40:00.1234567Z"), "2026-12-12T09:40:01Z")
+
+    def test_odd_history_dates_never_stop_the_looks(self):
+        import datetime as dt
+        ja = engine._just_after
+        self.assertEqual(ja("2026-12-12T09:40:00+05:00"), "2026-12-12T04:40:01Z")       # an offset, read as such
+        self.assertIsNone(ja("9999-12-31T23:59:59Z"))                                  # (overflow: ignored)
+        self.assertIsNone(ja("not a date"))
+        far = ja("2031-01-01T00:00:00Z")
+        soon = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=1, minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertLess(far, soon)                                                     # never past a day from now
+
+    def test_only_video_files_are_kept(self):
+        ctx = engine.Context(settings.load())
+        arr = ImportsArr()
+        ctx.arrs = {"c1": arr}
+        engine.poll_new_imports(ctx)
+        nfo = os.path.join(self.lib, "Show", "Show - S01E01.nfo")
+        with open(nfo, "w") as fh:
+            fh.write("x")
+        os.utime(nfo, (1, 1))
+        arr.found = [nfo]
+        self.assertEqual(engine.poll_new_imports(ctx), [])
+        self.assertNotIn(nfo, engine._load_imports()["pending"])
 
     def test_uninstall_removes_the_new_state_files(self):
         import types

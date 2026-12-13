@@ -518,6 +518,8 @@ class MainWindow(QMainWindow):
 
     def _who(self, mine: bool) -> str:
         from .run_panel import who_of
+        if mine and isinstance(getattr(self.worker, "paths", None), list):
+            return "the check of new downloads"
         return "the manual scan" if mine else who_of(getattr(self, "_run_snap", None))
 
     def _sync_stop_controls(self, running: bool, mine: bool | None = None):
@@ -564,20 +566,26 @@ class MainWindow(QMainWindow):
             self.refresh_current()
 
     def _short_run_ended(self, stopped: bool) -> bool:
-        """A short run of new downloads ended: it was automatic, so no dialog. Stopped by you: none for a while."""
+        """A short run of new downloads ended: it was automatic, so no dialog. Stopped by you (not by a scan that
+        took over): none for three hours."""
         import time as _t
         paths = getattr(self.worker, "paths", None)
         if not (isinstance(paths, list) and paths):
             return False
-        if stopped:
+        self._short_paused = bool(stopped and getattr(self.worker, "_cancel_asked", False) is True)
+        if self._short_paused:
             self._imports_paused_until = _t.monotonic() + 3 * 3600
         return True
 
     def on_done(self, st):
         if self._short_run_ended(st.get("status") == "stopped"):
             self._end_scan()
-            self.phase.setText(f"Checked {st.get('probed', 0)} new download(s)" if st.get("status") == "completed"
-                               else "Stopped checking new downloads")
+            bad = len(st.get("new_corrupt") or [])
+            if st.get("status") == "completed":
+                self.phase.setText(f"Checked {st.get('probed', 0)} new download(s)" + (f": {bad} corrupt" if bad else ""))
+            else:
+                self.phase.setText("Stopped checking new downloads" +
+                                   (" (paused for 3 hours)" if self._short_paused else ""))
             return
         self._end_scan()
         self.check_connections()
@@ -979,7 +987,11 @@ class MainWindow(QMainWindow):
         if not waiting:
             self._set_queue({})
             return
-        ctx = self.ctx()
+        try:
+            ctx = self.ctx()
+        except Exception as e:
+            engine.log.info("download queue: %s", e)
+            return
 
         def work():
             from .. import store
@@ -996,22 +1008,25 @@ class MainWindow(QMainWindow):
         imported since, and check those files now, in a short run, when no scan is going."""
         import time as _t
         from .worker import run_job
+        if self._demo or _t.monotonic() < getattr(self, "_imports_paused_until", 0) \
+                or _t.monotonic() - getattr(self, "_imports_at", -1e9) < 60 * getattr(self, "_imports_every", 1):
+            return                                  # (cheap checks first: settings are read only when it's time)
         try:
             every = int(settings_mod.load()["arr"].get("new_imports_minutes", 15) or 0)
         except (TypeError, ValueError, KeyError):
             return
-        if every <= 0 or self._demo or _t.monotonic() - getattr(self, "_imports_at", -1e9) < every * 60 \
-                or _t.monotonic() < getattr(self, "_imports_paused_until", 0):
+        self._imports_every = max(1, every)
+        if every <= 0 or _t.monotonic() - getattr(self, "_imports_at", -1e9) < every * 60:
             return
         if (self.worker and self.worker.isRunning()) or engine.run_active():
             return                                  # (a scan checks new files first anyway)
-        import datetime as dt
-        from .. import active_hours
-        sch = settings_mod.load()["schedule"]
-        if not active_hours.in_window(dt.datetime.now(), sch["start_at"], sch.get("end_at")):
-            return                                  # only in FrameMedic active hours (the next scan does them first)
+        # any time while FrameMedic is open: a few files, a scan takes over
         self._imports_at = _t.monotonic()
-        ctx = self.ctx()
+        try:
+            ctx = self.ctx()
+        except Exception as e:
+            engine.log.info("new downloads: %s", e)
+            return
         run_job(self, lambda: engine.poll_new_imports(ctx), key="imports", on_done=self._check_new_imports,
                 on_fail=lambda e: engine.log.info("new downloads: %s", e))
 
@@ -1358,7 +1373,8 @@ class MainWindow(QMainWindow):
         self.tray_quick.setEnabled(not running)
         snap = getattr(self, "_run_snap", None)
         detail = short_text(snap, stopping=st > 0) if running and (snap or not mine) else ""
-        label = "Manual scan" if mine else title_of(snap) if snap else ""     # (no details: "Scan in progress")
+        label = (("Automatic check" if isinstance(getattr(self.worker, "paths", None), list) else "Manual scan")
+                 if mine else title_of(snap) if snap else "")     # (no details: "Scan in progress")
         self.tray_status.setText(f"{label}: {detail}" if label and detail else detail)
         self.tray_status.setVisible(bool(detail))
         if text is None:

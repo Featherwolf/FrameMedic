@@ -140,7 +140,7 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0, m
                 "activity_tip": "", "counts": "", "stale": False}
     kind = snap.get("kind")
     what = (f"Sample of {_num(snap.get('sample')):,} files" if kind == "sample" else KIND.get(kind, "Run"))
-    mode = "Auto-replace" if snap.get("mode") == "replace" else "Report only"
+    mode = "checks only" if kind == "new" else ("Auto-replace" if snap.get("mode") == "replace" else "Report only")
     started = snap.get("started") if isinstance(snap.get("started"), (int, float)) else now
     sub = f"{what}  ·  {mode}  ·  started {_clock(started)}"
     until = snap.get("until") if isinstance(snap.get("until"), (int, float)) else None
@@ -216,12 +216,13 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0, m
     if sums or "sums" in stages:
         found.append(_n(sums, "checksum"))
     found += [f"{_num(c.get('new_corrupt')):,} new corrupt", f"{_num(c.get('new_suspect')):,} new suspect"]
-    if snap.get("mode") == "replace":
+    if snap.get("mode") == "replace" and kind != "new":
         found.append(f"{_num(c.get('replaced')):,} replaced")
     return {"title": WHO.get(snap.get("by"), "Scan in progress"), "sub": sub, "right": right, "stages": strip,
             "step_text": step_text, "step_frac": step_frac, "overall_text": overall_text,
             "overall_frac": overall_frac, "activity": activity, "activity_tip": tip,
-            "counts": "So far in this scan: " + "  ·  ".join(found), "stale": stale}
+            "counts": ("So far: " if kind == "new" else "So far in this scan: ") + "  ·  ".join(found),
+            "stale": stale}
 
 
 class ElidedLabel(QLabel):

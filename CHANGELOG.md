@@ -13,7 +13,11 @@
 
 **Changed**
 - The download a broken file came from is now blocklisted from the first replacement (it was the second), so
-  Sonarr/Radarr fetches a different release. A whole season pack still isn't, on a first try.
+  Sonarr/Radarr fetches a different release; you can turn that off. On a first try, a download that brought other
+  episodes, or a file changed after it was imported (by a transcode, say), isn't blocklisted.
+
+**Fixed**
+- A scan ending no longer undoes Settings changes you hadn't saved yet.
 
 ## 0.3.1
 

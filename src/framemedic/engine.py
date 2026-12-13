@@ -2075,7 +2075,8 @@ def apply_brake(ctx: Context, new_corrupt: int) -> bool:
 
 def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                       budget: Budget | None = None) -> list[dict]:
-    ctx.health_waiting = {}
+    if not getattr(ctx, "health_run", False):     # (a scan's two planning passes add up: run() sets this)
+        ctx.health_waiting = {}
     try:
         return _plan_replacements(con, ctx, act, limit, budget)
     finally:
@@ -2241,7 +2242,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             done += 1
             outcomes.append({**o, "outcome": "would_replace",
                              "note": f"would quarantine, delete {arr.name} file #{m['file_id']} and search"
-                                     + (" (and blocklist the bad release)" if strikes or
+                                     + (" (and blocklist the bad release, if it's in the history)" if strikes or
                                         (cfg.get("arr") or {}).get("blocklist_first", True) else "")})
             continue
         qid = _still_same_and_broken(con, ctx, f, o, outcomes)
@@ -2531,6 +2532,10 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
             if not strikes and isinstance(grab, dict) and hasattr(arr, "grab_has_other_items") \
                     and arr.grab_has_other_items(grab, m["parent_id"], m["item_ids"]):
                 grab = "it came in a pack with other episodes, so it isn't blocklisted on a first try"
+            # nor a file changed after Sonarr/Radarr imported it (another program, e.g. a transcode, rewrote it)
+            if not strikes and isinstance(grab, dict) and _changed_after_import(f, grab.get("_imported")):
+                grab = ("it changed after Sonarr/Radarr imported it (another program may have rewritten it), so "
+                        "its download isn't blocklisted on a first try")
         except ApiError as e:
             grab = f"couldn't look up its download ({e}), so nothing was blocklisted"
     # still that file, and still wanted: something may have taken its place, or you may have changed your mind,
@@ -2590,17 +2595,6 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
         con.commit()
         return {"outcome": "skipped", "note": f"{changed}; nothing was deleted"
                 + ("" if r == "rolled_back" else " (the original stays in quarantine)")}
-    if blocklist:                       # the exact bad download is blocklisted, so a different one is fetched
-        # (only now: Sonarr/Radarr confirmed the record just above, before any change there)
-        try:
-            if grab == "legacy":
-                note.append(arr.blocklist_release_of(f["path"], m["parent_id"], m["item_ids"]))
-            elif isinstance(grab, dict):
-                note.append(arr.mark_failed(grab))
-            else:
-                note.append(grab or "couldn't identify its download, so nothing was blocklisted")
-        except ApiError as e:
-            note.append(f"blocklisting failed: {e}")
     set_stage("deleting")                # journaled first: the last checks come after it, right before the delete
     changed = _arr_changed(arr, m, f) or _path_not_free(f["path"])
     if changed:
@@ -2632,6 +2626,17 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
             return {"outcome": "error", "note": f"{arr.name} didn't confirm the delete; original kept in quarantine"}
         note.append(f"{arr.name} deleted its record (its answer was lost)")
     set_stage("deleted")
+    if blocklist:                       # the exact bad download is blocklisted, so a different one is fetched
+        # (only now its record is gone: a refused or unconfirmed delete blocklists nothing)
+        try:
+            if grab == "legacy":
+                note.append(arr.blocklist_release_of(f["path"], m["parent_id"], m["item_ids"]))
+            elif isinstance(grab, dict):
+                note.append(arr.mark_failed(grab))
+            else:
+                note.append(grab or "couldn't identify its download, so nothing was blocklisted")
+        except ApiError as e:
+            note.append(f"blocklisting failed: {e}")
     _write_note(con, aid, qpath, {"original_path": f["path"], "service": arr.name, "label": m["label"],
                                   "reason": reason, "quarantined": dt.datetime.now().isoformat(timespec="seconds"),
                                   "ids": {k: m.get(k) for k in ("parent_id", "file_id", "item_ids")}})
@@ -2658,7 +2663,8 @@ def progress_text(p: dict, arr_name: str) -> str:
     """One queue entry as a short line: "downloading 42%, about 12 min left", "import blocked (see Sonarr's
     queue)"."""
     state = p.get("state") or "downloading"
-    if state in ("import blocked", "download failed", "downloading, with a warning", "download client unavailable"):
+    if state in ("import blocked", "download failed", "downloading, with a warning", "download client unavailable",
+                 "waiting to import, with a warning"):
         return f"{state} (see {arr_name}'s queue)"
     if state != "downloading":
         return state
@@ -2764,6 +2770,19 @@ def health_waits() -> list[dict]:
                 and isinstance(v.get("count"), int) and isinstance(v.get("at"), (int, float)):
             out.append(v)
     return out
+
+
+def _changed_after_import(f, imported) -> bool:
+    """The file was modified more than ten minutes after Sonarr/Radarr imported it (its time unknown: not)."""
+    if not isinstance(imported, str) or not f["mtime"]:
+        return False
+    try:
+        t = dt.datetime.fromisoformat(re.sub(r"(\.\d+)", "", imported).replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=dt.timezone.utc)
+        return float(f["mtime"]) > t.timestamp() + 600
+    except (ValueError, OverflowError, TypeError):
+        return False
 
 
 def _note_unmonitored(con, ctx, aid: int, item_key, m) -> None:
@@ -3055,7 +3074,7 @@ class RunLock:
                     self.yield_short = False
                     log.info("a short run of new downloads is going: asking it to stop for this scan")
                     request_stop(now_too=True)
-                    until = time.time() + 120
+                    until = time.time() + 600       # (its follow-up of replacements can't be cut short)
                 if time.time() >= until:
                     self.f.close()
                     raise SetupError("Another scan is already running.") from None
@@ -3076,9 +3095,10 @@ class RunLock:
 
 
 def _short_run_going() -> bool:
-    """The run holding the lock is a short run of new downloads (from its live progress file)."""
+    """The run holding the lock is a short run of new downloads (from its live progress file, whose process is
+    still there: one left by a short run that crashed says nothing about the run holding the lock now)."""
     d = live_mod.read() or {}
-    return d.get("kind") == "new" and d.get("state") == "running"
+    return d.get("kind") == "new" and d.get("state") == "running" and proc.pid_alive(d.get("pid"))
 
 
 def request_stop(now_too: bool = False) -> bool:
@@ -3197,6 +3217,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             if mode == "replace":
                 recover_interrupted_replacements(con, ctx)
             stats["deleted_by_you"] = delete_requested(con, ctx)["deleted"]      # what you marked, any mode
+            ctx.health_run, ctx.health_waiting = True, {}       # (this scan's waits, across its planning passes)
             stats.update(sync_inventory(con, ctx))
             keys = None
             if sample is not None:
@@ -3329,14 +3350,19 @@ NEW_IMPORTS_PER_RUN = 25           # a short run checks at most this many (the r
 
 
 def _just_after(iso: str | None) -> str | None:
-    """One second after a history record's time (the next look starts after it, so it isn't read again)."""
+    """One second after a history record's time, in UTC (the next look starts after it, so it isn't read again).
+    Never later than a day from now (a server clock that slipped can't stop the looks), never an odd value."""
     if not iso:
         return None
     try:
-        t = dt.datetime.fromisoformat(iso.replace("Z", "+00:00")[:19] + "+00:00")
-    except ValueError:
-        return iso
-    return (t + dt.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t = dt.datetime.fromisoformat(re.sub(r"(\.\d+)", "", iso).replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=dt.timezone.utc)
+        t = t.astimezone(dt.timezone.utc) + dt.timedelta(seconds=1)
+    except (ValueError, OverflowError):
+        return None
+    t = min(t, dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=1))
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def poll_new_imports(ctx) -> list[str]:
@@ -3349,7 +3375,12 @@ def poll_new_imports(ctx) -> list[str]:
         if not hasattr(arr, "imports_since"):
             continue
         since = st["since"].get(cid)
-        if not since:
+        try:
+            stale = since and dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(
+                since.replace("Z", "+00:00")) > dt.timedelta(days=2)
+        except (ValueError, TypeError):
+            stale = True
+        if not since or stale:             # a first look (or the app was closed for days): only the time is noted
             st["since"][cid] = stamp
             continue
         try:
@@ -3358,8 +3389,12 @@ def poll_new_imports(ctx) -> list[str]:
             log.info("%s: its history couldn't be read (%s)", arr.name, e)
             continue
         st["since"][cid] = _just_after(last) or since
-        for p in found:
-            if _under_a_library(ctx.cfg, p):           # (anything else is never kept, let alone opened)
+        exts = {e.lower() for e in ctx.cfg["checks"]["extensions"]}
+        skips = [s.lower() for s in ctx.cfg["checks"]["skip_name_contains"]]
+        for p in found[:500]:              # (a server can't fill the list without end)
+            name = os.path.basename(p).lower()
+            if _under_a_library(ctx.cfg, p) and os.path.splitext(name)[1] in exts \
+                    and not any(s in name for s in skips):      # (anything else is never kept, let alone opened)
                 st["pending"].setdefault(p, now())
     st["done"] = {p: v for p, v in st["done"].items() if now() - v[1] < 2 * 86400}
     ready, keep = [], {}
@@ -3459,9 +3494,10 @@ def run_new_imports(ctx: Context, paths_: list[str]) -> dict:
             keys = sync_paths(con, ctx, paths_)
             stats.update(files=len(keys), new=len(keys))
             follow_up_actions(con, ctx, purge=False)          # a replacement's new copy: its arrival first
-            if keys:
+            if keys and not budget.expired():
                 run_checks(con, ctx, budget, keys, rec, stats, kinds=kinds)
-            follow_up_actions(con, ctx, purge=False)          # and its check, if it passed
+            if not budget.expired():                          # (asked to stop, e.g. for the nightly scan: at once)
+                follow_up_actions(con, ctx, purge=False)      # and its check, if it passed
             stats["deleted_by_you"] = delete_requested(con, ctx)["deleted"]      # (Ready to delete, asked meanwhile)
             status = "stopped" if budget.reason == "user" else "completed"
             stats["minutes"] = round((now() - rec.t0) / 60, 1)

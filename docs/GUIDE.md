@@ -50,9 +50,10 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   - nothing is replaced while Sonarr/Radarr's own health checks say it can't download (all its indexers, or
     a download client, unavailable); the Dashboard says so
   - Replacements and the sidebar show how each replacement's download is getting on
-  - while FrameMedic is open, in its active hours, files Sonarr/Radarr import are checked once they've
-    settled, in a short run of their own (up to 25 at a time). It only checks: replacing waits for the next
-    scan. A scan that starts meanwhile stops it and goes ahead
+  - while FrameMedic is open, files Sonarr/Radarr import are checked once they've settled (Skip files changed
+    in the last, 60 minutes by default), in a short run of their own (up to 25 at a time, any hour). It only
+    checks: replacing waits for the next scan. The scheduled scan stops it and goes ahead; your own Stop
+    pauses these checks for 3 hours
   - an episode or movie FrameMedic monitored to get its new copy is unmonitored again afterwards, if it
     wasn't monitored before
 - **Your keys stay yours.** API keys and tokens live in Windows Credential Manager, never in a file

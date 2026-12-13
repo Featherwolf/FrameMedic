@@ -125,8 +125,8 @@ SPEC = {
          "Reads Sonarr/Radarr's download queue while a replacement waits for its new copy: progress, time left, "
          "and when an import is blocked. Shown on Replacements and in the sidebar.", None),
         ("arr", "new_imports_minutes", "int", "Check new downloads every (minutes)",
-         "While FrameMedic is open, in its active hours, it asks Sonarr/Radarr what they imported and checks those "
-         "files once they've settled (see Skip files changed), up to 25 at a time. 0 = off.", (0, 1440)),
+         "While FrameMedic is open, it asks Sonarr/Radarr what they imported and checks those files once they've "
+         "settled (see Skip files changed), up to 25 at a time. 0 = off.", (0, 1440)),
     ],
     "Report broken download": [
         ("report", "my_sites", "lines", "Your indexer and tracker sites",

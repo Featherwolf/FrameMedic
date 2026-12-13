@@ -399,8 +399,11 @@ def _summary(s: dict, con, d: Deidentifier, deidentified: bool) -> str:
                 lines.append(f"  {st}: {n}")
             lines.append(f"Database version: {con.execute('PRAGMA user_version').fetchone()[0]}")
             lines.append("Last runs:")
-            for r in con.execute("SELECT started, ended, mode, status, stats FROM runs ORDER BY id DESC LIMIT 10"):
+            for r in con.execute("SELECT started, ended, mode, status, stats, kind FROM runs ORDER BY id DESC "
+                                 "LIMIT 10"):
                 mode = r["mode"] if r["mode"] in _RUN_MODES else "other"
+                if r["kind"] == "new":
+                    mode = "new downloads"
                 status = (r["status"] or "") if (r["status"] or "") in _RUN_STATUSES else "other"
                 try:
                     st = json.loads(r["stats"] or "{}")

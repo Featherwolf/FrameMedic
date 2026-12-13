@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QLabel, QLineEdit, QMenu, QPlainTextEdit, QPushButton, QTableView, QVBoxLayout,
                                QWidget, QDialog, QDialogButtonBox)
 
-from .. import engine, reports, store
+from .. import engine, reports, settings as settings_mod, store
 from ..util import fmt_ts, human_size, key_of
 from . import theme
 from .widgets import page_header, confirm, error, info
@@ -315,9 +315,12 @@ class FilesPage(QWidget):
         if not todo:
             self.note.setText("Nothing to change: " + ("already queued." if value else "nothing was marked."))
             return
+        blk = settings_mod.load()["arr"].get("blocklist_first", True)
         if value == "replace" and not confirm(
                 self, "Replace files", f"Replace {len(todo)} file(s) on the next run? (Auto-replace mode, within the "
-                                       "per-run limit; each is quarantined first.)", "Queue replacement"):
+                                       "per-run limit; each is quarantined first" +
+                                       ("; the download it came from is blocklisted" if blk else "") + ".)",
+                "Queue replacement"):
             return
         con = self.get_con()
         for r in todo:
