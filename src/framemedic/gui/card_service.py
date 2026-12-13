@@ -11,8 +11,8 @@ from .worker import run_job
 
 SERVICES = {
     "sabnzbd": (Sabnzbd, "SABnzbd (optional)",
-                "When a broken file is replaced and its download is looked up, SABnzbd's history says whether it "
-                "had to be repaired. Read only.",
+                "When a broken file is replaced, SABnzbd's history says whether its download had to be repaired. "
+                "Read only.",
                 "Its full API key (Config > General > Security), not the NZB key."),
     "bazarr": (Bazarr, "Bazarr (optional)",
                "Once a replacement's new copy passes its check, Bazarr searches subtitles for it. Only with one "

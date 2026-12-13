@@ -22,7 +22,7 @@
 - Plex, Jellyfin and Emby rescan just the folder a file moved out of (into quarantine) or back into, so they
   stop listing a file that's gone (Settings > Replacement > Quarantine; on by default).
 - SABnzbd (optional): a replacement's note says whether the download it replaced had to be repaired, had
-  missing articles or failed (when that download is looked up for blocklisting).
+  missing articles or failed (when Sonarr/Radarr's history shows which download it was).
 - Bazarr (optional): searches subtitles for a new copy once it passes its check.
 - Notifications to ntfy or Discord after a scan: new broken files, replacements that need attention, the safety
   brake, a failing drive. Counts only (Connections > Notifications; off by default).

@@ -183,6 +183,7 @@ class TestInTheEngine(_Rules):
         self.confirm(CORRUPT)
         out = self.plan()
         self.assertIn("SABnzbd had to repair its download", out[0]["note"])
+        self.assertNotIn(("blocklist",), self.arr.writes)            # (nothing blocklisted on this path)
 
     def test_their_keys_are_screened_and_stripped_like_others(self):
         s = settings.load()
