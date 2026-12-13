@@ -226,7 +226,7 @@ class TestNothingInTheSidebarIsCutOff(unittest.TestCase):
         from framemedic.gui import sidebar
         from unittest import mock
         w = self._window(700)
-        title = '<img src="//host.invalid/s/a.png"> Show'
+        title = "<b>Show</b><br><br><br><br>x"        # (markup that loads nothing: tests never reach the network)
         with mock.patch.object(w, "update_glance", lambda *a, **k: None):    # (the window's own refresh waits)
             sb = self._show(w, [("header", "Replacements"), ("item", title, "busy", title, 0),
                                 ("header", "Scan"), ("item", title, "unknown", title, 0)], set())
@@ -235,7 +235,7 @@ class TestNothingInTheSidebarIsCutOff(unittest.TestCase):
         self.assertEqual(len(labels), 2, [lb.text() for lb in labels])
         for lb in labels:
             self.assertEqual(lb.textFormat(), Qt.PlainText)
-            self.assertTrue(lb.toolTip().startswith("<p>&lt;img"), lb.toolTip())
+            self.assertTrue(lb.toolTip().startswith("<p>&lt;b&gt;"), lb.toolTip())
             self.assertLess(lb.height(), 80)                     # one or two plain lines, never an image
 
     def test_an_everyday_sidebar_needs_no_scrolling(self):
