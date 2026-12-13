@@ -1361,6 +1361,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
         f = con.execute("SELECT verdict FROM files WHERE pkey=?", (a["pkey"],)).fetchone()
         if not f or f["verdict"] in ("ok", "ignored"):
             con.execute("UPDATE actions SET status='resolved', updated=? WHERE id=?", (now(), a["id"]))
+    con.commit()
+    restore_monitoring(con, ctx)               # (FrameMedic's own change, put back in any mode)
     if not purge:
         if not deletions_considered:          # (Report only; an Auto-replace scan's second pass keeps them)
             _drop_unasked(con)
@@ -2600,6 +2602,7 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
                                   "reason": reason, "quarantined": dt.datetime.now().isoformat(timespec="seconds"),
                                   "ids": {k: m.get(k) for k in ("parent_id", "file_id", "item_ids")}})
     status = "pending"
+    _note_unmonitored(con, ctx, aid, item_key, m)          # before monitoring them: what to put back afterwards
     try:
         arr.ensure_monitored(m["item_ids"])
         arr.search(m["item_ids"])
@@ -2615,6 +2618,54 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
     con.commit()
     log.warning("QUARANTINED for replacement (%s) %s -> %s; %s", m["label"], f["path"], qpath, "; ".join(note))
     return {"outcome": "replaced", "note": "; ".join(note), "action_id": aid, "strike": strikes + 1}
+
+
+def _note_unmonitored(con, ctx, aid: int, item_key, m) -> None:
+    """Remember which of the item's episodes (or the movie) weren't monitored, so they're unmonitored again
+    once replaced (restore_monitoring). A repeat attempt carries the first attempt's list: by then FrameMedic has
+    monitored them itself."""
+    if not (ctx.cfg.get("arr") or {}).get("restore_monitoring", True):
+        return
+    prev = con.execute("SELECT id, restore_unmonitored FROM actions WHERE item_key=? AND id<? AND imported IS NULL "
+                       "AND restore_unmonitored IS NOT NULL ORDER BY id DESC LIMIT 1", (item_key, aid)).fetchone()
+    try:
+        ids = json.loads(prev["restore_unmonitored"]) if prev else list(m.get("unmonitored_ids") or [])
+    except ValueError:
+        ids = []
+    ids = [i for i in ids if isinstance(i, int) and not isinstance(i, bool) and i in m["item_ids"]]
+    if prev:
+        con.execute("UPDATE actions SET restore_unmonitored=NULL WHERE id=?", (prev["id"],))   # (now this one's)
+    if ids:
+        con.execute("UPDATE actions SET restore_unmonitored=? WHERE id=?", (json.dumps(ids), aid))
+    con.commit()
+
+
+def restore_monitoring(con, ctx) -> int:
+    """Unmonitor again the episodes/movies FrameMedic monitored to search, once their replacement is done: it
+    passed its check, or you restored the original. Kept for the next pass when Sonarr/Radarr can't be reached.
+    Returns how many were put back."""
+    done = 0
+    for a in con.execute("SELECT id, service, restore_unmonitored FROM actions WHERE restore_unmonitored IS NOT NULL "
+                         "AND imported IS NULL AND status IN ('verified','purged','restored')").fetchall():
+        con.commit()                     # never hold the database while asking Sonarr/Radarr
+        arr = ctx.arrs.get(a["service"]) if a["service"] else None
+        if not arr or not hasattr(arr, "set_monitored"):
+            continue
+        try:
+            ids = [i for i in json.loads(a["restore_unmonitored"]) if isinstance(i, int) and not isinstance(i, bool)]
+        except ValueError:
+            ids = []
+        if ids:
+            try:
+                arr.set_monitored(ids, False)
+            except ApiError as e:
+                log.info("action %d: couldn't unmonitor its items again yet: %s", a["id"], e)
+                continue
+            log.info("action %d: unmonitored %d item(s) again, as they were before the replacement", a["id"], len(ids))
+            done += 1
+        con.execute("UPDATE actions SET restore_unmonitored=NULL WHERE id=?", (a["id"],))
+        con.commit()
+    return done
 
 
 def _record(con, f, m, conn_id, reason, qpath, status, strike, note, item_key=None, stage=None) -> int:

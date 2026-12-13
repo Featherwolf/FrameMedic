@@ -124,6 +124,11 @@ DEFAULTS: dict = {
         # folders FrameMedic can't replace files in (no Sonarr/Radarr): "report" or "quarantine" (hold them)
         "without_arr": "report",
     },
+    # Sonarr/Radarr integrations, each optional (0.4.0 on)
+    "arr": {
+        # an episode or movie FrameMedic monitored so it could be searched is unmonitored again once replaced
+        "restore_monitoring": True,
+    },
     "recheck": {
         # deep-check unchanged files again after N days with new random sample points (0 = never)
         "ok_days": 0,
@@ -432,7 +437,7 @@ def engine_config(s: dict, tools: dict[str, str]) -> dict:
         "general": {"roots": library_roots(s), "ffmpeg": tools.get("ffmpeg", ""),
                     "ffprobe": tools.get("ffprobe", "")},
         "schedule": s["schedule"], "checks": s["checks"], "thresholds": s["thresholds"],
-        "replace": s["replace"], "recheck": s["recheck"], "plex": s["plex"], "smart": s["smart"],
+        "replace": s["replace"], "arr": s["arr"], "recheck": s["recheck"], "plex": s["plex"], "smart": s["smart"],
         "jellyfin": s["jellyfin"], "emby": s["emby"],
         "content": s["content"], "fingerprint": s["fingerprint"], "runtime": s["runtime"], "junk": s["junk"],
         "mode": s["mode"],

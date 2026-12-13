@@ -1,0 +1,147 @@
+"""0.4.0: optional Sonarr/Radarr integrations (no network: every server is a fake)."""
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
+
+from framemedic import clients, engine, settings, store  # noqa: E402
+from framemedic.clients import ApiError  # noqa: E402
+from test_replace_rules import CORRUPT, Arr, _Rules  # noqa: E402
+
+
+class MonitoredArr(Arr):
+    """The rules' Sonarr stand-in, whose episodes weren't monitored, and that records monitoring changes."""
+
+    def __init__(self, files, unmonitored=True, **kw):
+        super().__init__(files, **kw)
+        self.unmonitored, self.down = unmonitored, False
+
+    def match(self, path):
+        m = super().match(path)
+        m["monitored"] = not self.unmonitored
+        m["unmonitored_ids"] = list(m["item_ids"]) if self.unmonitored else []
+        return m
+
+    def set_monitored(self, ids, monitored):
+        if self.down:
+            raise ApiError("unreachable")
+        self.writes.append(("monitored", list(ids), monitored))
+
+
+class TestRestoreMonitoring(_Rules):
+    """#5: an item FrameMedic monitored to search is unmonitored again once its replacement is done."""
+
+    def setUp(self):
+        super().setUp()
+        self.arr = MonitoredArr(self.files)
+        self.ctx.arrs = {"c1": self.arr}
+
+    def _replace(self):
+        self.confirm(CORRUPT)
+        out = self.plan()
+        self.assertEqual(out[0]["outcome"], "replaced", out[0])
+        return self.con.execute("SELECT * FROM actions WHERE id=?", (out[0]["action_id"],)).fetchone()
+
+    def test_put_back_once_the_new_copy_passed_its_check(self):
+        a = self._replace()
+        self.assertEqual(json.loads(a["restore_unmonitored"]), [100 + self.files.index(a["path"])])
+        self.assertEqual(engine.restore_monitoring(self.con, self.ctx), 0)          # not done yet: still searching
+        self.assertNotIn("monitored", [w[0] for w in self.arr.writes])
+        self.con.execute("UPDATE actions SET status='verified' WHERE id=?", (a["id"],))
+        self.con.commit()
+        self.assertEqual(engine.restore_monitoring(self.con, self.ctx), 1)
+        self.assertIn(("monitored", json.loads(a["restore_unmonitored"]), False), self.arr.writes)
+        self.assertIsNone(self.con.execute("SELECT restore_unmonitored FROM actions WHERE id=?",
+                                           (a["id"],)).fetchone()[0])
+        self.assertEqual(engine.restore_monitoring(self.con, self.ctx), 0)          # once only
+
+    def test_and_when_you_restore_the_original(self):
+        a = self._replace()
+        self.con.execute("UPDATE actions SET status='restored' WHERE id=?", (a["id"],))
+        self.con.commit()
+        self.assertEqual(engine.restore_monitoring(self.con, self.ctx), 1)
+
+    def test_kept_for_the_next_pass_when_sonarr_can_t_be_reached(self):
+        a = self._replace()
+        self.con.execute("UPDATE actions SET status='verified' WHERE id=?", (a["id"],))
+        self.con.commit()
+        self.arr.down = True
+        self.assertEqual(engine.restore_monitoring(self.con, self.ctx), 0)
+        self.assertIsNotNone(self.con.execute("SELECT restore_unmonitored FROM actions WHERE id=?",
+                                              (a["id"],)).fetchone()[0])
+        self.arr.down = False
+        self.assertEqual(engine.restore_monitoring(self.con, self.ctx), 1)
+
+    def test_nothing_to_put_back_when_it_was_monitored(self):
+        self.arr.unmonitored = False
+        a = self._replace()
+        self.assertIsNone(a["restore_unmonitored"])
+
+    def test_off_in_settings(self):
+        s = settings.load()
+        s["arr"]["restore_monitoring"] = False
+        settings.save(s)
+        self.ctx = engine.Context(settings.load())
+        self.ctx.arrs = {"c1": self.arr}
+        a = self._replace()
+        self.assertIsNone(a["restore_unmonitored"])
+
+    def test_a_repeat_attempt_carries_the_first_attempt_s_list(self):
+        a = self._replace()
+        first = a["restore_unmonitored"]
+        m = {"item_ids": json.loads(first), "unmonitored_ids": []}         # FrameMedic monitored them by now
+        cur = self.con.execute("INSERT INTO actions(pkey, item_key, status, created, updated) VALUES('k2', ?, "
+                               "'in_progress', 1, 1)", (a["item_key"],))
+        engine._note_unmonitored(self.con, self.ctx, cur.lastrowid, a["item_key"], m)
+        rows = dict(self.con.execute("SELECT id, restore_unmonitored FROM actions").fetchall())
+        self.assertEqual((rows[a["id"]], rows[cur.lastrowid]), (None, first))
+
+    def test_another_database_s_rows_are_never_acted_on(self):
+        a = self._replace()
+        self.con.execute("UPDATE actions SET status='verified', imported=1 WHERE id=?", (a["id"],))
+        self.con.commit()
+        self.assertEqual(engine.restore_monitoring(self.con, self.ctx), 0)
+        self.assertIn("restore_unmonitored", store.LOCAL_ONLY)
+
+
+class TestTheClientSaysWhichItemsWerentMonitored(unittest.TestCase):
+    def _sonarr(self, eps):
+        a = clients.Arr("sonarr", "http://sonarr.invalid:8989", "k" * 32)
+        path = os.path.join(os.sep, "tv", "Show", "Show - S01E01E02.mkv")
+
+        def call(method, p, body=None, _timeout=60, **params):
+            if p == "/series":
+                return [{"id": 1, "path": os.path.join(os.sep, "tv", "Show"), "title": "Show"}]
+            if p == "/episodefile":
+                return [{"id": 5, "seriesId": 1, "path": path, "size": 10}]
+            if p == "/episode":
+                return eps
+            raise AssertionError(p)
+        a.call = call
+        return a, path
+
+    def test_only_the_unmonitored_episodes_of_that_file(self):
+        a, path = self._sonarr([{"id": 7, "seriesId": 1, "episodeFileId": 5, "monitored": False, "seasonNumber": 1,
+                                 "episodeNumber": 1},
+                                {"id": 8, "seriesId": 1, "episodeFileId": 5, "monitored": True, "seasonNumber": 1,
+                                 "episodeNumber": 2}])
+        m = a.match(path)
+        self.assertEqual((m["item_ids"], m["unmonitored_ids"]), ([7, 8], [7]))
+
+    def test_set_monitored_sends_the_choice(self):
+        a = clients.Arr("radarr", "http://radarr.invalid:7878", "k" * 32)
+        sent = []
+        a.call = lambda method, p, body=None, **kw: sent.append((method, p, body))
+        a.set_monitored([3], False)
+        a.ensure_monitored([3])
+        self.assertEqual(sent, [("PUT", "/movie/editor", {"movieIds": [3], "monitored": False}),
+                                ("PUT", "/movie/editor", {"movieIds": [3], "monitored": True})])
+
+
+if __name__ == "__main__":
+    unittest.main()

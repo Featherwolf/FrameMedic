@@ -111,6 +111,11 @@ SPEC = {
          "Replacements pause until you've looked at a few and released the brake.", (2, 100000)),
         ("smart", "pause_replacements_if_failing", "bool", "Pause replacements while a disk reports failing", "A failing disk can make good files look corrupt.", None),
     ],
+    "Sonarr/Radarr": [
+        ("arr", "restore_monitoring", "bool", "Put monitoring back after a replacement",
+         "To get a new copy, FrameMedic monitors the episode or movie. If it wasn't monitored before, it's "
+         "unmonitored again once the new copy has passed its check (or you restore the original).", None),
+    ],
     "Report broken download": [
         ("report", "my_sites", "lines", "Your indexer and tracker sites",
          "One per line, e.g. https://indexer.example. Report broken download opens a site only if it's listed here.",
@@ -136,7 +141,7 @@ EXTRA_FIELDS = [
 TABS = [
     ("Schedule", ["Speed and load", "Re-checking"]),
     ("Checks", ["What's checked", "Content checks", "Tolerances (advanced)"]),
-    ("Replacement", ["Replacement limits", "Safety brake", "Report broken download"]),
+    ("Replacement", ["Replacement limits", "Safety brake", "Sonarr/Radarr", "Report broken download"]),
     ("Integrity", ["Silent corruption (checksums)", "Drive health", "Junk & leftovers"]),
     ("App", ["Window & tips", "Updates"]),
 ]

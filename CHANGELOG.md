@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+**New**
+- After a replacement, an episode or movie that wasn't monitored is unmonitored again (FrameMedic monitors it to
+  get the new copy). Settings > Replacement > Sonarr/Radarr.
+
 ## 0.3.1
 
 **Changed**

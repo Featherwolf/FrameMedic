@@ -447,7 +447,9 @@ class Arr:
                 f"S{e['seasonNumber']:02d}E{e['episodeNumber']:02d}" for e in eps
                 if isinstance(e.get("seasonNumber"), int) and isinstance(e.get("episodeNumber"), int))
             return self._checked_match({"parent_id": sid, "file_id": ef["id"], "item_ids": [e["id"] for e in eps],
-                                        "monitored": all(e.get("monitored") for e in eps), "label": label,
+                                        "monitored": all(e.get("monitored") for e in eps),
+                                        "unmonitored_ids": [e["id"] for e in eps if e.get("monitored") is False],
+                                        "label": label,
                                         "size": ef.get("size"), "remote_path": ef.get("path")})
         found = []
         for m in self.movies():
@@ -456,6 +458,7 @@ class Arr:
             if p and key_of(self.to_local(p)) == k:
                 found.append({"parent_id": m.get("id"), "file_id": mf.get("id"), "item_ids": [m.get("id")],
                               "monitored": bool(m.get("monitored")),
+                              "unmonitored_ids": [m.get("id")] if m.get("monitored") is False else [],
                               "label": f"{self._safe_title(m.get('title'))} ({_year(m.get('year'))})",
                               "size": mf.get("size"), "remote_path": p,
                               "_owner_ok": mf.get("movieId") in (None, m.get("id"))})
@@ -470,10 +473,13 @@ class Arr:
         self.call("DELETE", f"/{'episodefile' if self.kind == 'sonarr' else 'moviefile'}/{file_id}")
 
     def ensure_monitored(self, item_ids: list[int]):
+        self.set_monitored(item_ids, True)
+
+    def set_monitored(self, item_ids: list[int], monitored: bool):
         if self.kind == "sonarr":
-            self.call("PUT", "/episode/monitor", {"episodeIds": item_ids, "monitored": True})
+            self.call("PUT", "/episode/monitor", {"episodeIds": item_ids, "monitored": monitored})
         else:
-            self.call("PUT", "/movie/editor", {"movieIds": item_ids, "monitored": True})
+            self.call("PUT", "/movie/editor", {"movieIds": item_ids, "monitored": monitored})
 
     def search(self, item_ids: list[int]):
         if self.kind == "sonarr":
@@ -521,6 +527,9 @@ class Arr:
                 and m["item_ids"] and all(ok_id(i) for i in m["item_ids"])):
             raise ApiError(f"{self.name} described this file with IDs FrameMedic can't use, so nothing was done")
         m["label"] = self._safe_title(m.get("label"))
+        # which of its items weren't monitored (put back after a replacement): only ones it actually holds
+        um = m.get("unmonitored_ids")
+        m["unmonitored_ids"] = [i for i in um if i in m["item_ids"]] if isinstance(um, list) else []
         if not isinstance(m.get("size"), int) or isinstance(m.get("size"), bool) or not 0 <= m["size"] < 2 ** 50:
             m["size"] = None
         if not isinstance(m.get("remote_path"), str) or has_key_run(m["remote_path"], self._key):
