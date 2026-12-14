@@ -75,6 +75,10 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 - **Bazarr** (Connections; optional): once a replacement's new copy passes its check, Bazarr searches subtitles
   for that series or movie. Only with a single Sonarr (or Radarr), the one Bazarr uses, since Bazarr's ids are
   that one's.
+- **Tdarr** (Connections; optional): a file Tdarr is working on isn't checked; once Tdarr lets go of it, it's
+  checked like a new download (about an hour later, once it has settled). A broken file Tdarr transcoded says in
+  its Details which flow did it, and when. Read only; the key only if Tdarr's sign-in is on. For Tdarr in Docker,
+  map its folders to this PC's.
 - **Notifications** (Connections > Notifications; off by default): after a scan, ntfy or a Discord webhook
   gets a short message about new broken files, replacements that need attention, the safety brake or a
   failing drive. Counts only, never file or show names. The topic and webhook stay in Credential Manager.

@@ -24,6 +24,8 @@
 - SABnzbd (optional): a replacement's note says whether the download it replaced had to be repaired, had
   missing articles or failed (when Sonarr/Radarr's history shows which download it was).
 - Bazarr (optional): searches subtitles for a new copy once it passes its check.
+- Tdarr (optional): files it's working on wait until it's done, then are checked; a broken file it transcoded
+  names the flow in its Details.
 - Notifications to ntfy or Discord after a scan: new broken files, replacements that need attention, the safety
   brake, a failing drive. Counts only (Connections > Notifications; off by default).
 

@@ -147,8 +147,9 @@ MOVED = ("the address changed since its key was saved, so FrameMedic won't send 
          "Enter the API key again under Connections.")
 UNCONFIRMED = ("its key was saved by an older version of FrameMedic, so it isn't used until you confirm its "
                "address", "Confirm it on the Connections page.")
-LABELS = {"plex": "Plex", "jellyfin": "Jellyfin", "emby": "Emby", "sabnzbd": "SABnzbd", "bazarr": "Bazarr"}
-SERVICES = ("sabnzbd", "bazarr")            # other services with a key of their own (0.4.0)
+LABELS = {"plex": "Plex", "jellyfin": "Jellyfin", "emby": "Emby", "sabnzbd": "SABnzbd", "bazarr": "Bazarr",
+          "tdarr": "Tdarr"}
+SERVICES = ("sabnzbd", "bazarr", "tdarr")            # other services with a key of their own (0.4.0)
 
 
 def origin_of(url: str) -> str:

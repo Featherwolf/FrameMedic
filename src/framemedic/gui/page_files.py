@@ -413,6 +413,7 @@ class FilesPage(QWidget):
                  f"Quick check ({fmt_ts(r['probe_at'])}): {r['probe_status'] or 'not yet'} {r['probe_detail'] or ''}",
                  f"Deep check ({fmt_ts(r['deep_at'])}): {r['deep_status'] or 'not yet'} {r['deep_detail'] or ''}",
                  f"Plex: {r['plex_flag'] or 'no problem reported'}",
+                 *([f"Tdarr: {r['tdarr_note']}"] if r["tdarr_note"] else []),
                  f"Your mark: {r['user_override'] or '-'}"]
         acts = con.execute("SELECT * FROM actions WHERE pkey=? ORDER BY id", (r["pkey"],)).fetchall()
         for a in acts:

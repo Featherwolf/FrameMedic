@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton
 
 from .. import credstore, settings as settings_mod
-from ..clients import Bazarr, Sabnzbd
+from ..clients import Bazarr, Sabnzbd, Tdarr
 from .widgets import FormCard
 from .worker import run_job
 
@@ -18,7 +18,13 @@ SERVICES = {
                "Once a replacement's new copy passes its check, Bazarr searches subtitles for it. Only with one "
                "Sonarr (or Radarr), the same one Bazarr uses: Bazarr's ids are that one's.",
                "Settings > General > Security > API key."),
+    "tdarr": (Tdarr, "Tdarr (optional)",
+              "Files Tdarr is working on aren't checked; each is checked once Tdarr is done with it, and a broken "
+              "file it transcoded names its flow (in Details). Read only.",
+              "Only if Tdarr's sign-in is on (Tools > API Keys); leave it empty otherwise."),
 }
+KEY_OPTIONAL = {"tdarr"}
+WITH_PATHS = {"tdarr"}
 
 
 class ServiceCard(FormCard):
@@ -35,6 +41,14 @@ class ServiceCard(FormCard):
         self.add_check(f"Use {self.cls.name}", self.on)
         self.add("URL", self.url, expand=True)
         self.add("API key", self.key, key_hint + " Kept in Windows Credential Manager.", expand=True)
+        self.paths = None
+        if kind in WITH_PATHS:
+            self.paths = QPlainTextEdit()
+            self.paths.setPlaceholderText("/media/tv = T:\\TV Shows")
+            self.paths.setFixedHeight(64)
+            self.paths.textChanged.connect(self._edited)
+            self.add("Path mapping", self.paths, "Only for Tdarr in Docker or on another PC: one per line, its folder "
+                                                 "= the same folder on this PC.", expand=True, top=True)
         row = QHBoxLayout()
         row.setSpacing(8)
         self.test_btn = QPushButton("Test")
@@ -64,6 +78,11 @@ class ServiceCard(FormCard):
         c = s.get(self.kind) or {}
         self.on.setChecked(bool(c.get("enabled")))
         self.url.setText(c.get("url") or "")
+        if self.paths is not None:
+            self.paths.blockSignals(True)
+            self.paths.setPlainText("\n".join(f"{p.get('server', '')} = {p.get('local', '')}" for p in
+                                               (c.get("paths") or []) if isinstance(p, dict)))
+            self.paths.blockSignals(False)
         self.key.setText("")
         saved = credstore._key_only(self.kind)
         self.key.setPlaceholderText(f"saved ({credstore.mask(saved)})" if saved else "API key")
@@ -78,9 +97,21 @@ class ServiceCard(FormCard):
             self.status.setText("Enter a full http:// or https:// address.")
             return False
         key = self.key.text().strip()
-        if self.on.isChecked() and not key and self._state(url) != "ok":
+        state = self._state(url)
+        if self.on.isChecked() and not key and state != "ok" and not (self.kind in KEY_OPTIONAL and state == "missing"):
             self.status.setText("Enter the API key (again, if the address changed).")
             return False
+        maps = []
+        if self.paths is not None:
+            for line in self.paths.toPlainText().splitlines():
+                if not line.strip():
+                    continue
+                server, sep, local = line.partition("=")
+                if not sep or not server.strip() or not local.strip() or not settings_mod.os.path.isabs(local.strip()):
+                    self.status.setText(f"Each mapping is: Tdarr's folder = this PC's folder (a full path). "
+                                        f"Not: {line.strip()[:60]}")
+                    return False
+                maps.append({"server": server.strip(), "local": local.strip()})
         if key:
             try:
                 credstore._save(self.kind, key, url)
@@ -89,6 +120,8 @@ class ServiceCard(FormCard):
                 return False
         s = settings_mod.load()
         s.setdefault(self.kind, {}).update(enabled=self.on.isChecked(), url=url)
+        if self.paths is not None:
+            s[self.kind]["paths"] = maps
         settings_mod.save(s)
         self._dirty = False
         self.reload(s, force=True)
@@ -102,7 +135,9 @@ class ServiceCard(FormCard):
             self.status.setText("Enter a full http:// or https:// address.")
             return
         key = self.key.text().strip() or credstore.key_for(self.kind, url)[0]
-        if not key:
+        if not key and self.kind in KEY_OPTIONAL and self._state(url) == "missing":
+            key = ""
+        elif not key:
             self.status.setText("Enter the API key first." if self._state(url) == "missing" else
                                 "The address changed since its key was saved: enter the key again.")
             return

@@ -37,9 +37,9 @@ FrameMedic connects only to:
   it. If you turn it on, a scan also sets the tag `framemedic-corrupt` on items with a broken file or a
   replacement under way, and removes it from the rest. Avoiding a release group adds a custom format and its
   quality-profile scores, only after you confirm the exact changes;
-- SABnzbd and Bazarr, only if you add them under Connections: SABnzbd's history is read to say whether a
-  replaced file's download had to be repaired; Bazarr is asked to search subtitles for a new copy that passed
-  its check;
+- SABnzbd, Bazarr and Tdarr, only if you add them under Connections: SABnzbd's history is read to say whether
+  a replaced file's download had to be repaired; Bazarr is asked to search subtitles for a new copy that
+  passed its check; Tdarr is read to see which files it's working on and which flow transcoded a broken file;
 - ntfy (ntfy.sh, or the server you choose) and Discord (`discord.com`), only if you turn notifications on (Connections >
   Notifications): after a scan, a short message with counts only, never a file or show name;
 - GitHub, for updates. The window checks `api.github.com` for new releases when it starts and every

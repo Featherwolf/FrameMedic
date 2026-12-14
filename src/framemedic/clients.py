@@ -195,7 +195,7 @@ def _redact(text: str, headers: dict) -> str:
 _API_WORDS = {"api", "v1", "v2", "v3", "system", "status", "config", "mediamanagement", "rootfolder", "series",
               "movie", "queue", "episode", "episodefile", "moviefile", "monitor", "editor", "command", "history",
               "failed", "identity", "library", "sections", "all", "refresh", "sessions", "emby", "info", "users",
-              "items", "virtualfolders", "blocklist", "health", "since", "tag", "customformat", "qualityprofile", "notify", "movies"}
+              "items", "virtualfolders", "blocklist", "health", "since", "tag", "customformat", "qualityprofile", "notify", "movies", "tdarr"}
 
 
 def op_of(path: str) -> str:
@@ -952,6 +952,87 @@ class Bazarr:
             self._call("PATCH", "/movies", radarrid=item_id, action="search-missing")
         else:
             raise ApiError("not a Sonarr or Radarr item")
+
+
+class Tdarr:
+    """Tdarr (0.4.0, optional; checked against Tdarr 2.81): only reads. Which files its workers have open now
+    (GET /api/v2/get-nodes), and a file's record, its library and that library's flow (POST /api/v2/cruddb,
+    getById). `maps` translate Tdarr's paths to this PC's (Tdarr in Docker or on another machine). The API key is
+    optional (Tdarr's own authentication may be off) and goes in the x-api-key header."""
+
+    name = "Tdarr"
+
+    def __init__(self, url: str, key: str = "", maps: list[tuple[str, str]] | None = None):
+        self.url, self._key = url.rstrip("/"), key or ""
+        self.maps = [(t, l) for t, l in (maps or []) if t and l]
+
+    def _call(self, method: str, path: str, body=None, timeout: float = 10):
+        h = {"x-api-key": self._key} if self._key else {}
+        try:
+            return http_json(method, f"{self.url}/api/v2{path}", h, body, timeout=timeout, op="tdarr")
+        except ApiError as e:
+            raise ApiError(scrub(str(e), self._key), e.status) from None
+
+    def to_local(self, p: str) -> str | None:
+        k = key_of(p)
+        for t, loc in self.maps:
+            tk = key_of(t).rstrip(os.sep)
+            if k.rstrip(os.sep) == tk or k.startswith(tk + os.sep):
+                rest = [x for x in p[len(t.rstrip("\\/")):].replace("/", "\\").split("\\") if x]
+                return os.path.join(loc, *rest) if rest else loc
+        return p if re.match(r"^[A-Za-z]:\\|^\\\\", p or "") else None
+
+    def to_server(self, local: str) -> str | None:
+        k = key_of(local)
+        for t, loc in self.maps:
+            lk = key_of(loc).rstrip(os.sep)
+            if k.rstrip(os.sep) == lk or k.startswith(lk + os.sep):
+                rest = [x for x in local[len(os.path.normpath(loc).rstrip("\\")):].split("\\") if x]
+                sep = "/" if "/" in t or not re.match(r"^[A-Za-z]:|^\\\\", t) else "\\"
+                return sep.join([t.rstrip("\\/")] + rest)
+        return local if re.match(r"^[A-Za-z]:\\|^\\\\", local or "") else None
+
+    def test(self) -> bool:
+        return isinstance(self._call("GET", "/get-nodes"), dict)
+
+    def busy_files(self) -> dict[str, str]:
+        """{path key: this PC's path} of the files Tdarr's workers have open now."""
+        nodes = self._call("GET", "/get-nodes")
+        out: dict[str, str] = {}
+        for node in (nodes.values() if isinstance(nodes, dict) else []):
+            workers = node.get("workers") if isinstance(node, dict) else None
+            for w in (workers.values() if isinstance(workers, dict) else []):
+                f = w.get("file") if isinstance(w, dict) else None
+                if isinstance(f, str) and f and not w.get("idle"):
+                    loc = self.to_local(f)
+                    if loc:
+                        out[key_of(loc)] = loc
+        return out
+
+    def _doc(self, collection: str, doc_id):
+        if not isinstance(doc_id, str) or not doc_id or len(doc_id) > 2000:
+            return None
+        r = self._call("POST", "/cruddb", {"data": {"collection": collection, "mode": "getById", "docID": doc_id}})
+        return r if isinstance(r, dict) else None
+
+    def flow_note(self, local_path: str) -> str | None:
+        """A few words when Tdarr transcoded this file: which flow did it and when ("Tdarr transcoded it with the
+        flow Basic HEVC Video Flow on 2026-08-29"), or None. Only names that are plainly names are shown."""
+        sp = self.to_server(local_path)
+        rec = self._doc("FileJSONDB", sp) if sp else None
+        if not rec or rec.get("TranscodeDecisionMaker") != "Transcode success":
+            return None
+        flow = None
+        lib = self._doc("LibrarySettingsJSONDB", rec.get("DB"))
+        if lib and lib.get("flowId"):
+            f = self._doc("FlowsJSONDB", lib.get("flowId"))
+            flow = clean_name(f.get("name"), self._key, 60) if f else None
+        when = rec.get("lastTranscodeDate")
+        day = ""
+        if isinstance(when, (int, float)) and not isinstance(when, bool) and 0 < when < 4e12:
+            import datetime as _dt
+            day = " on " + _dt.datetime.fromtimestamp(when / 1000).strftime("%Y-%m-%d")
+        return "Tdarr transcoded it" + (f" with the flow {flow}" if flow else "") + day
 
 
 class Plex:

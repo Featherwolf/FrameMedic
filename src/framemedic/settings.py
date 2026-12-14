@@ -49,6 +49,9 @@ DEFAULTS: dict = {
     # search subtitles for a new copy that passed its check. Keys in Credential Manager (0.4.0)
     "sabnzbd": {"enabled": False, "url": "http://127.0.0.1:8080"},
     "bazarr": {"enabled": False, "url": "http://127.0.0.1:6767"},
+    # Tdarr: files its workers have open aren't checked; each is checked once Tdarr is done with it; a broken file
+    # it transcoded names the flow. Read only; its key is optional. paths: [{"server": Tdarr's, "local": this PC's}]
+    "tdarr": {"enabled": False, "url": "http://127.0.0.1:8265", "paths": []},
     # notifications after a scan (0.4.0): counts only. The ntfy topic and the Discord webhook are kept in
     # Credential Manager, never here
     "notify": {"ntfy_on": False, "ntfy_server": "https://ntfy.sh", "discord_on": False,

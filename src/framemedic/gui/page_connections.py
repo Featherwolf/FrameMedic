@@ -547,7 +547,7 @@ class ConnectionsPage(QWidget):
             lay.addWidget(card)
         from .card_service import ServiceCard
         self.service_cards = {}
-        for kind in ("sabnzbd", "bazarr"):
+        for kind in ("sabnzbd", "bazarr", "tdarr"):
             card = ServiceCard(kind)
             card.saved.connect(self.changed.emit)
             self.service_cards[kind] = card

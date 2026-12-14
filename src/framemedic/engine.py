@@ -14,7 +14,7 @@ import threading
 import time
 
 from . import APP_ID, active_hours, checks, credstore, live as live_mod, paths, proc, settings as settings_mod, smart, store
-from .clients import ApiError, Arr, Bazarr, MediaBrowser, Plex, Sabnzbd, shares_saved_key
+from .clients import ApiError, Arr, Bazarr, MediaBrowser, Plex, Sabnzbd, Tdarr, shares_saved_key
 from .util import fmt_ts, key_of, now, quick_id
 
 log = logging.getLogger("framemedic")
@@ -91,6 +91,13 @@ class Context:
                     log.warning("%s: %s; %s", cls.name, *(credstore.MOVED if state == "moved" else credstore.UNCONFIRMED))
                 if key:
                     setattr(self, "sab" if kind == "sabnzbd" else "bazarr", cls(s[kind]["url"], key))
+        self.tdarr = None                     # (its key is optional: Tdarr's own sign-in may be off)
+        if (s.get("tdarr") or {}).get("enabled"):
+            key, state = credstore.key_for("tdarr", s["tdarr"]["url"])
+            if state in ("moved", "unconfirmed"):
+                log.warning("Tdarr: %s; %s", *(credstore.MOVED if state == "moved" else credstore.UNCONFIRMED))
+            else:
+                self.tdarr = Tdarr(s["tdarr"]["url"], key, settings_mod.media_maps(s, "tdarr"))
         self.cancel = threading.Event()      # Stop: finish what's in flight, then stop
         self.stop_now = threading.Event()    # Stop now: abandon in-flight checks too
         self.progress = lambda phase, done, total, current="": None
@@ -827,6 +834,9 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         break
                     r = con.execute("SELECT * FROM files WHERE pkey=?", (k,)).fetchone()
                     if not r or not os.path.exists(r["path"]):
+                        continue
+                    if key_of(r["path"]) in tdarr_busy(ctx):      # Tdarr has it open: checked when it's done
+                        stats["tdarr_busy"] = stats.get("tdarr_busy", 0) + 1
                         continue
                     if task == "probe":
                         fut = pool.submit(checks.probe, cfg, r["path"])
@@ -2825,6 +2835,46 @@ def bazarr_search(ctx, a) -> bool:
         return False
 
 
+def tdarr_busy(ctx) -> dict[str, str]:
+    """{path key: path} of the files Tdarr's workers have open (asked at most once a minute). Empty when Tdarr isn't
+    on or doesn't answer: Tdarr never stops a check it can't vouch for."""
+    td = getattr(ctx, "tdarr", None)
+    if td is None:
+        return {}
+    cache = ctx.__dict__.setdefault("_tdarr_busy", {"at": 0.0, "keys": {}})
+    if now() - cache["at"] >= (600 if cache.get("err") else 60):    # (one that didn't answer: left a while)
+        try:
+            cache["keys"] = td.busy_files()
+        except Exception as e:                     # noqa: BLE001
+            if cache.get("err") != str(e):
+                log.info("Tdarr: couldn't read what it's working on (%s)", e if isinstance(e, ApiError) else type(e).__name__)
+            cache["err"], cache["keys"] = str(e), {}
+        else:
+            cache.pop("err", None)
+        cache["at"] = now()
+    return cache["keys"]
+
+
+def note_tdarr_flows(con, ctx, paths: list[str], limit: int = 25) -> int:
+    """For broken files Tdarr transcoded: which flow did it, and when, kept with the file (shown in its Details).
+    Never raises."""
+    td = getattr(ctx, "tdarr", None)
+    if td is None:
+        return 0
+    noted = 0
+    for p in paths[:limit]:
+        try:
+            note = td.flow_note(p)
+        except Exception as e:                     # noqa: BLE001
+            log.info("Tdarr: couldn't look up a file (%s)", e if isinstance(e, ApiError) else type(e).__name__)
+            break
+        if note:
+            con.execute("UPDATE files SET tdarr_note=? WHERE pkey=?", (note, key_of(p)))
+            noted += 1
+    con.commit()
+    return noted
+
+
 def refresh_media(ctx, path: str) -> int:
     """Tell Plex/Jellyfin/Emby that `path`'s folder changed (a file moved out of it or back), so they rescan just
     that folder (replace.refresh_media_servers, on by default). Never raises: a server that doesn't answer
@@ -3656,6 +3706,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             from . import reports
             stats["report"] = reports.write_latest(con, ctx)
             notify_run(con, ctx, stats, rec.t0)
+            note_tdarr_flows(con, ctx, stats["new_corrupt"])
             log.info("=== run %s after %.1f min: quick %d, deep %d, new corrupt %d, new suspect %d%s ===",
                      status, stats["minutes"], stats["probed"], stats["deep_checked"], len(stats["new_corrupt"]),
                      len(stats["new_suspect"]), (f"; {stats['abandoned']} unfinished check(s) left for next time"
@@ -3697,7 +3748,10 @@ def _load_imports() -> dict:
             # handed over for checking: path -> [its modified time then, when] (a record at the boundary of the
             # next look comes back: the same file isn't checked twice)
             "done": {k: v for k, v in done.items() if isinstance(v, list) and len(v) == 2
-                     and all(isinstance(x, (int, float)) for x in v)}}
+                     and all(isinstance(x, (int, float)) for x in v)},
+            # the files Tdarr had open at the last look: one it has let go of is checked once it has settled
+            "tdarr": [p for p in (d.get("tdarr") if isinstance(d.get("tdarr"), list) else [])
+                      if isinstance(p, str)][:1000]}
 
 
 def _save_imports(d: dict) -> None:
@@ -3759,6 +3813,14 @@ def poll_new_imports(ctx) -> list[str]:
             if _under_a_library(ctx.cfg, p) and os.path.splitext(name)[1] in exts \
                     and not any(s in name for s in skips):      # (anything else is never kept, let alone opened)
                 st["pending"].setdefault(p, now())
+    # files Tdarr was working on and has let go of: checked like a new download, once they've settled
+    if getattr(ctx, "tdarr", None) is not None:
+        busy = tdarr_busy(ctx)
+        if not ctx.__dict__.get("_tdarr_busy", {}).get("err"):    # (a Tdarr that didn't answer lets nothing "go")
+            for p in st["tdarr"]:
+                if key_of(p) not in busy and _under_a_library(ctx.cfg, p) and os.path.exists(p):
+                    st["pending"].setdefault(p, now())
+            st["tdarr"] = sorted(busy.values())
     st["done"] = {p: v for p, v in st["done"].items() if now() - v[1] < 2 * 86400}
     ready, keep = [], {}
     age = 60 * ctx.cfg["checks"].get("min_file_age_minutes", 60)
