@@ -877,7 +877,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         ("deep", lambda: deep_queue(True), True),
         ("hash", lambda: hash_queue(True), True),
         ("probe", lambda: q("SELECT pkey FROM files WHERE (probe_status IS NULL OR (probe_status='error' AND "
-                            f"probe_at < {now() - 6 * 3600})) AND mtime<? AND NOT ({NEW_SQL}) "
+                            f"probe_at < {now() - 6 * 3600})) AND {SETTLED_SQL} AND NOT ({NEW_SQL}) "
                             "AND plex_flag IS NULL", (agecut, newcut)), False),
         ("deep", lambda: deep_queue(False), False),
         ("verify", verify_queue, False),
@@ -4002,6 +4002,9 @@ def sync_paths(con, ctx, paths_: list[str]) -> list[str]:
     skips = [s.lower() for s in cfg["checks"]["skip_name_contains"]]
     roots = sorted(cfg["general"]["roots"], key=lambda r: len(key_of(r)), reverse=True)
     keys, ts = [], now()
+    # new downloads are handed over once they've settled (poll_new_imports waits for that): found changed just
+    # before the settle time, so they count as new and are checked at once
+    found = ts - 60 * float(cfg["checks"].get("min_file_age_minutes") or 0) - 1
     for p in paths_:
         name = os.path.basename(p).lower() if isinstance(p, str) else ""
         if not _under_a_library(cfg, p) or os.path.splitext(name)[1] not in exts or any(s in name for s in skips) \
@@ -4018,7 +4021,7 @@ def sync_paths(con, ctx, paths_: list[str]) -> list[str]:
         old = con.execute("SELECT size, mtime FROM files WHERE pkey=?", (k,)).fetchone()
         if old is None:
             con.execute("INSERT INTO files(pkey,path,root,size,mtime,first_seen,last_seen,changed_at) "
-                        "VALUES(?,?,?,?,?,?,?,?)", (k, p, root, st.st_size, st.st_mtime, ts, ts, ts))
+                        "VALUES(?,?,?,?,?,?,?,?)", (k, p, root, st.st_size, st.st_mtime, ts, ts, found))
         elif old["size"] != st.st_size or abs((old["mtime"] or 0) - st.st_mtime) > 1:
             con.execute("""UPDATE files SET path=?, root=?, size=?, mtime=?, last_seen=?, probe_at=NULL,
                            probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
@@ -4026,7 +4029,7 @@ def sync_paths(con, ctx, paths_: list[str]) -> list[str]:
                            user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
                            hash_detail=NULL, meta_status=NULL, meta_detail=NULL, tdarr_note=NULL, changed_at=?
                            WHERE pkey=?""",
-                        (p, root, st.st_size, st.st_mtime, ts, ts, k))
+                        (p, root, st.st_size, st.st_mtime, ts, found, k))
         keys.append(k)
     con.commit()
     return keys
