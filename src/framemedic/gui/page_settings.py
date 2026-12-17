@@ -92,10 +92,16 @@ SPEC = {
         ("checks", "segment_seconds", "int", "Seconds per sample", "How long each decoded sample is.", (2, 60)),
         ("checks", "new_file_days", "int", "A file counts as new for (days)", "New files are checked first.", (0, 365)),
         ("checks", "min_file_age_minutes", "int", "Skip files changed in the last (minutes)", "They may still be importing.", (0, 1440)),
-        ("checks", "follow_renames", "bool", "Keep results when a file is renamed in its folder",
-         "A file deep-checked from 0.4.0 on and renamed in its folder (the same file: its ID, size, time and "
-         "fingerprint, never its name) isn't checked again as new. Moved to another folder, an OK file is checked "
-         "again first; a copy counts as new.", None),
+        ("checks", "follow_renames", "bool", "Keep results when a file is renamed or moved",
+         "A file deep-checked from 0.4.0 on and renamed or moved on its drive (the same file: its ID, size, time "
+         "and fingerprint, never its name) isn't checked again as new. A copy counts as new.", None),
+        ("checks", "recheck_moved", "bool", "Check files again when they're moved to another folder",
+         "For moves by you, Sonarr/Radarr or another program, with the file itself unchanged: an OK file is "
+         "checked again in its normal place in the scan order. Off: it keeps its results. Either way, a file whose content changed is always "
+         "checked again, and one that changes without being modified (its checksum differs) is always reported.",
+         None),
+        ("checks", "recheck_moved_days", "int", "...unless deep-checked in the last (days)",
+         "A moved file checked this recently keeps its results. 0 = always check again.", (0, 3650)),
     ],
     "Content checks": CONTENT,
     "Tolerances (advanced)": TOLERANCES,

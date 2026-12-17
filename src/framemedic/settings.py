@@ -73,6 +73,10 @@ DEFAULTS: dict = {
         "min_file_age_minutes": 60,
         # a file renamed or moved (same content, proven by its fingerprint) keeps its check results
         "follow_renames": True,
+        # a file moved to another folder unchanged (by you, Sonarr/Radarr or another program) is checked again,
+        # unless its last deep check is newer than recheck_moved_days; off: it keeps its results like a rename
+        "recheck_moved": False,
+        "recheck_moved_days": 30,
         "new_file_days": 7,
         "deep_segments": 5,
         "deep_segments_new": 10,

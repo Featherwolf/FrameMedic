@@ -16,8 +16,10 @@
 **Fixed**
 - A file copied or moved into a library from elsewhere counts as new when it's found. It keeps its old modified
   time, so it used to wait behind the whole backlog, and New files only never checked it.
-- An OK file moved to another folder is checked again, first; renamed in its folder, or broken, it keeps its
-  results.
+- Optionally, an OK file moved to another folder (by you, Sonarr/Radarr or another program, unchanged) is
+  checked again in its normal place in the scan order, unless deep-checked in the last 30 days (Settings > Checks;
+  off by default: it keeps its results, as a renamed or broken one always does). A file whose content changed is
+  always checked again.
 
 ## 0.4.0
 

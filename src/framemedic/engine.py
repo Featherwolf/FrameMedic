@@ -202,7 +202,8 @@ def _file_id(path) -> str | None:
     return f"{st.st_dev}:{st.st_ino}" if st.st_ino else None
 
 
-def _carry_moved(con, new_rows: list, gone: list, ts: float) -> set:
+def _carry_moved(con, new_rows: list, gone: list, ts: float, recheck_moved: bool = False,
+                 recheck_days: float = 30) -> set:
     """Files renamed or moved since the last listing (by Sonarr/Radarr, another program or you) keep their check
     results instead of being checked again as new. Never by name: a true rename or move keeps a file's volume
     and file ID and its modified time, so the new file needs the file ID, size, modified time (1 s) and
@@ -258,14 +259,19 @@ def _carry_moved(con, new_rows: list, gone: list, ts: float) -> set:
         taken.add(gk)
         if os.path.normcase(os.path.dirname(old_path)) != os.path.normcase(os.path.dirname(path)):
             refolded.append(k)
-    # Moved to another folder: an OK (or unchecked) file is checked again first, as a changed file (its checksum
-    # stays the baseline); a broken or suspect one keeps its findings (a new sampled check could miss the damage).
+    # Moved to another folder, with "Check files again when they're moved" on: an OK (or unchecked) file not
+    # deep-checked within the window is checked again in its normal place in the scan order (never ahead of it;
+    # its checksum stays the baseline); a broken or suspect one keeps its findings (a new sampled check could miss
+    # the damage).
     again = 0
+    if not recheck_moved:
+        refolded = []
+    recent = ts - 86400 * max(0.0, float(recheck_days or 0))
     for i in range(0, len(refolded), 500):
         part = refolded[i:i + 500]
-        where = f"pkey IN ({','.join('?' * len(part))}) AND (verdict IS NULL OR verdict='ok')"
-        con.execute(f"UPDATE files SET changed_at=? WHERE {where}", (ts, *part))
-        again += store.reset_checks(con, where, part)
+        where = (f"pkey IN ({','.join('?' * len(part))}) AND (verdict IS NULL OR verdict='ok') "
+                 "AND (deep_at IS NULL OR deep_at < ?)")
+        again += store.reset_checks(con, where, (*part, recent))
     if taken:
         log.info("%d file(s) renamed or moved: their check results are kept (same size, time and fingerprint)%s",
                  len(taken) - again, f"; {again} OK file(s) moved to another folder are checked again" if again else "")
@@ -346,7 +352,9 @@ def sync_inventory(con, ctx: Context) -> dict:
         log.warning("%d known files are missing (%.0f%%) - not forgetting them this run", len(gone),
                     100 * len(gone) / len(known))
         gone = []
-    moved = _carry_moved(con, new_rows, gone, ts) if (cfg.get("checks") or {}).get("follow_renames", True) else set()
+    ck = cfg.get("checks") or {}
+    moved = _carry_moved(con, new_rows, gone, ts, bool(ck.get("recheck_moved", False)),
+                         ck.get("recheck_moved_days", 30)) if ck.get("follow_renames", True) else set()
     gone = [k for k in gone if k not in moved]
     new -= len(moved)
     for k in gone:

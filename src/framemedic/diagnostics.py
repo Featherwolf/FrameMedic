@@ -586,7 +586,8 @@ def diagnostic_settings(s: dict) -> dict:
                                    "decode_threads": "num", "hwaccel": {"", "none", "auto", "d3d11va", "dxva2",
                                                                         "cuda", "qsv", "vulkan"},
                                    "hwaccel_device": "set", "hwaccel_min_height": "num", "hw_segment_timeout": "num",
-                                   "segment_timeout": "num", "zero_blocks_sampled": "num"}),
+                                   "segment_timeout": "num", "zero_blocks_sampled": "num",
+                                   "follow_renames": "bool", "recheck_moved": "bool", "recheck_moved_days": "num"}),
                    "extensions": [x for x in checks.get("extensions") or []
                                   if isinstance(x, str) and re.fullmatch(known_ext, x)],
                    "skip_name_contains": len(checks.get("skip_name_contains") or []),

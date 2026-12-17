@@ -146,36 +146,66 @@ class TestNewOrChangedAtItsPath(_HomeCase):
         engine.run(engine.Context(settings.load()), respect_hours=False, only="newfiles")
         self.assertEqual(self.probed, [other])
 
-    def test_a_file_moved_to_another_folder_is_checked_again(self):
-        con = store.connect()
-        engine.sync_inventory(con, engine.Context(settings.load()))
-        a, b = self.files[0], self.files[1]
-        for p in (a, b):
-            con.execute("UPDATE files SET probe_status='ok', probe_at=1, deep_status='ok', deep_at=1, hash=?, "
+    def _checked_ok(self, con, paths, deep_at=1):
+        for p in paths:
+            con.execute("UPDATE files SET probe_status='ok', probe_at=1, deep_status='ok', deep_at=?, hash=?, "
                         "hash_status='ok', hash_at=5, local_deep_qid=?, local_deep_fid=? WHERE pkey=?",
-                        ("ab" * 32, quick_id(p), engine._file_id(p), key_of(p)))
+                        (deep_at, "ab" * 32, quick_id(p), engine._file_id(p), key_of(p)))
             store.refresh_verdict(con, key_of(p))
         con.commit()
+
+    def _toggle(self, on, days=30):
+        s = settings.load()
+        s["checks"]["recheck_moved"], s["checks"]["recheck_moved_days"] = on, days
+        settings.save(s)
+
+    def test_moved_files_keep_their_results_by_default(self):
+        self.assertFalse(settings.DEFAULTS["checks"]["recheck_moved"])
+        self.assertEqual(settings.DEFAULTS["checks"]["recheck_moved_days"], 30)
+        con = store.connect()
+        engine.sync_inventory(con, engine.Context(settings.load()))
+        a = self.files[0]
+        self._checked_ok(con, [a])
         moved = os.path.join(self.lib, "Season 1", os.path.basename(a))
         os.makedirs(os.path.dirname(moved))
         os.rename(a, moved)
+        st = engine.sync_inventory(con, engine.Context(settings.load()))
+        self.assertEqual(st["moved"], 1, st)
+        m = con.execute("SELECT * FROM files WHERE pkey=?", (key_of(moved),)).fetchone()
+        self.assertEqual((m["deep_status"], m["changed_at"]), ("ok", None))
+        con.close()
+
+    def test_a_file_moved_to_another_folder_is_checked_again_in_its_turn(self):
+        self._toggle(True)
+        con = store.connect()
+        engine.sync_inventory(con, engine.Context(settings.load()))
+        a, b, c = self.files[0], self.files[1], self.files[2]
+        self._checked_ok(con, [a, b])
+        self._checked_ok(con, [c], deep_at=time.time() - 3 * DAY)       # checked 3 days ago: within the window
+        moved = os.path.join(self.lib, "Season 1", os.path.basename(a))
+        moved_c = os.path.join(self.lib, "Season 1", os.path.basename(c))
+        os.makedirs(os.path.dirname(moved))
+        os.rename(a, moved)
+        os.rename(c, moved_c)
         renamed = b.replace("S01E02", "S01E02 - Title")                   # same folder: results kept
         os.rename(b, renamed)
         st = engine.sync_inventory(con, engine.Context(settings.load()))
-        self.assertEqual(st["moved"], 2, st)
+        self.assertEqual(st["moved"], 3, st)
         m = con.execute("SELECT * FROM files WHERE pkey=?", (key_of(moved),)).fetchone()
         self.assertIsNone(m["deep_status"])                              # checked again
-        self.assertIsNotNone(m["changed_at"])                            # first, as a changed file
+        self.assertIsNone(m["changed_at"])                               # but not as new: in its turn
         self.assertEqual((m["hash"], m["hash_at"]), ("ab" * 32, 0))      # its checksum stays the baseline
-        r = con.execute("SELECT * FROM files WHERE pkey=?", (key_of(renamed),)).fetchone()
-        self.assertEqual((r["deep_status"], r["changed_at"]), ("ok", None))
-        con.execute("UPDATE files SET changed_at=? WHERE pkey=?", (time.time() - 2 * 3600, key_of(moved)))
-        con.commit()                                  # (past the settle time)
+        for p in (renamed, moved_c):
+            r = con.execute("SELECT * FROM files WHERE pkey=?", (key_of(p),)).fetchone()
+            self.assertEqual((r["deep_status"], r["changed_at"]), ("ok", None), p)
         con.close()
         engine.run(engine.Context(settings.load()), respect_hours=False, only="newfiles")
-        self.assertEqual(self.probed, [moved])
+        self.assertEqual(self.probed, [])                                # not a new file
+        engine.run(engine.Context(settings.load()), respect_hours=False, only="quick")
+        self.assertIn(moved, self.probed)
 
     def test_a_broken_file_moved_to_another_folder_keeps_its_findings(self):
+        self._toggle(True, 0)
         con = store.connect()
         engine.sync_inventory(con, engine.Context(settings.load()))
         a = self.files[0]
