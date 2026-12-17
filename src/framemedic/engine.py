@@ -368,8 +368,9 @@ def _number(v, most: float = 1440) -> float | None:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= most else None
 
 
-def sync_runtimes(con, ctx: Context) -> int:
-    """Store the runtime Sonarr/Radarr expect for each file (series runtime / movie runtime)."""
+def sync_runtimes(con, ctx: Context, since: float | None = None) -> int:
+    """Store the runtime Sonarr/Radarr expect for each file (series runtime / movie runtime). since: only for
+    files changed since then (a New files only run)."""
     if not ctx.cfg.get("runtime", {}).get("enabled", True):
         return 0
     expected: dict[str, float] = {}
@@ -389,7 +390,8 @@ def sync_runtimes(con, ctx: Context) -> int:
         except ApiError as e:
             log.warning("runtime check: couldn't read %s: %s", arr.name, e)
     n = 0
-    rows = con.execute("SELECT pkey, path, root FROM files").fetchall()
+    rows = con.execute("SELECT pkey, path, root FROM files" + (" WHERE mtime>=?" if since is not None else ""),
+                       (since,) if since is not None else ()).fetchall()
     for r in rows:
         exp = expected.get(r["pkey"])
         if exp is None and by_series_dir:
@@ -744,6 +746,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                   "bytes_hashed": 0})
     newcut = now() - 86400 * c["new_file_days"]
     agecut = now() - 60 * c["min_file_age_minutes"]
+    only_new_files = new_only                # (a New files only run: no Plex-flagged or re-check files either)
     tdarr_held: set = set()                  # files Tdarr had open this run (stats get only their number)
     recheck = _recheck_clause(cfg)
     s_where, s_params = "", []
@@ -760,7 +763,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                f"(deep_status='error' AND deep_at < {now() - 6 * 3600}))){recheck})")
         params: list = []
         if new_only:
-            sql += " AND (mtime>=? OR plex_flag IS NOT NULL OR queued='rechecking')"
+            sql += (" AND mtime>=?" if only_new_files else
+                    " AND (mtime>=? OR plex_flag IS NOT NULL OR queued='rechecking')")
             params.append(newcut)
         keys = [r[0] for r in con.execute(sql + s_where + " ORDER BY (plex_flag IS NULL), mtime DESC",
                                           (*params, *s_params))]
@@ -786,8 +790,10 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
 
     phases = [
         ("probe", lambda: q("SELECT pkey FROM files WHERE (probe_status IS NULL OR (probe_status='error' AND "
-                            f"probe_at < {now() - 6 * 3600})) AND (queued='rechecking' OR "
-                            "(mtime<? AND (mtime>=? OR plex_flag IS NOT NULL)))", (agecut, newcut)), True),
+                            f"probe_at < {now() - 6 * 3600})) AND " + (
+                                "mtime<? AND mtime>=?" if only_new_files else
+                                "(queued='rechecking' OR (mtime<? AND (mtime>=? OR plex_flag IS NOT NULL)))"),
+                            (agecut, newcut)), True),
         ("deep", lambda: deep_queue(True), True),
         ("hash", lambda: hash_queue(True), True),
         ("probe", lambda: q("SELECT pkey FROM files WHERE (probe_status IS NULL OR (probe_status='error' AND "
@@ -2187,18 +2193,18 @@ def apply_brake(ctx: Context, new_corrupt: int) -> bool:
 
 
 def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
-                      budget: Budget | None = None) -> list[dict]:
+                      budget: Budget | None = None, new_since: float | None = None) -> list[dict]:
     if not getattr(ctx, "health_run", False):     # (a scan's two planning passes add up: run() sets this)
         ctx.health_waiting, ctx.health_keys = {}, {}
     try:
-        return _plan_replacements(con, ctx, act, limit, budget)
+        return _plan_replacements(con, ctx, act, limit, budget, new_since)
     finally:
         if act:                           # the latest Auto-replace run's waits, for the Dashboard (none: cleared)
             _save_health_waits(ctx.health_waiting)
 
 
 def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
-                       budget: Budget | None = None) -> list[dict]:
+                       budget: Budget | None = None, new_since: float | None = None) -> list[dict]:
     """Decide (and, if act, perform) up to `limit` replacements. When the budget expires it stops
     between files, never in the middle of one.
 
@@ -2234,7 +2240,8 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         "SELECT * FROM files WHERE verdict='corrupt' AND mtime < ? AND queued IS NULL AND "
         "(imported IS NULL OR (imported=2 AND user_override='replace')) "
         "ORDER BY (user_override IS NULL), mtime DESC", (agecut,))
-        if r["pkey"] not in open_keys and (r["pkey"] not in paused_keys or r["user_override"] == "replace")]
+        if r["pkey"] not in open_keys and (r["pkey"] not in paused_keys or r["user_override"] == "replace")
+        and (new_since is None or r["mtime"] >= new_since or r["user_override"] == "replace")]
     per_day = int(rc.get("max_per_day", 10))
     today = con.execute("SELECT COUNT(*) FROM actions WHERE auto_attempt > ?", (now() - 86400,)).fetchone()[0]
     # new copies still waiting for their own check are never picked (they're judged by the follow-up)
@@ -3643,7 +3650,13 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                     pass
                 outer_progress(phase, done, total, current)
             ctx.progress = progress
-            if ctx.cfg["smart"].get("enabled"):
+            newfiles = only == "newfiles"
+            # Each task before the checks only when this kind of run needs it. New files only: no drive check
+            # (replacements still pause for a disk the last check found failing), no media-server flags, no
+            # re-check requests or earlier findings: those wait for a scan of the whole library.
+            new_since = now() - 86400 * ctx.cfg["checks"]["new_file_days"] if newfiles else None
+            checks_quick = kinds is None or "probe" in kinds
+            if ctx.cfg["smart"].get("enabled") and not newfiles:
                 ctx.progress("drives", 0, 0, "Checking drive health")
                 try:
                     disks, saved = smart.check_and_record(con, ctx.tools.get("smartctl", ""))
@@ -3659,12 +3672,14 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             if sample is not None:
                 allk = [r[0] for r in con.execute("SELECT pkey FROM files")]
                 keys = random.sample(allk, min(sample, len(allk)))
-            stats["plex_flagged"] = sync_plex(con, ctx, budget)
-            try:
-                sync_runtimes(con, ctx)
-                apply_runtime_checks(con, ctx)
-            except Exception as e:
-                log.warning("runtime check skipped: %s", e)
+            if not newfiles and (kinds is None or kinds & {"probe", "deep"}):     # (flagged files go first)
+                stats["plex_flagged"] = sync_plex(con, ctx, budget)
+            if checks_quick:                     # (the runtime check compares a quick check's length)
+                try:
+                    sync_runtimes(con, ctx, since=new_since)
+                    apply_runtime_checks(con, ctx)
+                except Exception as e:
+                    log.warning("runtime check skipped: %s", e)
             if keys is not None:
                 flagged = [r[0] for r in con.execute("SELECT pkey FROM files WHERE plex_flag IS NOT NULL")]
                 keys = list(dict.fromkeys(flagged + keys))
@@ -3674,7 +3689,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             # Replace what earlier runs found first, so a window that's full of checks can't starve them.
             if mode == "replace":
                 check_unbraked_runs(con, ctx, rec.id)  # before any replacement: findings no brake has seen
-            n = store.start_queued_rechecks(con)      # before any replacement: a re-check request wins
+            n = 0 if newfiles else store.start_queued_rechecks(con)   # before any replacement: a re-check wins
             if n:
                 log.info("%d file(s) you asked to check again go first", n)
             if mode != "replace" and not budget.expired():
@@ -3685,7 +3700,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                 stats.update(follow_up_actions(con, ctx))
                 try:
                     ctx.progress("replace", 0, 0, "Replacing corrupt files found earlier")
-                    outcomes += plan_replacements(con, ctx, True, limit, budget)
+                    outcomes += plan_replacements(con, ctx, True, limit, budget, new_since)
                 except ApiError as e:
                     outcomes.append({"outcome": "braked", "note": f"Sonarr/Radarr error: {e}"})
             rec.save(stats, force=True)
@@ -3714,12 +3729,14 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             if not budget.expired():
                 try:
                     ctx.progress("replace", 0, 0, "Planning replacements")
-                    outcomes += plan_replacements(con, ctx, mode == "replace", max(0, limit - used), budget)
+                    outcomes += plan_replacements(con, ctx, mode == "replace", max(0, limit - used), budget,
+                                                  new_since)
                 except ApiError as e:
                     outcomes.append({"outcome": "braked", "note": f"Sonarr/Radarr error: {e}"})
             stats["outcomes"] = outcomes
             stats["deleted_by_you"] = stats.get("deleted_by_you", 0) + delete_requested(con, ctx)["deleted"]
-            if not budget.expired():
+            if not budget.expired() and (not newfiles or stats["new_corrupt"]
+                                         or any(o.get("attempted") for o in outcomes)):
                 try:
                     stats["tagged"] = sync_broken_tags(con, ctx, budget)
                 except Exception as e:                 # (a tag is never worth a failed scan)
