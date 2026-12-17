@@ -303,10 +303,36 @@ def _thread_background(on: bool) -> None:
     if os.name != "nt":
         return
     try:
-        k = ctypes.windll.kernel32
-        k.SetThreadPriority(k.GetCurrentThread(), 0x00010000 if on else 0x00020000)
+        # (the thread given as a pointer-sized value: passed as a plain int, 64-bit Windows got a wrong handle
+        # and the call failed without a word, so checksums never ran in background mode before 0.4.0)
+        ctypes.windll.kernel32.SetThreadPriority(ctypes.c_void_p(-2), 0x00010000 if on else 0x00020000)
     except Exception:
         pass
+
+
+_IO_PRIORITY = 22          # ThreadIoPriority: 0 very low (background mode), 1 low, 2 normal
+
+
+def _thread_io_priority(value: int | None = None) -> int | None:
+    """This thread's disk priority (0-2), or None if it can't be read; with value, set it first. A run started by
+    the scheduled task puts the whole process in background mode (every thread's disk priority very low): a
+    checksum during active hours raises its own thread back to normal, and puts it back afterwards."""
+    if os.name != "nt":
+        return None
+    try:
+        nt = ctypes.windll.ntdll
+        h = ctypes.c_void_p(-2)                          # (this thread)
+        v = ctypes.c_ulong(0)
+        if value is not None:
+            v.value = value
+            if nt.NtSetInformationThread(h, _IO_PRIORITY, ctypes.byref(v), ctypes.sizeof(v)) != 0:
+                return None
+        got = ctypes.c_ulong(0)
+        if nt.NtQueryInformationThread(h, _IO_PRIORITY, ctypes.byref(got), ctypes.sizeof(got), None) != 0:
+            return None
+        return int(got.value)
+    except Exception:                                    # noqa: BLE001
+        return None
 
 
 def fingerprint(path: str, chunk: int = 4 * 1024 * 1024, background: bool = True) -> dict:
@@ -317,8 +343,13 @@ def fingerprint(path: str, chunk: int = 4 * 1024 * 1024, background: bool = True
     zero_mib = 0
     zeros = bytes(1024 * 1024)
     size = 0
+    before = None
     if background:
         _thread_background(True)
+    else:
+        before = _thread_io_priority()
+        if before is not None and before < 2:
+            _thread_io_priority(2)
     try:
         with open(path, "rb", buffering=0) as f:
             while True:
@@ -329,13 +360,14 @@ def fingerprint(path: str, chunk: int = 4 * 1024 * 1024, background: bool = True
                     break
                 h.update(b)
                 size += len(b)
-                mv = memoryview(b)                  # (compared in place: no copy of each MiB)
                 for off in range(0, len(b) - 1024 * 1024 + 1, 1024 * 1024):
-                    if mv[off:off + 1024 * 1024] == zeros:
+                    if b.startswith(zeros, off):    # (compared in place: no copy of each MiB)
                         zero_mib += 1
     finally:
         if background:
             _thread_background(False)
+        elif before is not None and before < 2:
+            _thread_io_priority(before)
     return {"hash": h.hexdigest(), "zero_mib": zero_mib, "size": size}
 
 

@@ -113,7 +113,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   library folders.
 - **Run what you need.** Run now offers a full scan, new files only (new and changed files, then their
   replacements; the backlog waits), quick checks only, deep checks only, checksums only, or a sample of random
-  files. A scan started from Run now isn't limited to active hours.
+  files. New files are those changed within *A file counts as new for* (days).
 - **Act on many files at once.** Tick files on the Files page; a *Scheduled* column shows what's
   queued for them, and nothing can be queued twice. *Replaced by* shows who gets a new copy of a broken
   file: its folder's Sonarr/Radarr, or nobody (a folder without one, or set to scan only: reported only).

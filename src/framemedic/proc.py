@@ -30,8 +30,9 @@ def lower_own_priority() -> None:
     if os.name != "nt":
         return
     try:
-        k32 = ctypes.windll.kernel32
-        k32.SetPriorityClass(k32.GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN)
+        # (this process given as a pointer-sized value: as a plain int, 64-bit Windows got a wrong handle and the
+        # call failed without a word before 0.4.0)
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), PROCESS_MODE_BACKGROUND_BEGIN)
     except Exception:
         pass
 

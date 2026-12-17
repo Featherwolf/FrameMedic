@@ -529,7 +529,7 @@ class Budget:
                 return True
             if not announced:
                 who = " and ".join(busy_names)
-                log.info("%s is transcoding; pausing deep checks", who)
+                log.info("%s is transcoding; pausing deep checks and checksums", who)
                 self.ctx.progress("paused", 0, 0, f"Paused while {who} is transcoding")
                 announced = True
             for _ in range(60):
@@ -806,10 +806,11 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
     sched = ctx.settings.get("schedule") or {}
 
     def in_active_hours() -> bool:
-        """Checksums read at normal disk priority during FrameMedic active hours, in the background otherwise."""
+        """Checksums read at normal disk priority during FrameMedic active hours, in the background otherwise
+        (and always without an end time: the hours would then be the whole day)."""
         try:
-            return bool(sched.get("start_at")) and active_hours.in_window(dt.datetime.now(), sched["start_at"],
-                                                                         sched.get("end_at"))
+            start, end = sched.get("start_at"), sched.get("end_at")
+            return bool(start and end and start != end) and active_hours.in_window(dt.datetime.now(), start, end)
         except Exception:                        # noqa: BLE001 - (can't tell: the gentler way)
             return False
     workers = max(1, int(cfg["schedule"]["workers"]))

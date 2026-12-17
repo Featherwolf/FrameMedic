@@ -40,6 +40,52 @@ class TestFingerprint(unittest.TestCase):
         self.assertEqual(a, b)
 
 
+class TestDiskPriority(unittest.TestCase):
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_a_background_thread_can_read_at_normal_priority_and_goes_back(self):
+        import threading
+        out = {}
+
+        def work():
+            checks._thread_background(True)                   # (as the scheduled task's whole process is)
+            out["low"] = checks._thread_io_priority()
+            seen = []
+            real = checks._thread_io_priority
+
+            def spy(value=None):
+                r = real(value)
+                seen.append((value, r))
+                return r
+            with mock.patch.object(checks, "_thread_io_priority", spy):
+                p = TestFingerprint._file(self)
+                checks.fingerprint(p, background=False)
+            out["seen"] = seen
+            out["after"] = real()
+            checks._thread_background(False)
+        t = threading.Thread(target=work)
+        t.start()
+        t.join()
+        self.assertEqual(out["low"], 0)
+        self.assertIn((2, 2), out["seen"])                       # raised to normal for the checksum
+        self.assertEqual(out["after"], 0)                         # and put back
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_the_scheduled_scan_s_background_mode_really_applies(self):
+        import subprocess
+        src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+        code = ("import sys, threading; sys.path.insert(0, sys.argv[1]); from framemedic import proc, checks; "
+                "proc.lower_own_priority(); out = []; "
+                "t = threading.Thread(target=lambda: out.append(checks._thread_io_priority())); t.start(); t.join(); "
+                "print(out[0])")
+        r = subprocess.run([sys.executable, "-I", "-B", "-c", code, src], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.stdout.strip(), "0", r.stderr)
+
+    def test_no_end_time_means_background(self):
+        from framemedic import active_hours
+        self.assertTrue(active_hours.in_window(dt.datetime.now(), "01:00", ""))   # (the whole day: so not used)
+
+
 def fake_fp(seen):
     def fp(path, chunk=4 * 1024 * 1024, background=True):
         seen.append((path, background))

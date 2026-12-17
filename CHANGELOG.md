@@ -31,8 +31,8 @@
   brake, a failing drive. Counts only (Connections > Notifications; off by default).
 
 **Changed**
-- Checksums are faster: during active hours they read at normal disk priority (in the background otherwise),
-  take less processor time, and pause while a media server is transcoding, as deep checks do.
+- Checksums read at normal disk priority during active hours (with an end time) and in the background
+  otherwise, take less processor time, and pause while a media server is transcoding, as deep checks do.
 - Clearer which folders Sonarr/Radarr replace from: Files has a *Replaced by* column and a filter, the Dashboard
   splits broken files into "can be replaced" and "reported only", and By library labels folders without one.
 - The download a broken file came from is now blocklisted from the first replacement (it was the second), so
@@ -40,6 +40,8 @@
   clearly still what that download brought (not a pack, nor a file changed since, by a transcode say).
 
 **Fixed**
+- Background priority really applies on 64-bit Windows: checksums, and the scheduled scan, ran at normal
+  priority however it was set (the request was silently refused).
 - A scan ending no longer undoes Settings changes you hadn't saved yet.
 
 ## 0.3.1
