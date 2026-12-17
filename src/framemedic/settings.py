@@ -155,8 +155,8 @@ DEFAULTS: dict = {
         "tag_broken": False,
     },
     "recheck": {
-        # deep-check unchanged files again after N days with new random sample points (0 = never)
-        "ok_days": 0,
+        # deep-check unchanged files again after N days with new random sample points (0 = never), spread evenly
+        "ok_days": 365,
         # re-check files flagged "suspect" after N days (0 = never)
         "suspect_days": 14,
     },

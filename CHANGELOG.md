@@ -8,6 +8,14 @@
   marked *Replace on next run* still are); it checks drive health only before replacing, if the last check is over
   a day old. Checksums only no longer asks media servers, or Sonarr/Radarr for runtimes; deep checks only doesn't
   ask for runtimes.
+- Checksums are re-verified, and OK files re-checked with new sample points, a share at a time: each night takes
+  about an even share (more when many come due together), so the whole library is never due at once.
+- OK files get new sample points once a year by default (Settings > Checks; a setting you saved is kept).
+
+**Fixed**
+- A file copied or moved into a library from elsewhere counts as new when it's found. It keeps its old modified
+  time, so it used to wait behind the whole backlog, and New files only never checked it.
+- A file moved to another folder is checked again, first; renamed in its folder, it keeps its results.
 
 ## 0.4.0
 

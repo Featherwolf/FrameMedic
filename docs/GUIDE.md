@@ -113,7 +113,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   library folders.
 - **Run what you need.** Run now offers a full scan, new files only (new and changed files, then their
   replacements; the rest waits for a full scan), quick checks only, deep checks only, checksums only, or a sample of random
-  files. New files are those changed within *A file counts as new for* (days).
+  files. New files are those changed, or found new or changed in their folder (copied or moved in), within
+  *A file counts as new for* (days).
 - **Act on many files at once.** Tick files on the Files page; a *Scheduled* column shows what's
   queued for them, and nothing can be queued twice. *Replaced by* shows who gets a new copy of a broken
   file: its folder's Sonarr/Radarr, or nobody (a folder without one, or set to scan only: reported only).
@@ -199,7 +200,9 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 Messages about cover pictures and subtitles don't count, and what ffmpeg says while opening a file counts
 once, not once per sample. Every threshold can be changed in Settings. The deep check samples about a minute
 of each file;
-the checksums cover the whole file, so once a file's checksum is taken, any later change is caught.
+the checksums cover the whole file, so once a file's checksum is taken, any later change is caught. Checksums
+are re-verified (every 90 days by default) and OK files get new sample points (yearly) a share at a time: each
+night takes about an even share, more when many come due together, so the whole library is never due at once.
 Not detected: audio slightly out of sync, poor-quality or fake (upscaled) releases, and wrong
 language tracks.
 
@@ -207,9 +210,10 @@ language tracks.
 
 Every file gets the quick check before any deep check starts. Files you asked to re-check, then new or
 changed files, always go first (New files only takes just the new and changed ones). A file deep-checked
-from 0.4.0 on and renamed or moved on its drive (the same file: its ID, size, time and fingerprint) keeps
-its results instead of counting as new (Settings > Checks); a copy doesn't. When more than a fifth of the files (and over 500) seem to vanish at once, nothing is forgotten or
-carried over that scan. The deep checks then follow the warning signs the quick checks found, in
+from 0.4.0 on and renamed in its folder (the same file: its ID, size, time and fingerprint) keeps its
+results instead of counting as new (Settings > Checks); moved to another folder, it's checked again, first; a
+copy counts as new. When more than a fifth of the files (and over 500) seem to vanish at once, nothing is
+forgotten or carried over that scan. The deep checks then follow the warning signs the quick checks found, in
 the order set in **Settings > Checks > Deep-check order** (top first; drag to reorder). A file with a
 higher sign always comes before one without it. The default order:
 

@@ -246,17 +246,24 @@ def _carry_moved(con, new_rows: list, gone: list, ts: float) -> set:
         if len(hits) == 1:
             pairs.setdefault(hits[0]["pkey"], []).append(row)
     taken: set = set()
+    refolded = 0
     for gk, rows in pairs.items():
         if len(rows) != 1:
             continue                       # two copies of the same file: neither is surely this file's history
         k, path, root, size, mtime = rows[0]
+        old_path = con.execute("SELECT path FROM files WHERE pkey=?", (gk,)).fetchone()[0] or ""
         con.execute("DELETE FROM files WHERE pkey=?", (k,))
         con.execute("UPDATE files SET pkey=?, path=?, root=?, mtime=?, last_seen=? WHERE pkey=?",
                     (k, path, root, mtime, ts, gk))
         taken.add(gk)
+        if os.path.normcase(os.path.dirname(old_path)) != os.path.normcase(os.path.dirname(path)):
+            # moved to another folder: checked again first, as a changed file (its checksum stays the baseline)
+            store.reset_checks(con, "pkey=?", (k,))
+            con.execute("UPDATE files SET changed_at=? WHERE pkey=?", (ts, k))
+            refolded += 1
     if taken:
-        log.info("%d file(s) renamed or moved: their check results are kept (same size, time and fingerprint)",
-                 len(taken))
+        log.info("%d file(s) renamed or moved: their check results are kept (same size, time and fingerprint)%s",
+                 len(taken) - refolded, f"; {refolded} moved to another folder are checked again" if refolded else "")
     return taken
 
 
@@ -294,6 +301,9 @@ def sync_inventory(con, ctx: Context) -> dict:
                                   "roots": {r: c for r, c in cfg["general"]["roots"].items() if r not in offline}}}
     ctx.progress("inventory", 0, 0, "Listing library files")
     known = {r["pkey"]: (r["size"], r["mtime"], r["root"]) for r in con.execute("SELECT pkey,size,mtime,root FROM files")}
+    # a file found new or changed in a library folder listed before counts as new from now (a file copied or moved
+    # in keeps its old modified time); the first listing of a folder doesn't make its whole contents new
+    listed_roots = {v[2] for v in known.values()}
     off_keys = {r[0] for r in con.execute(
         f"SELECT pkey FROM files WHERE root IN ({','.join('?' * len(offline))})", offline)} if offline else set()
     seen, new, changed = set(), 0, 0
@@ -306,8 +316,9 @@ def sync_inventory(con, ctx: Context) -> dict:
         seen.add(k)
         old = known.get(k)
         if old is None:
-            con.execute("INSERT INTO files(pkey,path,root,size,mtime,first_seen,last_seen) VALUES(?,?,?,?,?,?,?)",
-                        (k, path, root, size, mtime, ts, ts))
+            con.execute("INSERT INTO files(pkey,path,root,size,mtime,first_seen,last_seen,changed_at) "
+                        "VALUES(?,?,?,?,?,?,?,?)",
+                        (k, path, root, size, mtime, ts, ts, ts if root in listed_roots else None))
             new += 1
             new_rows.append((k, path, root, size, mtime))
         elif old[0] != size or abs((old[1] or 0) - mtime) > 1:
@@ -315,8 +326,9 @@ def sync_inventory(con, ctx: Context) -> dict:
                            probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
                            deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
                            user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
-                           hash_detail=NULL, meta_status=NULL, meta_detail=NULL, tdarr_note=NULL WHERE pkey=?""",
-                        (path, root, size, mtime, ts, k))
+                           hash_detail=NULL, meta_status=NULL, meta_detail=NULL, tdarr_note=NULL, changed_at=?
+                           WHERE pkey=?""",
+                        (path, root, size, mtime, ts, ts, k))
             changed += 1
         elif old[2] != root:                  # library folders changed: the file belongs to another one now
             con.execute("UPDATE files SET root=? WHERE pkey=?", (root, k))
@@ -390,7 +402,7 @@ def sync_runtimes(con, ctx: Context, since: float | None = None) -> int:
         except ApiError as e:
             log.warning("runtime check: couldn't read %s: %s", arr.name, e)
     n = 0
-    rows = con.execute("SELECT pkey, path, root FROM files" + (" WHERE mtime>=?" if since is not None else ""),
+    rows = con.execute("SELECT pkey, path, root FROM files" + (f" WHERE {NEW_SQL}" if since is not None else ""),
                        (since,) if since is not None else ()).fetchall()
     for r in rows:
         exp = expected.get(r["pkey"])
@@ -541,11 +553,55 @@ class Budget:
         return False
 
 
+# A file counts as new when it was modified, or a listing found it new or changed at its path (a file copied or
+# moved in from another drive keeps its old modified time), within "A file counts as new for".
+NEW_SQL = "MAX(COALESCE(mtime, 0), COALESCE(changed_at, 0)) >= ?"
+
+
+def is_new_row(r, newcut: float) -> bool:
+    return max(r["mtime"] or 0, (r["changed_at"] if "changed_at" in r.keys() else None) or 0) >= newcut
+
+
+DAY = 86400.0
+RECENT = 20 * 3600          # "today's" share: work done in runs that started this long ago or less (one night)
+
+
+def level_share(items, period: float, nowt: float, done_recent: float) -> list:
+    """Spread work that comes due every `period` seconds evenly over the days. items: (key, last done, cost).
+    A file is eligible from half its period on; each day gets at least an even share (all costs / period),
+    more when needed so that nothing goes past its due date (the earliest-due first). Returns the keys for now,
+    oldest first, less what was already done recently."""
+    if period <= 0 or not items:
+        return []
+    total = sum(c for _k, _t, c in items)
+    elig = sorted((t + period, k, c) for k, t, c in items if t <= nowt - period / 2)
+    need, cum = total * DAY / period, 0.0
+    for due, _k, c in elig:
+        cum += c
+        need = max(need, cum * DAY / max(due - nowt, DAY))
+    allow, used, out = need - done_recent, 0.0, []
+    for _due, k, c in elig:
+        if used >= allow:
+            break
+        out.append(k)
+        used += c
+    return out
+
+
+def _done_recently(con, key: str) -> float:
+    total = 0.0
+    for (st,) in con.execute("SELECT stats FROM runs WHERE started >= ?", (now() - RECENT,)):
+        try:
+            total += float((json.loads(st or "{}") or {}).get(key) or 0)
+        except (TypeError, ValueError, AttributeError):
+            pass
+    return total
+
+
 def _recheck_clause(cfg) -> str:
+    """Suspect files due for another deep check (OK files are spread out: level_share)."""
     r = cfg.get("recheck", {})
     parts = []
-    if r.get("ok_days"):
-        parts.append(f"(deep_at < {now() - 86400 * r['ok_days']} AND probe_status IN ('ok','suspect'))")
     if r.get("suspect_days"):
         parts.append(f"(verdict='suspect' AND deep_at < {now() - 86400 * r['suspect_days']} "
                      f"AND probe_status IN ('ok','suspect'))")
@@ -716,7 +772,7 @@ def asked_then_new_first(con, ordered: list[str], newcut: float) -> list[str]:
     """Files you asked to re-check, then new or changed files (modified since `newcut`), then the rest; the
     order within each group (the warning signs) is kept."""
     asked = {r[0] for r in con.execute("SELECT pkey FROM files WHERE queued='rechecking'")}
-    fresh = {r[0] for r in con.execute("SELECT pkey FROM files WHERE mtime>=?", (newcut,))}
+    fresh = {r[0] for r in con.execute("SELECT pkey FROM files WHERE " + NEW_SQL, (newcut,))}
     return sorted(ordered, key=lambda k: (k not in asked, k not in fresh))
 
 
@@ -740,7 +796,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
     c = cfg["checks"]
     stats = stats if stats is not None else {}
     stats.update({"probed": 0, "deep_checked": 0, "new_corrupt": [], "new_suspect": [], "stopped_early": False,
-                  "abandoned": 0, "fingerprinted": 0, "verified": 0, "bitrot": 0,
+                  "abandoned": 0, "fingerprinted": 0, "verified": 0, "bitrot": 0, "bytes_verified": 0,
+                  "ok_rechecked": 0,
                   # seconds spent per kind of check (one worker's time), for average scan time
                   "time": {"probe": 0.0, "deep": 0.0, "hash": 0.0, "verify": 0.0},
                   "bytes_hashed": 0})
@@ -763,41 +820,58 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                f"(deep_status='error' AND deep_at < {now() - 6 * 3600}))){recheck})")
         params: list = []
         if new_only:
-            sql += (" AND mtime>=?" if only_new_files else
-                    " AND (mtime>=? OR plex_flag IS NOT NULL OR queued='rechecking')")
+            sql += (f" AND {NEW_SQL}" if only_new_files else
+                    f" AND ({NEW_SQL} OR plex_flag IS NOT NULL OR queued='rechecking')")
             params.append(newcut)
         keys = [r[0] for r in con.execute(sql + s_where + " ORDER BY (plex_flag IS NULL), mtime DESC",
                                           (*params, *s_params))]
+        if not new_only:                         # OK files due for new sample points: an even share each day
+            have = set(keys)
+            keys += [k for k in ok_recheck_share() if k not in have]
         ordered = risk_order(con, keys, order=c.get("deep_order"))
         return asked_then_new_first(con, ordered, newcut) if new_only else ordered
 
     fp = cfg.get("fingerprint", {})
     fp_on = fp.get("enabled", True)
-    verify_cut = now() - 86400 * float(fp.get("verify_days") or 0)
+    verify_period = DAY * float(fp.get("verify_days") or 0)
+
+    ok_period = DAY * float((cfg.get("recheck") or {}).get("ok_days") or 0)
+    ok_share: set = set()
+
+    def ok_recheck_share() -> list[str]:
+        if ok_period <= 0:
+            return []
+        rows = con.execute("SELECT pkey, deep_at FROM files WHERE verdict='ok' AND deep_status='ok' AND deep_at "
+                           "IS NOT NULL AND probe_status IN ('ok','suspect')" + s_where, s_params).fetchall()
+        keys = level_share([(r[0], r[1], 1.0) for r in rows], ok_period, now(), _done_recently(con, "ok_rechecked"))
+        ok_share.update(keys)
+        return keys
 
     def hash_queue(new_only: bool) -> list[str]:
         if not fp_on:
             return []
-        extra = (" AND mtime>=?", (newcut,)) if new_only else ("", ())
+        extra = (f" AND {NEW_SQL}", (newcut,)) if new_only else ("", ())
         return q("SELECT pkey FROM files WHERE verdict='ok' AND hash IS NULL AND hash_status IS NULL" + extra[0],
                  extra[1])
 
     def verify_queue() -> list[str]:
         if not fp_on or not fp.get("verify_days"):
             return []
-        return [r[0] for r in con.execute("SELECT pkey FROM files WHERE hash IS NOT NULL AND hash_status='ok' "
-                                          "AND hash_at < ?" + s_where + " ORDER BY hash_at", (verify_cut, *s_params))]
+        rows = con.execute("SELECT pkey, hash_at, size FROM files WHERE hash IS NOT NULL AND hash_status='ok'"
+                           + s_where, s_params).fetchall()      # an even share of the library each day
+        return level_share([(r[0], r[1] or 0, float(r[2] or 0)) for r in rows], verify_period, now(),
+                           _done_recently(con, "bytes_verified"))
 
     phases = [
         ("probe", lambda: q("SELECT pkey FROM files WHERE (probe_status IS NULL OR (probe_status='error' AND "
                             f"probe_at < {now() - 6 * 3600})) AND " + (
-                                "mtime<? AND mtime>=?" if only_new_files else
-                                "(queued='rechecking' OR (mtime<? AND (mtime>=? OR plex_flag IS NOT NULL)))"),
+                                f"mtime<? AND {NEW_SQL}" if only_new_files else
+                                f"(queued='rechecking' OR (mtime<? AND ({NEW_SQL} OR plex_flag IS NOT NULL)))"),
                             (agecut, newcut)), True),
         ("deep", lambda: deep_queue(True), True),
         ("hash", lambda: hash_queue(True), True),
         ("probe", lambda: q("SELECT pkey FROM files WHERE (probe_status IS NULL OR (probe_status='error' AND "
-                            f"probe_at < {now() - 6 * 3600})) AND mtime<? AND mtime<? "
+                            f"probe_at < {now() - 6 * 3600})) AND mtime<? AND NOT ({NEW_SQL}) "
                             "AND plex_flag IS NULL", (agecut, newcut)), False),
         ("deep", lambda: deep_queue(False), False),
         ("verify", verify_queue, False),
@@ -864,7 +938,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         fut = pool.submit(checks.fingerprint, r["path"], background=not in_active_hours())
                     else:
                         fut = pool.submit(_deep_check_of_this_file, cfg, r["path"], r["duration"] or 0,
-                                          json.loads(r["info"] or "{}"), (r["mtime"] or 0) >= newcut)
+                                          json.loads(r["info"] or "{}"), is_new_row(r, newcut))
                     running[fut] = r
                     started_at[fut] = time.monotonic()
                     wall_at[fut] = time.time()
@@ -906,6 +980,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         stats["bytes_hashed"] += res.get("size", 0)
                         res = _apply_fingerprint(con, r, res, fp)
                         stats["fingerprinted" if task == "hash" else "verified"] += 1
+                        if task == "verify":
+                            stats["bytes_verified"] += res.get("size", 0) or r["size"] or 0
                         stats["bitrot"] += res.get("bitrot", 0)
                     elif task in ("hash", "verify"):
                         pass     # read error: try again next run
@@ -927,6 +1003,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                                      seq, store.check_proof(seq, res.get("qid"), res["status"]) if res.get("qid")
                                      else None, _file_id(r["path"]) if res.get("qid") else None, k))
                         stats["deep_checked"] += 1
+                        if k in ok_share:
+                            stats["ok_rechecked"] += 1
                     before = r["verdict"]
                     v = store.refresh_verdict(con, k)
                     if v != before and v in ("corrupt", "suspect"):
@@ -2250,7 +2328,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         "(imported IS NULL OR (imported=2 AND user_override='replace')) "
         "ORDER BY (user_override IS NULL), mtime DESC", (agecut,))
         if r["pkey"] not in open_keys and (r["pkey"] not in paused_keys or r["user_override"] == "replace")
-        and (new_since is None or r["mtime"] >= new_since or r["user_override"] == "replace")]
+        and (new_since is None or is_new_row(r, new_since) or r["user_override"] == "replace")]
     per_day = int(rc.get("max_per_day", 10))
     today = con.execute("SELECT COUNT(*) FROM actions WHERE auto_attempt > ?", (now() - 86400,)).fetchone()[0]
     # new copies still waiting for their own check are never picked (they're judged by the follow-up)
@@ -3932,15 +4010,16 @@ def sync_paths(con, ctx, paths_: list[str]) -> list[str]:
             continue
         old = con.execute("SELECT size, mtime FROM files WHERE pkey=?", (k,)).fetchone()
         if old is None:
-            con.execute("INSERT INTO files(pkey,path,root,size,mtime,first_seen,last_seen) VALUES(?,?,?,?,?,?,?)",
-                        (k, p, root, st.st_size, st.st_mtime, ts, ts))
+            con.execute("INSERT INTO files(pkey,path,root,size,mtime,first_seen,last_seen,changed_at) "
+                        "VALUES(?,?,?,?,?,?,?,?)", (k, p, root, st.st_size, st.st_mtime, ts, ts, ts))
         elif old["size"] != st.st_size or abs((old["mtime"] or 0) - st.st_mtime) > 1:
             con.execute("""UPDATE files SET path=?, root=?, size=?, mtime=?, last_seen=?, probe_at=NULL,
                            probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
                            deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
                            user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
-                           hash_detail=NULL, meta_status=NULL, meta_detail=NULL, tdarr_note=NULL WHERE pkey=?""",
-                        (p, root, st.st_size, st.st_mtime, ts, k))
+                           hash_detail=NULL, meta_status=NULL, meta_detail=NULL, tdarr_note=NULL, changed_at=?
+                           WHERE pkey=?""",
+                        (p, root, st.st_size, st.st_mtime, ts, ts, k))
         keys.append(k)
     con.commit()
     return keys

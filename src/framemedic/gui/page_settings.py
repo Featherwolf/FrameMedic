@@ -37,7 +37,8 @@ TOLERANCES = [
 CHECKSUMS = [
         ("fingerprint", "enabled", "bool", "Keep a checksum of every file that passed its checks",
          "Detects silent corruption later. Reads each file once, at low priority.", None),
-        ("fingerprint", "verify_days", "int", "Re-verify checksums every (days)", "0 = never re-verify.", (0, 3650)),
+        ("fingerprint", "verify_days", "int", "Re-verify checksums every (days)",
+         "Spread evenly across scans, so the whole library is never due at once. 0 = never re-verify.", (0, 3650)),
         ("fingerprint", "changed_verdict", "combo", "A changed checksum on an unmodified file is",
          "The content changed although nothing modified the file (bitrot).",
          [("suspect", "Suspect (report only)"), ("corrupt", "Corrupt (replace automatically)")]),
@@ -81,7 +82,8 @@ SPEC = {
     ],
     "Re-checking": [
         ("recheck", "suspect_days", "int", "Re-check suspect files every (days)", "0 = never.", (0, 3650)),
-        ("recheck", "ok_days", "int", "Re-check OK files every (days)", "New random sample points each time. 0 = never.", (0, 3650)),
+        ("recheck", "ok_days", "int", "Re-check OK files every (days)",
+         "New random sample points each time, spread evenly across scans. 0 = never.", (0, 3650)),
     ],
     # --- Checks: what is looked at
     "What's checked": [

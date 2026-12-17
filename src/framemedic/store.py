@@ -63,7 +63,8 @@ _MIGRATIONS = {
               ("local_deep_fid", "TEXT"),        # its volume and file ID then (a rename keeps it; 0.4.0 on)
               ("local_deep_seq", "INTEGER"),     # its place in this database's own order of events
               ("local_deep_proof", "TEXT"),      # written by the check itself (0.3.0-beta.15 on)
-              ("tdarr_note", "TEXT")],           # which Tdarr flow transcoded a broken file, and when (0.4.0)
+              ("tdarr_note", "TEXT"),            # which Tdarr flow transcoded a broken file, and when (0.4.0)
+              ("changed_at", "REAL")],           # when a listing found it new or changed at its path (0.4.1)
 }
 
 
@@ -305,7 +306,7 @@ def _repair_v16(con) -> None:
 
 
 # never copied from another database: they record what was done on this PC
-LOCAL_ONLY = {"release_group", "tdarr_note", "local_deep_at", "local_deep_qid", "local_deep_fid", "local_deep_seq", "local_deep_proof", "arrival_seq",
+LOCAL_ONLY = {"release_group", "tdarr_note", "changed_at", "local_deep_at", "local_deep_qid", "local_deep_fid", "local_deep_seq", "local_deep_proof", "arrival_seq",
               "verified_proof", "verified_seq", "wait_reason", "wait_kind", "wait_since", "restore_unmonitored"}
 
 
