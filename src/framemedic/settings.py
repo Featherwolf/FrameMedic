@@ -157,6 +157,7 @@ DEFAULTS: dict = {
     "recheck": {
         # deep-check unchanged files again after N days with new random sample points (0 = never), spread evenly
         "ok_days": 365,
+        "ok_days_041": True,          # (set: the 0.4.1 switch to yearly re-checks has been made once)
         # re-check files flagged "suspect" after N days (0 = never)
         "suspect_days": 14,
     },
@@ -204,6 +205,13 @@ def load(path: str | None = None, filtered: bool = True) -> dict:
                 th["ignore_patterns"].append(p)
                 have.add(p.lower())
         th["ignore_builtins_seen"] = list(DEFAULT_IGNORE_PATTERNS)
+    rc = data.get("recheck")
+    if isinstance(rc, dict) and not rc.get("ok_days_041"):
+        # 0.4.1: OK files get new sample points yearly; a saved 0 was the old default (every save stores it), so
+        # it's switched once; a 0 you choose from now on stays
+        if not rc.get("ok_days"):
+            rc["ok_days"] = 365
+        rc["ok_days_041"] = True
     rep = data.get("report")
     if isinstance(rep, dict):
         rep.pop("sites", None)          # 0.3.0-beta.6 filled this from download history: never trusted

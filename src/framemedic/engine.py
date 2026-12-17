@@ -246,7 +246,7 @@ def _carry_moved(con, new_rows: list, gone: list, ts: float) -> set:
         if len(hits) == 1:
             pairs.setdefault(hits[0]["pkey"], []).append(row)
     taken: set = set()
-    refolded = 0
+    refolded: list = []
     for gk, rows in pairs.items():
         if len(rows) != 1:
             continue                       # two copies of the same file: neither is surely this file's history
@@ -257,13 +257,18 @@ def _carry_moved(con, new_rows: list, gone: list, ts: float) -> set:
                     (k, path, root, mtime, ts, gk))
         taken.add(gk)
         if os.path.normcase(os.path.dirname(old_path)) != os.path.normcase(os.path.dirname(path)):
-            # moved to another folder: checked again first, as a changed file (its checksum stays the baseline)
-            store.reset_checks(con, "pkey=?", (k,))
-            con.execute("UPDATE files SET changed_at=? WHERE pkey=?", (ts, k))
-            refolded += 1
+            refolded.append(k)
+    # Moved to another folder: an OK (or unchecked) file is checked again first, as a changed file (its checksum
+    # stays the baseline); a broken or suspect one keeps its findings (a new sampled check could miss the damage).
+    again = 0
+    for i in range(0, len(refolded), 500):
+        part = refolded[i:i + 500]
+        where = f"pkey IN ({','.join('?' * len(part))}) AND (verdict IS NULL OR verdict='ok')"
+        con.execute(f"UPDATE files SET changed_at=? WHERE {where}", (ts, *part))
+        again += store.reset_checks(con, where, part)
     if taken:
         log.info("%d file(s) renamed or moved: their check results are kept (same size, time and fingerprint)%s",
-                 len(taken) - refolded, f"; {refolded} moved to another folder are checked again" if refolded else "")
+                 len(taken) - again, f"; {again} OK file(s) moved to another folder are checked again" if again else "")
     return taken
 
 
@@ -556,6 +561,7 @@ class Budget:
 # A file counts as new when it was modified, or a listing found it new or changed at its path (a file copied or
 # moved in from another drive keeps its old modified time), within "A file counts as new for".
 NEW_SQL = "MAX(COALESCE(mtime, 0), COALESCE(changed_at, 0)) >= ?"
+SETTLED_SQL = "MAX(COALESCE(mtime, 0), COALESCE(changed_at, 0)) < ?"   # (not changed, or found changed, lately)
 
 
 def is_new_row(r, newcut: float) -> bool:
@@ -590,7 +596,7 @@ def level_share(items, period: float, nowt: float, done_recent: float) -> list:
 
 def _done_recently(con, key: str) -> float:
     total = 0.0
-    for (st,) in con.execute("SELECT stats FROM runs WHERE started >= ?", (now() - RECENT,)):
+    for (st,) in con.execute("SELECT stats FROM runs WHERE started >= ? AND imported IS NULL", (now() - RECENT,)):
         try:
             total += float((json.loads(st or "{}") or {}).get(key) or 0)
         except (TypeError, ValueError, AttributeError):
@@ -825,10 +831,10 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
             params.append(newcut)
         keys = [r[0] for r in con.execute(sql + s_where + " ORDER BY (plex_flag IS NULL), mtime DESC",
                                           (*params, *s_params))]
-        if not new_only:                         # OK files due for new sample points: an even share each day
-            have = set(keys)
-            keys += [k for k in ok_recheck_share() if k not in have]
         ordered = risk_order(con, keys, order=c.get("deep_order"))
+        if not new_only:                         # OK files due for new sample points: an even share, after the rest
+            have = set(ordered)
+            ordered += [k for k in ok_recheck_share() if k not in have]
         return asked_then_new_first(con, ordered, newcut) if new_only else ordered
 
     fp = cfg.get("fingerprint", {})
@@ -865,8 +871,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
     phases = [
         ("probe", lambda: q("SELECT pkey FROM files WHERE (probe_status IS NULL OR (probe_status='error' AND "
                             f"probe_at < {now() - 6 * 3600})) AND " + (
-                                f"mtime<? AND {NEW_SQL}" if only_new_files else
-                                f"(queued='rechecking' OR (mtime<? AND ({NEW_SQL} OR plex_flag IS NOT NULL)))"),
+                                f"{SETTLED_SQL} AND {NEW_SQL}" if only_new_files else
+                                f"(queued='rechecking' OR ({SETTLED_SQL} AND ({NEW_SQL} OR plex_flag IS NOT NULL)))"),
                             (agecut, newcut)), True),
         ("deep", lambda: deep_queue(True), True),
         ("hash", lambda: hash_queue(True), True),
@@ -2324,7 +2330,8 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         "SELECT pkey FROM actions WHERE status IN ('pending','failed','in_progress','held')")}
     paused_keys = {r[0] for r in con.execute("SELECT pkey FROM actions WHERE status='needs_attention'")}
     cands = [r for r in con.execute(
-        "SELECT * FROM files WHERE verdict='corrupt' AND mtime < ? AND queued IS NULL AND "
+        "SELECT * FROM files WHERE verdict='corrupt' AND MAX(COALESCE(mtime, 0), COALESCE(changed_at, 0)) < ? "
+        "AND queued IS NULL AND "
         "(imported IS NULL OR (imported=2 AND user_override='replace')) "
         "ORDER BY (user_override IS NULL), mtime DESC", (agecut,))
         if r["pkey"] not in open_keys and (r["pkey"] not in paused_keys or r["user_override"] == "replace")

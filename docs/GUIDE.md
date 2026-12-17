@@ -211,8 +211,8 @@ language tracks.
 Every file gets the quick check before any deep check starts. Files you asked to re-check, then new or
 changed files, always go first (New files only takes just the new and changed ones). A file deep-checked
 from 0.4.0 on and renamed in its folder (the same file: its ID, size, time and fingerprint) keeps its
-results instead of counting as new (Settings > Checks); moved to another folder, it's checked again, first; a
-copy counts as new. When more than a fifth of the files (and over 500) seem to vanish at once, nothing is
+results instead of counting as new (Settings > Checks); moved to another folder, an OK file is checked again,
+first (a broken one keeps its findings); a copy counts as new. When more than a fifth of the files (and over 500) seem to vanish at once, nothing is
 forgotten or carried over that scan. The deep checks then follow the warning signs the quick checks found, in
 the order set in **Settings > Checks > Deep-check order** (top first; drag to reorder). A file with a
 higher sign always comes before one without it. The default order:

@@ -134,12 +134,15 @@ class TestNewOrChangedAtItsPath(_HomeCase):
     def test_a_file_copied_in_with_an_old_time_is_checked_as_new(self):
         con = store.connect()
         engine.sync_inventory(con, engine.Context(settings.load()))
-        con.close()
         other = os.path.join(self.lib, "Other Show", "Other - S01E01.mkv")
         os.makedirs(os.path.dirname(other))
         shutil.copy2(self.files[0], other)                       # (keeps the old modified time)
         old = time.time() - 30 * DAY
         os.utime(other, (old, old))
+        engine.sync_inventory(con, engine.Context(settings.load()))
+        con.execute("UPDATE files SET changed_at=? WHERE pkey=?", (time.time() - 2 * 3600, key_of(other)))
+        con.commit()                                             # (found two hours ago: settled)
+        con.close()
         engine.run(engine.Context(settings.load()), respect_hours=False, only="newfiles")
         self.assertEqual(self.probed, [other])
 
@@ -166,9 +169,64 @@ class TestNewOrChangedAtItsPath(_HomeCase):
         self.assertEqual((m["hash"], m["hash_at"]), ("ab" * 32, 0))      # its checksum stays the baseline
         r = con.execute("SELECT * FROM files WHERE pkey=?", (key_of(renamed),)).fetchone()
         self.assertEqual((r["deep_status"], r["changed_at"]), ("ok", None))
+        con.execute("UPDATE files SET changed_at=? WHERE pkey=?", (time.time() - 2 * 3600, key_of(moved)))
+        con.commit()                                  # (past the settle time)
         con.close()
         engine.run(engine.Context(settings.load()), respect_hours=False, only="newfiles")
         self.assertEqual(self.probed, [moved])
+
+    def test_a_broken_file_moved_to_another_folder_keeps_its_findings(self):
+        con = store.connect()
+        engine.sync_inventory(con, engine.Context(settings.load()))
+        a = self.files[0]
+        con.execute("UPDATE files SET probe_status='ok', probe_at=1, deep_status='corrupt', deep_at=1, "
+                    "deep_detail='decode errors', local_deep_qid=?, local_deep_fid=? WHERE pkey=?",
+                    (quick_id(a), engine._file_id(a), key_of(a)))
+        store.refresh_verdict(con, key_of(a))
+        con.commit()
+        moved = os.path.join(self.lib, "Show (2019)", os.path.basename(a))
+        os.makedirs(os.path.dirname(moved))
+        os.rename(a, moved)
+        st = engine.sync_inventory(con, engine.Context(settings.load()))
+        self.assertEqual(st["moved"], 1, st)
+        m = con.execute("SELECT * FROM files WHERE pkey=?", (key_of(moved),)).fetchone()
+        self.assertEqual((m["verdict"], m["deep_status"], m["changed_at"]), ("corrupt", "corrupt", None))
+        con.close()
+
+    def test_a_file_found_changed_waits_its_settle_time(self):
+        con = store.connect()
+        engine.sync_inventory(con, engine.Context(settings.load()))
+        con.close()
+        other = os.path.join(self.lib, "Other Show", "Other - S01E01.mkv")
+        os.makedirs(os.path.dirname(other))
+        shutil.copy2(self.files[0], other)
+        old = time.time() - 30 * DAY
+        os.utime(other, (old, old))
+        con = store.connect()
+        engine.sync_inventory(con, engine.Context(settings.load()))     # found just now
+        con.close()
+        engine.run(engine.Context(settings.load()), respect_hours=False, only="newfiles")
+        self.assertEqual(self.probed, [])                               # (it may still be copying)
+
+
+class TestYearlyReChecksSwitchOnce(unittest.TestCase):
+
+    def test_a_saved_zero_from_before_is_switched_once(self):
+        import json
+        import tempfile
+        d = tempfile.mkdtemp(prefix="fm-set-")
+        p = os.path.join(d, "settings.json")
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump({"recheck": {"ok_days": 0, "suspect_days": 14}}, fh)
+        s = settings.load(p)
+        self.assertEqual(s["recheck"]["ok_days"], 365)
+        s["recheck"]["ok_days"] = 0                     # chosen now: kept
+        settings.save(s, p)
+        self.assertEqual(settings.load(p)["recheck"]["ok_days"], 0)
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump({"recheck": {"ok_days": 30}}, fh)
+        self.assertEqual(settings.load(p)["recheck"]["ok_days"], 30)   # a number you set stays
+        shutil.rmtree(d)
 
 
 if __name__ == "__main__":

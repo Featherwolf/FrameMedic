@@ -10,12 +10,14 @@
   ask for runtimes.
 - Checksums are re-verified, and OK files re-checked with new sample points, a share at a time: each night takes
   about an even share (more when many come due together), so the whole library is never due at once.
-- OK files get new sample points once a year by default (Settings > Checks; a setting you saved is kept).
+- OK files get new sample points once a year (Settings > Schedule > Re-checking), switched on once for
+  existing settings too; 0 turns it off.
 
 **Fixed**
 - A file copied or moved into a library from elsewhere counts as new when it's found. It keeps its old modified
   time, so it used to wait behind the whole backlog, and New files only never checked it.
-- A file moved to another folder is checked again, first; renamed in its folder, it keeps its results.
+- An OK file moved to another folder is checked again, first; renamed in its folder, or broken, it keeps its
+  results.
 
 ## 0.4.0
 
