@@ -102,6 +102,8 @@ class MainWindow(QMainWindow):
         m.addSection("What to run now")
         for label, only, tip in (
                 ("Full scan", "full", "Quick checks, deep checks and checksums, then replacements"),
+                ("New files only", "newfiles", "Check only new and changed files, then replace what's broken "
+                                               "(in Auto-replace mode). The backlog waits for a full scan."),
                 ("Quick checks only", "quick", "Does each file open, with video and a real length? Fast."),
                 ("Deep checks only", "deep", "Decode samples of files already quick-checked"),
                 ("Checksums only", "checksums", "Take and re-verify checksums (silent corruption)")):
@@ -386,7 +388,7 @@ class MainWindow(QMainWindow):
         self.worker = ScanWorker(report_only=report_only, sample=sample, respect_hours=respect_hours,
                                  quick_only=quick_only, only=only, paths=paths)
         self._run_text = "Checking new downloads" if paths else {
-            "quick": "Quick checks", "deep": "Deep checks", "checksums": "Checksums"}.get(
+            "quick": "Quick checks", "deep": "Deep checks", "checksums": "Checksums", "newfiles": "New files"}.get(
             only or ("quick" if quick_only else ""), "Scanning")
         self.worker.progress.connect(self.on_progress)
         self.worker.finished_ok.connect(self.on_done)

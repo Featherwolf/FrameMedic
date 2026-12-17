@@ -309,14 +309,16 @@ def _thread_background(on: bool) -> None:
         pass
 
 
-def fingerprint(path: str, chunk: int = 4 * 1024 * 1024) -> dict:
-    """SHA-256 of the whole file plus how many whole MiB are zero bytes. Reads at background priority
-    and gives up (raises proc.Aborted) as soon as the run is told to stop now."""
+def fingerprint(path: str, chunk: int = 4 * 1024 * 1024, background: bool = True) -> dict:
+    """SHA-256 of the whole file plus how many whole MiB are zero bytes. Reads at background priority (unless
+    background is False: during FrameMedic active hours) and gives up (raises proc.Aborted) as soon as the run is
+    told to stop now."""
     h = hashlib.sha256()
     zero_mib = 0
     zeros = bytes(1024 * 1024)
     size = 0
-    _thread_background(True)
+    if background:
+        _thread_background(True)
     try:
         with open(path, "rb", buffering=0) as f:
             while True:
@@ -327,11 +329,13 @@ def fingerprint(path: str, chunk: int = 4 * 1024 * 1024) -> dict:
                     break
                 h.update(b)
                 size += len(b)
+                mv = memoryview(b)                  # (compared in place: no copy of each MiB)
                 for off in range(0, len(b) - 1024 * 1024 + 1, 1024 * 1024):
-                    if b[off:off + 1024 * 1024] == zeros:
+                    if mv[off:off + 1024 * 1024] == zeros:
                         zero_mib += 1
     finally:
-        _thread_background(False)
+        if background:
+            _thread_background(False)
     return {"hash": h.hexdigest(), "zero_mib": zero_mib, "size": size}
 
 

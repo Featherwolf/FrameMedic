@@ -384,7 +384,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ignore-hours", action="store_true", help="run now even outside active hours, no end time")
     p.add_argument("--quick", action="store_true", help="only the quick check of every file (fast first pass)")
     p.add_argument("--no-tray", action="store_true", help="don't show the notification-area icon")
-    p.add_argument("--only", choices=["full", "quick", "deep", "checksums"], default="full",
+    p.add_argument("--only", choices=["full", "quick", "deep", "checksums", "newfiles"], default="full",
                    help="which checks to run (default: all of them)")
     p.add_argument("--sample", type=int, help="check only N random files")
     p = sub.add_parser("check", help="check one file and print details")

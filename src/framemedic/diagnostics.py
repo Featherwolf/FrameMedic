@@ -358,7 +358,7 @@ def deidentifier_for(s: dict, con=None) -> Deidentifier:
 _VERDICTS = {"ok", "suspect", "corrupt", "pending", "error", "ignored", "drm", "not checked", "unreadable"}
 _STATUSES = {"pending", "in_progress", "replaced", "verified", "superseded", "purged", "restored", "rolled_back",
              "resolved", "needs_attention", "failed", "held"}
-_RUN_MODES = {"replace", "report", "quick", "deep", "full", "checksums", "sample"}
+_RUN_MODES = {"replace", "report", "quick", "deep", "full", "checksums", "sample", "newfiles"}
 _RUN_STATUSES = {"", "running", "completed", "stopped", "interrupted", "paused", "failed"}
 _DRIVE_STATUSES = {"healthy", "warning", "failing", "unknown", "error"}
 

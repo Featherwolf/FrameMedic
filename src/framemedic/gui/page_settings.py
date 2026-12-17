@@ -76,7 +76,8 @@ SPEC = {
          "automatically if it can't decode a file.", None),
         ("checks", "hwaccel_min_height", "int", "Use the GPU from this video height", "Smaller video is faster on the CPU.", (0, 4320)),
         ("checks", "decode_threads", "int", "CPU threads per check", "Only used when a file is decoded on the CPU.", (1, 16)),
-        ("schedule", "pause_while_plex_transcoding", "bool", "Pause while a media server is transcoding", "Plex, Jellyfin or Emby, when connected.", None),
+        ("schedule", "pause_while_plex_transcoding", "bool", "Pause while a media server is transcoding", "Deep checks and checksums, for Plex, Jellyfin or Emby when "
+         "connected.", None),
     ],
     "Re-checking": [
         ("recheck", "suspect_days", "int", "Re-check suspect files every (days)", "0 = never.", (0, 3650)),

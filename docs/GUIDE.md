@@ -111,8 +111,9 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   and each drive: green is fine, yellow needs a look, red is a problem, grey is not checked yet. Point at
   a bubble for its name and details, or press the arrow to see the full list, with each connection's
   library folders.
-- **Run what you need.** Run now offers a full scan, quick checks only, deep checks only, checksums
-  only, or a sample of random files.
+- **Run what you need.** Run now offers a full scan, new files only (new and changed files, then their
+  replacements; the backlog waits), quick checks only, deep checks only, checksums only, or a sample of random
+  files. A scan started from Run now isn't limited to active hours.
 - **Act on many files at once.** Tick files on the Files page; a *Scheduled* column shows what's
   queued for them, and nothing can be queued twice. *Replaced by* shows who gets a new copy of a broken
   file: its folder's Sonarr/Radarr, or nobody (a folder without one, or set to scan only: reported only).
@@ -315,7 +316,7 @@ line: `FrameMedic.exe export-logs` (add
 ## Command line
 
 ```
-FrameMedic.exe run [--only full|quick|deep|checksums] [--report-only] [--ignore-hours] [--minutes N] [--sample N] [--no-tray]
+FrameMedic.exe run [--only full|newfiles|quick|deep|checksums] [--report-only] [--ignore-hours] [--minutes N] [--sample N] [--no-tray]
 FrameMedic.exe status
 FrameMedic.exe check "D:\TV\Show\Season 1\file.mkv"
 FrameMedic.exe export html|pdf|csv [--what flagged|all|replacements|runs|junk] [--out FILE]

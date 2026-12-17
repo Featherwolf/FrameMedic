@@ -728,7 +728,7 @@ def risk_order(con, pkeys: list[str], mtimes: dict[str, float] | None = None, or
 
 def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = None,
                record: RunRecord | None = None, stats: dict | None = None, quick_only: bool = False,
-               kinds: set | None = None) -> dict:
+               kinds: set | None = None, new_only: bool = False) -> dict:
     """Quick + deep checks in priority order until done or the budget expires.
 
     When the budget expires no new checks start; in-flight ones get `grace_minutes` to finish, then
@@ -801,6 +801,17 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         kinds = {"probe"}
     if kinds:
         phases = [p for p in phases if p[0] in kinds]
+    if new_only:                                 # New files only: the new and changed files, none of the backlog
+        phases = [p for p in phases if p[2]]
+    sched = ctx.settings.get("schedule") or {}
+
+    def in_active_hours() -> bool:
+        """Checksums read at normal disk priority during FrameMedic active hours, in the background otherwise."""
+        try:
+            return bool(sched.get("start_at")) and active_hours.in_window(dt.datetime.now(), sched["start_at"],
+                                                                         sched.get("end_at"))
+        except Exception:                        # noqa: BLE001 - (can't tell: the gentler way)
+            return False
     workers = max(1, int(cfg["schedule"]["workers"]))
     grace = 60 * float(cfg["schedule"].get("grace_minutes", 3))
     live = getattr(ctx, "live", None) or live_mod.NULL
@@ -825,7 +836,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
             ctx.progress(label, 0, len(keys), "")
             while True:
                 while not exhausted and len(running) < workers:
-                    if budget.expired() or (task == "deep" and not budget.wait_if_plex_busy()):
+                    if budget.expired() or (task in ("deep", "hash", "verify") and not budget.wait_if_plex_busy()):
                         stats["stopped_early"] = True
                         exhausted = True
                         break
@@ -843,7 +854,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     if task == "probe":
                         fut = pool.submit(checks.probe, cfg, r["path"])
                     elif task in ("hash", "verify"):
-                        fut = pool.submit(checks.fingerprint, r["path"])
+                        fut = pool.submit(checks.fingerprint, r["path"], background=not in_active_hours())
                     else:
                         fut = pool.submit(_deep_check_of_this_file, cfg, r["path"], r["duration"] or 0,
                                           json.loads(r["info"] or "{}"), (r["mtime"] or 0) >= newcut)
@@ -3574,7 +3585,8 @@ def remaining_work(con) -> dict:
                                      "AND deep_status IS NULL").fetchone()[0]}
 
 
-RUN_KINDS = {"full": None, "quick": {"probe"}, "deep": {"deep"}, "checksums": {"hash", "verify"}}
+RUN_KINDS = {"full": None, "quick": {"probe"}, "deep": {"deep"}, "checksums": {"hash", "verify"},
+             "newfiles": None}           # (every kind of check, but only for new and changed files)
 
 
 def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
@@ -3616,7 +3628,9 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                                  kind="sample" if sample is not None else ("quick" if quick_only else (only or "full")),
                                  sample=sample, mode=mode, until=budget.deadline,
                                  until_kind=budget.kind if budget.deadline is not None else None,
-                                 stages=live_mod.plan(kinds, mode, ctx.cfg.get("fingerprint", {}).get("enabled", True)),
+                                 stages=[s for s in live_mod.plan(kinds, mode, ctx.cfg.get("fingerprint", {})
+                                                                  .get("enabled", True))
+                                         if only != "newfiles" or s in ("prep", "new", "replace", "finish")],
                                  stats=stats, started=rec.t0)
             ctx.live = live
             outer_progress = ctx.progress
@@ -3676,7 +3690,8 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             rec.save(stats, force=True)
             if quick_only:
                 only = "quick"
-            run_checks(con, ctx, budget, keys, rec, stats, kinds=RUN_KINDS.get(only or "full"))
+            run_checks(con, ctx, budget, keys, rec, stats, kinds=RUN_KINDS.get(only or "full"),
+                       new_only=(only == "newfiles"))
             live.stage(live.d["stages"][-1])
             live.step("Replacements" if mode == "replace" else "Wrapping up")
             store.finish_rechecks(con)

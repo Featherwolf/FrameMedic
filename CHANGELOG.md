@@ -26,10 +26,13 @@
 - Bazarr (optional): searches subtitles for a new copy once it passes its check.
 - Tdarr (optional): files it's working on wait until it's done, then are checked; a broken file it transcoded
   names the flow in its Details.
+- **New files only** (Run now menu): checks new and changed files, then replaces what's broken.
 - Notifications to ntfy or Discord after a scan: new broken files, replacements that need attention, the safety
   brake, a failing drive. Counts only (Connections > Notifications; off by default).
 
 **Changed**
+- Checksums are faster: during active hours they read at normal disk priority (in the background otherwise),
+  take less processor time, and pause while a media server is transcoding, as deep checks do.
 - Clearer which folders Sonarr/Radarr replace from: Files has a *Replaced by* column and a filter, the Dashboard
   splits broken files into "can be replaced" and "reported only", and By library labels folders without one.
 - The download a broken file came from is now blocklisted from the first replacement (it was the second), so
