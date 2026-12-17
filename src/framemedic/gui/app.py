@@ -1038,7 +1038,7 @@ class MainWindow(QMainWindow):
         if not ready or (self.worker and self.worker.isRunning()) or engine.run_active() \
                 or getattr(self, "_shut_down", False) or getattr(self, "_quitting", False):
             return
-        engine.log.info("checking %d new download(s) Sonarr/Radarr imported", len(ready))
+        engine.log.info("checking %d new file(s) (imported by Sonarr/Radarr, or done in Tdarr)", len(ready))
         self.start_scan(paths=list(ready))
 
     def _set_queue(self, d: dict):

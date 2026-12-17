@@ -315,7 +315,7 @@ def sync_inventory(con, ctx: Context) -> dict:
                            probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
                            deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
                            user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
-                           hash_detail=NULL, meta_status=NULL, meta_detail=NULL WHERE pkey=?""",
+                           hash_detail=NULL, meta_status=NULL, meta_detail=NULL, tdarr_note=NULL WHERE pkey=?""",
                         (path, root, size, mtime, ts, k))
             changed += 1
         elif old[2] != root:                  # library folders changed: the file belongs to another one now
@@ -2257,6 +2257,9 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             outcomes.append({**o, "outcome": "skipped", "note": "its library folder holds the quarantine folder; "
                                                                  "move that out first"})
             continue
+        if key_of(f["path"]) in tdarr_busy(ctx):
+            outcomes.append({**o, "outcome": "skipped", "note": "Tdarr is working on it; replaced once it's done"})
+            continue
         if not _unchanged(f, o, outcomes):
             continue
         if not settings_mod.connected(conn):
@@ -2844,7 +2847,12 @@ def tdarr_busy(ctx) -> dict[str, str]:
     cache = ctx.__dict__.setdefault("_tdarr_busy", {"at": 0.0, "keys": {}})
     if now() - cache["at"] >= (600 if cache.get("err") else 60):    # (one that didn't answer: left a while)
         try:
-            cache["keys"] = td.busy_files()
+            busy = td.busy_files()
+            # only files in your library folders (decided from the text), and a believable number of them
+            busy = {k: p for k, p in busy.items() if _under_a_library(ctx.cfg, p)}
+            if len(busy) > 500:
+                raise ApiError(f"it says {len(busy)} files are being worked on, which can't be right")
+            cache["keys"] = busy
         except Exception as e:                     # noqa: BLE001
             if cache.get("err") != str(e):
                 log.info("Tdarr: couldn't read what it's working on (%s)", e if isinstance(e, ApiError) else type(e).__name__)
@@ -2855,23 +2863,31 @@ def tdarr_busy(ctx) -> dict[str, str]:
     return cache["keys"]
 
 
-def note_tdarr_flows(con, ctx, paths: list[str], limit: int = 25) -> int:
+def note_tdarr_flows(con, ctx, paths: list[str], limit: int = 25, seconds: float = 60) -> int:
     """For broken files Tdarr transcoded: which flow did it, and when, kept with the file (shown in its Details).
-    Never raises."""
+    At most `limit` files and `seconds` in all; never raises."""
     td = getattr(ctx, "tdarr", None)
-    if td is None:
+    if td is None or not paths:
         return 0
-    noted = 0
-    for p in paths[:limit]:
-        try:
-            note = td.flow_note(p)
-        except Exception as e:                     # noqa: BLE001
-            log.info("Tdarr: couldn't look up a file (%s)", e if isinstance(e, ApiError) else type(e).__name__)
-            break
-        if note:
-            con.execute("UPDATE files SET tdarr_note=? WHERE pkey=?", (note, key_of(p)))
-            noted += 1
-    con.commit()
+    noted, until = 0, now() + seconds
+    try:
+        for p in paths[:limit]:
+            if now() > until:
+                break
+            row = con.execute("SELECT mtime FROM files WHERE pkey=?", (key_of(p),)).fetchone()
+            if not row:
+                continue
+            try:
+                note = td.flow_note(p, row[0])
+            except Exception as e:                 # noqa: BLE001
+                log.info("Tdarr: couldn't look up a file (%s)", e if isinstance(e, ApiError) else type(e).__name__)
+                break
+            if note:
+                con.execute("UPDATE files SET tdarr_note=? WHERE pkey=?", (note, key_of(p)))
+                noted += 1
+        con.commit()
+    except Exception as e:                         # noqa: BLE001 - (a note is never worth a failed run)
+        log.info("Tdarr notes not saved: %s", type(e).__name__)
     return noted
 
 
@@ -3707,10 +3723,12 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             stats["report"] = reports.write_latest(con, ctx)
             notify_run(con, ctx, stats, rec.t0)
             note_tdarr_flows(con, ctx, stats["new_corrupt"])
-            log.info("=== run %s after %.1f min: quick %d, deep %d, new corrupt %d, new suspect %d%s ===",
+            log.info("=== run %s after %.1f min: quick %d, deep %d, new corrupt %d, new suspect %d%s%s ===",
                      status, stats["minutes"], stats["probed"], stats["deep_checked"], len(stats["new_corrupt"]),
                      len(stats["new_suspect"]), (f"; {stats['abandoned']} unfinished check(s) left for next time"
-                                                if stats.get("abandoned") else ""))
+                                                if stats.get("abandoned") else ""),
+                     (f"; {stats['tdarr_busy']} file(s) Tdarr is working on left for later"
+                      if stats.get("tdarr_busy") else ""))
             live.finish(status)
             ctx.progress("done", 1, 1, "Finished")
             return stats
@@ -3875,7 +3893,7 @@ def sync_paths(con, ctx, paths_: list[str]) -> list[str]:
                            probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
                            deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
                            user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
-                           hash_detail=NULL, meta_status=NULL, meta_detail=NULL WHERE pkey=?""",
+                           hash_detail=NULL, meta_status=NULL, meta_detail=NULL, tdarr_note=NULL WHERE pkey=?""",
                         (p, root, st.st_size, st.st_mtime, ts, k))
         keys.append(k)
     con.commit()
@@ -3928,8 +3946,11 @@ def run_new_imports(ctx: Context, paths_: list[str]) -> dict:
             stats["minutes"] = round((now() - rec.t0) / 60, 1)
             stats["status"], stats["resume_at"] = status, None
             rec.finish(stats, status, "stopped" if status == "stopped" else "", None)
-            log.info("=== new downloads %s: quick %d, deep %d, new corrupt %d ===", status, stats["probed"],
-                     stats["deep_checked"], len(stats["new_corrupt"]))
+            note_tdarr_flows(con, ctx, stats["new_corrupt"])
+            log.info("=== new downloads %s: quick %d, deep %d, new corrupt %d%s ===", status, stats["probed"],
+                     stats["deep_checked"], len(stats["new_corrupt"]),
+                     f"; {stats['tdarr_busy']} file(s) Tdarr is working on left for later"
+                     if stats.get("tdarr_busy") else "")
             live.finish(status)
             ctx.progress("done", 1, 1, "Finished")
             return stats

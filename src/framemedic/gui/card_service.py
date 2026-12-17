@@ -98,7 +98,9 @@ class ServiceCard(FormCard):
             return False
         key = self.key.text().strip()
         state = self._state(url)
-        if self.on.isChecked() and not key and state != "ok" and not (self.kind in KEY_OPTIONAL and state == "missing"):
+        drop_old = self.kind in KEY_OPTIONAL and not key and state in ("moved", "unconfirmed")
+        if self.on.isChecked() and not key and state != "ok" and not (self.kind in KEY_OPTIONAL and state == "missing") \
+                and not drop_old:
             self.status.setText("Enter the API key (again, if the address changed).")
             return False
         maps = []
@@ -106,12 +108,15 @@ class ServiceCard(FormCard):
             for line in self.paths.toPlainText().splitlines():
                 if not line.strip():
                     continue
-                server, sep, local = line.partition("=")
+                server, sep, local = line.partition(" = ") if " = " in line else line.partition("=")
                 if not sep or not server.strip() or not local.strip() or not settings_mod.os.path.isabs(local.strip()):
                     self.status.setText(f"Each mapping is: Tdarr's folder = this PC's folder (a full path). "
                                         f"Not: {line.strip()[:60]}")
                     return False
                 maps.append({"server": server.strip(), "local": local.strip()})
+        if drop_old:                     # (an optional key saved for an old address: no key now)
+            credstore.delete_secret(credstore._v2(self.kind))
+            credstore.delete_old(self.kind)
         if key:
             try:
                 credstore._save(self.kind, key, url)

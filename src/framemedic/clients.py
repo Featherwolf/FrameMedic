@@ -973,24 +973,42 @@ class Tdarr:
         except ApiError as e:
             raise ApiError(scrub(str(e), self._key), e.status) from None
 
+    _WIN = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|//)")       # a drive path (either slash) or a share
+
+    def _longest_first(self, side: int):
+        return sorted(self.maps, key=lambda m: -len(m[side].replace("\\", "/").rstrip("/")))
+
     def to_local(self, p: str) -> str | None:
-        k = key_of(p)
-        for t, loc in self.maps:
-            tk = key_of(t).rstrip(os.sep)
-            if k.rstrip(os.sep) == tk or k.startswith(tk + os.sep):
-                rest = [x for x in p[len(t.rstrip("\\/")):].replace("/", "\\").split("\\") if x]
+        """This PC's path for a path Tdarr gave. Tdarr on Windows writes drive paths with "/" ("V:/TV/x.mkv")."""
+        if not isinstance(p, str) or not p:
+            return None
+        norm = p.replace("\\", "/")
+        norm = norm[:2] + re.sub(r"/{2,}", "/", norm[2:])          # (doubled slashes; a share's // kept)
+        for t, loc in self._longest_first(0):
+            tn = t.replace("\\", "/").rstrip("/")
+            posix = tn.startswith("/") and not tn.startswith("//")       # (a Linux path: case matters)
+            a, b = (norm, tn) if posix else (norm.lower(), tn.lower())
+            if a == b or a.startswith(b + "/"):
+                rest = [x for x in norm[len(tn):].split("/") if x]
                 return os.path.join(loc, *rest) if rest else loc
-        return p if re.match(r"^[A-Za-z]:\\|^\\\\", p or "") else None
+        return os.path.normpath(norm.replace("/", "\\")) if self._WIN.match(p) else None
 
     def to_server(self, local: str) -> str | None:
-        k = key_of(local)
-        for t, loc in self.maps:
+        """Tdarr's path for a path on this PC: through a mapping, else the same drive path written as Tdarr on
+        Windows writes it ("V:/TV/x.mkv")."""
+        if not isinstance(local, str) or not local:
+            return None
+        ln = os.path.normpath(local)
+        k = key_of(ln)
+        for t, loc in self._longest_first(1):
             lk = key_of(loc).rstrip(os.sep)
             if k.rstrip(os.sep) == lk or k.startswith(lk + os.sep):
-                rest = [x for x in local[len(os.path.normpath(loc).rstrip("\\")):].split("\\") if x]
-                sep = "/" if "/" in t or not re.match(r"^[A-Za-z]:|^\\\\", t) else "\\"
+                rest = [x for x in ln[len(os.path.normpath(loc).rstrip("\\")):].split("\\") if x]
+                sep = "\\" if t.startswith("\\\\") else "/"
                 return sep.join([t.rstrip("\\/")] + rest)
-        return local if re.match(r"^[A-Za-z]:\\|^\\\\", local or "") else None
+        if re.match(r"^[A-Za-z]:\\", ln):
+            return ln.replace("\\", "/")
+        return ln if ln.startswith("\\\\") else None
 
     def test(self) -> bool:
         return isinstance(self._call("GET", "/get-nodes"), dict)
@@ -1015,9 +1033,10 @@ class Tdarr:
         r = self._call("POST", "/cruddb", {"data": {"collection": collection, "mode": "getById", "docID": doc_id}})
         return r if isinstance(r, dict) else None
 
-    def flow_note(self, local_path: str) -> str | None:
+    def flow_note(self, local_path: str, mtime: float | None = None) -> str | None:
         """A few words when Tdarr transcoded this file: which flow did it and when ("Tdarr transcoded it with the
-        flow Basic HEVC Video Flow on 2026-08-29"), or None. Only names that are plainly names are shown."""
+        flow Basic HEVC Video Flow on 2026-08-29"), or None. Only names that are plainly names are shown. With the
+        file's modified time: None when the file changed well after Tdarr's transcode (another copy now)."""
         sp = self.to_server(local_path)
         rec = self._doc("FileJSONDB", sp) if sp else None
         if not rec or rec.get("TranscodeDecisionMaker") != "Transcode success":
@@ -1029,7 +1048,10 @@ class Tdarr:
             flow = clean_name(f.get("name"), self._key, 60) if f else None
         when = rec.get("lastTranscodeDate")
         day = ""
-        if isinstance(when, (int, float)) and not isinstance(when, bool) and 0 < when < 4e12:
+        ok_when = isinstance(when, (int, float)) and not isinstance(when, bool) and 0 < when < 4e12
+        if mtime and (not ok_when or mtime > when / 1000 + 86400):
+            return None                            # (changed since Tdarr's transcode, or can't tell: not said)
+        if ok_when:
             import datetime as _dt
             day = " on " + _dt.datetime.fromtimestamp(when / 1000).strftime("%Y-%m-%d")
         return "Tdarr transcoded it" + (f" with the flow {flow}" if flow else "") + day
