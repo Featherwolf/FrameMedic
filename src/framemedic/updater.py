@@ -494,7 +494,9 @@ def run_setup(setup_path: str, silent: bool = True, restart_app: bool = True, ne
     env = dict(os.environ)
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     with held(setup_path, "setup"):              # the checked installer is the one started (held until it is)
-        subprocess.Popen(args, env=env, creationflags=flags, close_fds=True, cwd=os.path.dirname(setup_path))
+        from . import proc as _proc                  # (normal priorities: not a scheduled run's background mode)
+        _proc.set_priorities(subprocess.Popen(args, env=env, creationflags=flags, close_fds=True,
+                                              cwd=os.path.dirname(setup_path)))
 
 
 def current_exe() -> str | None:
@@ -587,7 +589,9 @@ def relaunch(exe: str) -> None:
     env = dict(os.environ)
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"    # don't inherit this instance's unpacked files
     flags = 0x00000008 | 0x00000200               # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-    subprocess.Popen([exe], env=env, creationflags=flags, close_fds=True, cwd=os.path.dirname(exe))
+    from . import proc as _proc
+    _proc.set_priorities(subprocess.Popen([exe], env=env, creationflags=flags, close_fds=True,
+                                          cwd=os.path.dirname(exe)))
 
 
 def cleanup_after_update() -> None:

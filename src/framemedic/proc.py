@@ -26,7 +26,8 @@ def set_priority(name: str) -> None:
 
 
 def lower_own_priority() -> None:
-    """Background mode for this process (low CPU, I/O and memory priority). Headless runs only."""
+    """Background mode for this process (very low disk and memory priority). Headless runs only. Every program
+    it starts would inherit it: each is given its own priorities (set_priorities), the window included."""
     if os.name != "nt":
         return
     try:
@@ -37,15 +38,24 @@ def lower_own_priority() -> None:
         pass
 
 
-def _lower_child_io(proc: subprocess.Popen) -> None:
+def set_priorities(target=None, io: int = 2, memory: int = 5) -> None:
+    """A process's disk priority (0 very low, 1 low, 2 normal) and memory priority (5 normal): this process when
+    target is None, else a started program (subprocess.Popen). A program started by a run in background mode
+    inherits it otherwise, whatever it is (the window, the installer, a tool)."""
     if os.name != "nt":
         return
     try:
-        prio = ctypes.c_ulong(1)  # IoPriorityLow
-        ctypes.windll.ntdll.NtSetInformationProcess(ctypes.c_void_p(int(proc._handle)), 33,
-                                                    ctypes.byref(prio), ctypes.sizeof(prio))
+        h = ctypes.c_void_p(-1) if target is None else ctypes.c_void_p(int(target._handle))
+        prio = ctypes.c_ulong(io)
+        ctypes.windll.ntdll.NtSetInformationProcess(h, 33, ctypes.byref(prio), ctypes.sizeof(prio))
+        mem = ctypes.c_ulong(memory)                    # MEMORY_PRIORITY_INFORMATION
+        ctypes.windll.kernel32.SetProcessInformation(h, 0, ctypes.byref(mem), ctypes.sizeof(mem))
     except Exception:
         pass
+
+
+def _lower_child_io(proc: subprocess.Popen) -> None:
+    set_priorities(proc, io=1)                          # (low disk priority, normal memory priority)
 
 
 class Aborted(Exception):
@@ -83,6 +93,8 @@ def run_tool(cmd: list[str], timeout: float, low_priority: bool = True,
                                 stdin=subprocess.DEVNULL, creationflags=flags)
         if low_priority:
             _lower_child_io(proc)
+        else:
+            set_priorities(proc, io=2)                  # (not the background mode a scheduled run is in)
         deadline = time.monotonic() + timeout
         timed_out = flooded = False
         while True:

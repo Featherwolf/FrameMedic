@@ -21,13 +21,14 @@ PHASES = {"inventory": "Listing files", "plex": "Asking Plex", "drives": "Drive 
 def open_window() -> None:
     """Start the FrameMedic window (it brings an already open one to the front instead)."""
     try:
+        from .. import proc
         if getattr(sys, "frozen", False):
-            subprocess.Popen([sys.executable], close_fds=True)
+            proc.set_priorities(subprocess.Popen([sys.executable], close_fds=True))
         else:
             exe = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
             src = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-            subprocess.Popen([exe if os.path.exists(exe) else sys.executable, "-m", "framemedic"], cwd=src,
-                             close_fds=True)
+            proc.set_priorities(subprocess.Popen([exe if os.path.exists(exe) else sys.executable, "-m",
+                                                  "framemedic"], cwd=src, close_fds=True))
     except OSError as e:
         engine.log.info("couldn't open the FrameMedic window: %s", e)
 

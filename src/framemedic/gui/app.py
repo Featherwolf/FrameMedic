@@ -1487,6 +1487,8 @@ def _database_ready() -> bool:
 
 
 def main() -> int:
+    from .. import proc as _proc
+    _proc.set_priorities()          # normal priorities, even when opened from a scheduled scan in background mode
     if os.name == "nt":
         try:
             import ctypes

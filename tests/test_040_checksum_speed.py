@@ -81,6 +81,30 @@ class TestDiskPriority(unittest.TestCase):
         r = subprocess.run([sys.executable, "-I", "-B", "-c", code, src], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.stdout.strip(), "0", r.stderr)
 
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_programs_started_by_a_background_run_get_their_own_priorities(self):
+        import subprocess
+        src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+        report = ("import ctypes; h = ctypes.c_void_p(-1); io = ctypes.c_ulong(9); mem = ctypes.c_ulong(9); "
+                  "ctypes.windll.ntdll.NtQueryInformationProcess(h, 33, ctypes.byref(io), 4, None); "
+                  "ctypes.windll.kernel32.GetProcessInformation(h, 0, ctypes.byref(mem), 4); "
+                  "print(io.value, mem.value)")
+        code = ("import sys, subprocess; sys.path.insert(0, sys.argv[1]); from framemedic import proc; "
+                "proc.lower_own_priority(); "
+                "p = subprocess.Popen([sys.executable, '-I', '-c', sys.argv[2]], stdout=subprocess.PIPE, text=True); "
+                "proc.set_priorities(p); print('window', p.communicate()[0].strip()); "
+                "rc, out, err, _ = proc.run_tool([sys.executable, '-I', '-c', sys.argv[2]], 30); "
+                "print('tool', out.strip()); proc.set_priorities(); "
+                "q = subprocess.Popen([sys.executable, '-I', '-c', sys.argv[2]], stdout=subprocess.PIPE, text=True); "
+                "print('after reset', q.communicate()[0].strip())")
+        r = subprocess.run([sys.executable, "-I", "-B", "-c", code, src, report], capture_output=True, text=True,
+                           timeout=120)
+        lines = dict(line.split(" ", 1) if not line.startswith("after") else ("after", line[len("after reset "):])
+                     for line in r.stdout.strip().splitlines())
+        self.assertEqual(lines.get("window"), "2 5", r.stdout + r.stderr)    # normal disk and memory priority
+        self.assertEqual(lines.get("tool"), "1 5", r.stdout + r.stderr)      # a check's tool: low disk priority
+        self.assertEqual(lines.get("after"), "2 5", r.stdout + r.stderr)     # (the window resets itself at start)
+
     def test_no_end_time_means_background(self):
         from framemedic import active_hours
         self.assertTrue(active_hours.in_window(dt.datetime.now(), "01:00", ""))   # (the whole day: so not used)
@@ -118,6 +142,16 @@ class TestInAScan(_HomeCase):
             con.execute("UPDATE files SET hash=NULL, hash_status=NULL")       # (for the second round)
             con.commit()
             con.close()
+
+    def test_no_end_time_reads_in_the_background(self):
+        s = settings.load()
+        s["schedule"].update(start_at="00:00", end_at="")
+        settings.save(s)
+        seen = []
+        checks.fingerprint = fake_fp(seen)
+        engine.run(engine.Context(settings.load()), respect_hours=False)
+        self.assertTrue(seen)
+        self.assertEqual({bg for _p, bg in seen}, {True})
 
     def test_checksums_wait_for_plex_like_deep_checks(self):
         checks.fingerprint = fake_fp([])
