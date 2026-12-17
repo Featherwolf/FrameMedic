@@ -986,7 +986,7 @@ class Tdarr:
         norm = norm[:2] + re.sub(r"/{2,}", "/", norm[2:])          # (doubled slashes; a share's // kept)
         if "/../" in norm + "/" or "/./" in norm + "/":            # (".." resolved before any mapping)
             import posixpath
-            head = "//" if norm.startswith("//") else ""
+            head = "//" if norm.startswith("//") else (norm[:2] if re.match(r"^[A-Za-z]:", norm) else "")
             norm = head + posixpath.normpath(norm[len(head):])
         for t, loc in self._longest_first(0):
             tn = t.replace("\\", "/").rstrip("/")

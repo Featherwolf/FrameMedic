@@ -3724,7 +3724,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             from . import reports
             stats["report"] = reports.write_latest(con, ctx)
             notify_run(con, ctx, stats, rec.t0)
-            if status == "completed":                   # (never after a stop: the next run may be waiting)
+            if status != "stopped":                      # (never after a stop: the next run may be waiting)
                 note_tdarr_flows(con, ctx, stats["new_corrupt"])
             log.info("=== run %s after %.1f min: quick %d, deep %d, new corrupt %d, new suspect %d%s%s ===",
                      status, stats["minutes"], stats["probed"], stats["deep_checked"], len(stats["new_corrupt"]),

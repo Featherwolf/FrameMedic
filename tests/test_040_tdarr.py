@@ -49,6 +49,7 @@ class TestTheClient(unittest.TestCase):
         self.assertEqual(w.to_server("W:\\TV\\Show\\a.mkv"), "V:/TV/Show/a.mkv")
         two = clients.Tdarr("http://tdarr.invalid", "", [("/media/tv", "V:\\TV"), ("/media/movies", "M:\\Movies")])
         self.assertEqual(two.to_local("/media/tv/../movies/x.mkv"), "M:\\Movies\\x.mkv")
+        self.assertEqual(clients.Tdarr("http://tdarr.invalid").to_local("V:/TV/../x.mkv"), "V:\\x.mkv")
 
     def test_its_key_only_in_a_header_and_only_when_set(self):
         with mock.patch.object(clients, "http_json", return_value={}) as h:
