@@ -3,10 +3,11 @@
 ## 0.4.1
 
 **Changed**
-- Each kind of run only does the work it needs before checking. **New files only** no longer checks drive health,
-  asks Plex/Jellyfin/Emby which files they couldn't read, or takes re-checks you asked for or broken files found
-  earlier: those wait for a full scan (files marked *Replace on next run* are still replaced). Checksums only no
-  longer asks media servers or Sonarr/Radarr; deep checks only doesn't ask Sonarr/Radarr for runtimes.
+- Each kind of run only does the work it needs before checking. **New files only** no longer asks Plex/Jellyfin/Emby
+  which files they couldn't read, takes re-checks you asked for, or replaces broken files that aren't new (files
+  marked *Replace on next run* still are); it checks drive health only before replacing, if the last check is over
+  a day old. Checksums only no longer asks media servers, or Sonarr/Radarr for runtimes; deep checks only doesn't
+  ask for runtimes.
 
 ## 0.4.0
 

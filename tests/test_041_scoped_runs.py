@@ -33,9 +33,11 @@ class TestWhatEachRunDoesFirst(_HomeCase):
         checks.fingerprint = _fake_fp
         self.addCleanup(setattr, checks, "fingerprint", self._fp)
 
-    def _run(self, only, smart_on=False):
+    def _run(self, only, smart_on=False, mode=None):
         s = settings.load()
         s["smart"]["enabled"] = smart_on
+        if mode:
+            s["mode"] = mode
         settings.save(s)
         with mock.patch.object(engine, "sync_plex", return_value=0) as plex, \
                 mock.patch.object(engine, "sync_runtimes", return_value=0) as rt, \
@@ -53,22 +55,39 @@ class TestWhatEachRunDoesFirst(_HomeCase):
         self.assertEqual(st["only"], "newfiles")
 
     def test_new_files_only_leaves_flagged_and_re_check_files_for_a_full_scan(self):
+        self._run("full")                                            # everything checked once
+        self.probed.clear()
         con = store.connect()
-        engine.sync_inventory(con, engine.Context(settings.load()))
         flagged, asked = store.key_of(self.files[5]), store.key_of(self.files[6])
+        con.execute("UPDATE files SET probe_status=NULL WHERE pkey=?", (flagged,))   # (as Plex-flagged files are)
         con.execute("UPDATE files SET plex_flag='Plex could not read it' WHERE pkey=?", (flagged,))
         con.execute("UPDATE files SET queued='recheck' WHERE pkey=?", (asked,))
         con.commit()
         con.close()
         self._run("newfiles")
-        self.assertEqual(sorted(self.probed), sorted(self.files[:2]))
+        self.assertEqual(self.probed, [])            # (the new files were checked already; nothing else is new)
         con = store.connect()
         self.assertEqual(con.execute("SELECT queued FROM files WHERE pkey=?", (asked,)).fetchone()[0], "recheck")
         con.close()
         self.probed.clear()
         self._run("full")                                            # the next full scan takes them
-        self.assertIn(self.files[5], self.probed)
-        self.assertIn(self.files[6], self.probed)
+        self.assertEqual(sorted(self.probed), sorted(self.files[5:7]))
+        con = store.connect()
+        self.assertIsNone(con.execute("SELECT queued FROM files WHERE pkey=?", (asked,)).fetchone()[0])
+        con.close()
+
+    def test_new_files_only_checks_drives_before_replacing_only_when_the_last_check_is_old(self):
+        st, plex, rt, drives = self._run("newfiles", smart_on=True, mode="replace")
+        drives.assert_called_once()                                  # (never checked)
+        con = store.connect()
+        con.execute("INSERT INTO drive_health(at,disk,model,serial,status,detail) VALUES(?,?,?,?,?,?)",
+                    (time.time() - 3600, "0", "m", "s", "ok", "fine"))
+        con.commit()
+        con.close()
+        st, plex, rt, drives = self._run("newfiles", smart_on=True, mode="replace")
+        drives.assert_not_called()                                   # (checked an hour ago)
+        st, plex, rt, drives = self._run("newfiles", smart_on=True, mode="report")
+        drives.assert_not_called()                                   # (nothing is replaced)
 
     def test_a_full_scan_still_does_everything(self):
         st, plex, rt, drives = self._run("full", smart_on=True)
@@ -133,6 +152,11 @@ class TestNewFilesOnlyReplacesNewFiles(_HomeCase):
         new_only = {o.get("path") for o in engine.plan_replacements(con, ctx, act=False,
                                                                      new_since=time.time() - 7 * 86400)}
         self.assertEqual(new_only & set(self.files[:3]), {self.files[0], self.files[2]})   # not the old one
+        with mock.patch.object(engine, "_save_health_waits") as saved:
+            engine.plan_replacements(con, ctx, act=True, limit=0, new_since=time.time() - 7 * 86400)
+            saved.assert_not_called()                # (the Dashboard keeps the full scan's waits)
+            engine.plan_replacements(con, ctx, act=True, limit=0)
+            saved.assert_called_once()
         con.close()
 
 

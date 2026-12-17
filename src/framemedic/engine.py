@@ -1155,6 +1155,15 @@ def _move_held(src: str, dst: str, expect_qid: str | None = None, expect: tuple 
                 h.close()
 
 
+def _drives_checked_ago(con) -> float:
+    """Seconds since the last saved drive check (never: infinity)."""
+    try:
+        row = con.execute("SELECT MAX(at) FROM drive_health").fetchone()
+    except Exception:                        # noqa: BLE001 - (can't tell: check again)
+        return float("inf")
+    return now() - row[0] if row and row[0] else float("inf")
+
+
 def _failing_drive(con, ctx) -> list:
     """Disks reported failing (the last saved scan and this run's), when replacements pause for them."""
     sc = ctx.cfg.get("smart") or {}
@@ -2199,8 +2208,8 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     try:
         return _plan_replacements(con, ctx, act, limit, budget, new_since)
     finally:
-        if act:                           # the latest Auto-replace run's waits, for the Dashboard (none: cleared)
-            _save_health_waits(ctx.health_waiting)
+        if act and new_since is None:     # the latest Auto-replace scan's waits, for the Dashboard (none: cleared;
+            _save_health_waits(ctx.health_waiting)    # a New files only run sees only some files: kept as they were)
 
 
 def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
@@ -3651,12 +3660,14 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                 outer_progress(phase, done, total, current)
             ctx.progress = progress
             newfiles = only == "newfiles"
-            # Each task before the checks only when this kind of run needs it. New files only: no drive check
-            # (replacements still pause for a disk the last check found failing), no media-server flags, no
-            # re-check requests or earlier findings: those wait for a scan of the whole library.
+            # Each task before the checks only when this kind of run needs it. New files only: no media-server
+            # flags, re-check requests or earlier findings (those wait for a scan of the whole library), and a
+            # drive check only before replacing if the last one is over a day old (replacements always pause for
+            # a disk the last check found failing).
             new_since = now() - 86400 * ctx.cfg["checks"]["new_file_days"] if newfiles else None
             checks_quick = kinds is None or "probe" in kinds
-            if ctx.cfg["smart"].get("enabled") and not newfiles:
+            if ctx.cfg["smart"].get("enabled") and (not newfiles or (mode == "replace" and _drives_checked_ago(con)
+                                                                     > 86400)):
                 ctx.progress("drives", 0, 0, "Checking drive health")
                 try:
                     disks, saved = smart.check_and_record(con, ctx.tools.get("smartctl", ""))
@@ -3735,8 +3746,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                     outcomes.append({"outcome": "braked", "note": f"Sonarr/Radarr error: {e}"})
             stats["outcomes"] = outcomes
             stats["deleted_by_you"] = stats.get("deleted_by_you", 0) + delete_requested(con, ctx)["deleted"]
-            if not budget.expired() and (not newfiles or stats["new_corrupt"]
-                                         or any(o.get("attempted") for o in outcomes)):
+            if not budget.expired():
                 try:
                     stats["tagged"] = sync_broken_tags(con, ctx, budget)
                 except Exception as e:                 # (a tag is never worth a failed scan)

@@ -112,7 +112,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   a bubble for its name and details, or press the arrow to see the full list, with each connection's
   library folders.
 - **Run what you need.** Run now offers a full scan, new files only (new and changed files, then their
-  replacements; the backlog, re-checks you asked for and files your media server flagged wait for a full scan), quick checks only, deep checks only, checksums only, or a sample of random
+  replacements; the rest waits for a full scan), quick checks only, deep checks only, checksums only, or a sample of random
   files. New files are those changed within *A file counts as new for* (days).
 - **Act on many files at once.** Tick files on the Files page; a *Scheduled* column shows what's
   queued for them, and nothing can be queued twice. *Replaced by* shows who gets a new copy of a broken
@@ -206,9 +206,9 @@ language tracks.
 ## What gets checked first
 
 Every file gets the quick check before any deep check starts. Files you asked to re-check, then new or
-changed files, always go first. A file deep-checked from 0.4.0 on and renamed or moved on its drive (the same
-file: its ID, size, time and fingerprint) keeps its results instead of counting as new (Settings > Checks); a
-copy doesn't. When more than a fifth of the files (and over 500) seem to vanish at once, nothing is forgotten or
+changed files, always go first (New files only takes just the new and changed ones). A file deep-checked
+from 0.4.0 on and renamed or moved on its drive (the same file: its ID, size, time and fingerprint) keeps
+its results instead of counting as new (Settings > Checks); a copy doesn't. When more than a fifth of the files (and over 500) seem to vanish at once, nothing is forgotten or
 carried over that scan. The deep checks then follow the warning signs the quick checks found, in
 the order set in **Settings > Checks > Deep-check order** (top first; drag to reorder). A file with a
 higher sign always comes before one without it. The default order:
