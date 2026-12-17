@@ -98,7 +98,7 @@ class ServiceCard(FormCard):
             return False
         key = self.key.text().strip()
         state = self._state(url)
-        drop_old = self.kind in KEY_OPTIONAL and not key and state in ("moved", "unconfirmed")
+        drop_old = self.kind in KEY_OPTIONAL and self.on.isChecked() and not key and state in ("moved", "unconfirmed")
         if self.on.isChecked() and not key and state != "ok" and not (self.kind in KEY_OPTIONAL and state == "missing") \
                 and not drop_old:
             self.status.setText("Enter the API key (again, if the address changed).")
@@ -130,7 +130,8 @@ class ServiceCard(FormCard):
         settings_mod.save(s)
         self._dirty = False
         self.reload(s, force=True)
-        self.status.setText("Saved.")
+        self.status.setText("Saved." + (" The key saved for its old address was removed: enter it again if "
+                                        "Tdarr's sign-in is on." if drop_old else ""))
         self.saved.emit()
         return True
 

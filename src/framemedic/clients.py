@@ -984,6 +984,10 @@ class Tdarr:
             return None
         norm = p.replace("\\", "/")
         norm = norm[:2] + re.sub(r"/{2,}", "/", norm[2:])          # (doubled slashes; a share's // kept)
+        if "/../" in norm + "/" or "/./" in norm + "/":            # (".." resolved before any mapping)
+            import posixpath
+            head = "//" if norm.startswith("//") else ""
+            norm = head + posixpath.normpath(norm[len(head):])
         for t, loc in self._longest_first(0):
             tn = t.replace("\\", "/").rstrip("/")
             posix = tn.startswith("/") and not tn.startswith("//")       # (a Linux path: case matters)
@@ -1004,8 +1008,9 @@ class Tdarr:
             lk = key_of(loc).rstrip(os.sep)
             if k.rstrip(os.sep) == lk or k.startswith(lk + os.sep):
                 rest = [x for x in ln[len(os.path.normpath(loc).rstrip("\\")):].split("\\") if x]
-                sep = "\\" if t.startswith("\\\\") else "/"
-                return sep.join([t.rstrip("\\/")] + rest)
+                if t.startswith("\\\\"):
+                    return "\\".join([t.rstrip("\\/")] + rest)
+                return "/".join([t.replace("\\", "/").rstrip("/")] + rest)      # (as Tdarr writes paths)
         if re.match(r"^[A-Za-z]:\\", ln):
             return ln.replace("\\", "/")
         return ln if ln.startswith("\\\\") else None

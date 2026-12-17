@@ -744,6 +744,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                   "bytes_hashed": 0})
     newcut = now() - 86400 * c["new_file_days"]
     agecut = now() - 60 * c["min_file_age_minutes"]
+    tdarr_held: set = set()                  # files Tdarr had open this run (stats get only their number)
     recheck = _recheck_clause(cfg)
     s_where, s_params = "", []
     if sample is not None:
@@ -836,7 +837,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     if not r or not os.path.exists(r["path"]):
                         continue
                     if key_of(r["path"]) in tdarr_busy(ctx):      # Tdarr has it open: checked when it's done
-                        stats["tdarr_busy"] = stats.get("tdarr_busy", 0) + 1
+                        tdarr_held.add(k)                          # (each file once, whatever the check)
+                        stats["tdarr_busy"] = len(tdarr_held)
                         continue
                     if task == "probe":
                         fut = pool.submit(checks.probe, cfg, r["path"])
@@ -3722,7 +3724,8 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             from . import reports
             stats["report"] = reports.write_latest(con, ctx)
             notify_run(con, ctx, stats, rec.t0)
-            note_tdarr_flows(con, ctx, stats["new_corrupt"])
+            if status == "completed":                   # (never after a stop: the next run may be waiting)
+                note_tdarr_flows(con, ctx, stats["new_corrupt"])
             log.info("=== run %s after %.1f min: quick %d, deep %d, new corrupt %d, new suspect %d%s%s ===",
                      status, stats["minutes"], stats["probed"], stats["deep_checked"], len(stats["new_corrupt"]),
                      len(stats["new_suspect"]), (f"; {stats['abandoned']} unfinished check(s) left for next time"
@@ -3946,7 +3949,8 @@ def run_new_imports(ctx: Context, paths_: list[str]) -> dict:
             stats["minutes"] = round((now() - rec.t0) / 60, 1)
             stats["status"], stats["resume_at"] = status, None
             rec.finish(stats, status, "stopped" if status == "stopped" else "", None)
-            note_tdarr_flows(con, ctx, stats["new_corrupt"])
+            if status == "completed":
+                note_tdarr_flows(con, ctx, stats["new_corrupt"])
             log.info("=== new downloads %s: quick %d, deep %d, new corrupt %d%s ===", status, stats["probed"],
                      stats["deep_checked"], len(stats["new_corrupt"]),
                      f"; {stats['tdarr_busy']} file(s) Tdarr is working on left for later"
