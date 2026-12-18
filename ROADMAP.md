@@ -28,6 +28,7 @@ Music libraries get the same care as video.
 
 - Damage inside the audio, cut-off files and zero-filled holes in FLAC, MP3, AAC, Opus and more
 - FLAC's built-in checksum verified, where the file has one
+- Audiobooks too (M4B and MP3), for Audiobookshelf and similar libraries
 - 💡 Replacement through Lidarr, the same safe way as Sonarr/Radarr
 
 ### 🔜 Photo checking
@@ -52,5 +53,19 @@ For photo libraries and backups.
 - Files whose audio isn't in the language you want, such as a dubbed release grabbed instead of the original
 - Tracks labelled with the wrong language, found from a short sample of the audio instead of the label
 - Replacement through Sonarr/Radarr, the same safe way as broken files
+
+### 💡 Subtitle checking
+
+- Subtitle files that are empty, broken or badly out of sync
+- Subtitles in the wrong language
+- A new search through Bazarr when one is found
+
+### 💡 Audio/video sync drift
+
+- Files where the sound slowly drifts away from the picture, which players don't report
+
+### 💡 Fake quality
+
+- Files labelled 1080p or 4K that are really upscaled from a lower resolution
 
 Something missing? [Suggest it](https://github.com/Featherwolf/FrameMedic/issues).
