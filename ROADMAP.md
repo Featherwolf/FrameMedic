@@ -45,4 +45,12 @@ For photo libraries and backups.
 - You choose what to keep. Duplicates are never deleted automatically: they're quarantined first, like
   everything else FrameMedic removes
 
+## Later
+
+### 💡 Wrong-language audio
+
+- Files whose audio isn't in the language you want, such as a dubbed release grabbed instead of the original
+- Tracks labelled with the wrong language, found from a short sample of the audio instead of the label
+- Replacement through Sonarr/Radarr, the same safe way as broken files
+
 Something missing? [Suggest it](https://github.com/Featherwolf/FrameMedic/issues).
