@@ -22,6 +22,7 @@
   <a href="#how-it-compares">How it compares</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="docs/GUIDE.md">User guide</a> ·
+  <a href="ROADMAP.md">Roadmap</a> ·
   <a href="#faq">FAQ</a>
 </p>
 
@@ -205,6 +206,7 @@ Audio slightly out of sync, poor-quality or fake upscaled releases, and wrong la
 
 - 📖 **[User guide](docs/GUIDE.md):** features in full, the command line, updates and rolling back,
   where things are kept, uninstalling.
+- 🗺️ **[Roadmap](ROADMAP.md):** Linux and Docker, audio and photo checking, finding duplicates.
 - 🛠️ **[Build from source](docs/GUIDE.md#build-from-source)**.
 - 🐞 **[Issues](https://github.com/Featherwolf/FrameMedic/issues):** bug reports and ideas.
 - ⭐ **Star the repo** to help other media collectors find it.
