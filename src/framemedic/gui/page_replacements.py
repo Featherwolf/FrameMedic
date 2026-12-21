@@ -27,7 +27,7 @@ FILTERS = [("Open (in progress + attention)", ("pending", "in_progress", "replac
            ("Everything", None)]
 
 
-Q_COLS = ["", "#", "Item", "Replacement", "Quarantined", "Size", "Moved to"]
+Q_COLS = ["", "#", "Item", "Replacement", "Deleted", "Quarantined", "Size", "Moved to"]
 REPLACEMENT_STATE = {"pending": "not downloaded yet", "replaced": "downloaded, waiting for its check",
                      "verified": "checked OK", "superseded": "was bad too", "needs_attention": "needs attention",
                      "held": "none (held)", "failed": "failed"}
@@ -132,7 +132,7 @@ class ReplacementsPage(QWidget):
         self.q = QTableWidget(0, len(Q_COLS))
         self.q.setHorizontalHeaderLabels(Q_COLS)
         from .tables import setup_table
-        setup_table(self.q, "quarantine_v2", defaults={0: 36, 1: 50, 2: 260, 3: 210, 4: 130, 5: 80})
+        setup_table(self.q, "quarantine_v3", defaults={0: 36, 1: 50, 2: 240, 3: 190, 4: 320, 5: 130, 6: 80})
         self.q.itemChanged.connect(self._q_ticked)
         c.add(self.q, 1)
         row = QHBoxLayout()
@@ -230,6 +230,15 @@ class ReplacementsPage(QWidget):
                 self.acts.setItem(i, j, it)
         q = engine.quarantine_list(con)
         self.q_rows = {x["id"]: x for x in q}
+        try:
+            cfg = self.get_ctx().cfg
+        except Exception:                          # noqa: BLE001 - (settings unreadable: the defaults' wording)
+            from .. import settings as settings_mod
+            cfg = settings_mod.DEFAULTS
+        try:
+            brake = bool(engine.brake_message())
+        except OSError:
+            brake = False
         self.ticked &= set(self.q_rows)              # ticks survive a refresh; gone rows drop out
         self.q.blockSignals(True)
         self.q.setRowCount(0)
@@ -243,15 +252,17 @@ class ReplacementsPage(QWidget):
             tick.setData(Qt.UserRole, x["id"])
             self.q.setItem(i, 0, tick)
             state = self._replacement_cell(x)
-            for j, v in enumerate([str(x["id"]), x["label"] or os.path.basename(x["path"]), state, fmt_ts(x["created"]),
-                                   human_size(x["size"]), x["quarantine_path"]], start=1):
+            when = engine.deletion_outlook(x, cfg, brake=brake)
+            for j, v in enumerate([str(x["id"]), x["label"] or os.path.basename(x["path"]), state, when,
+                                   fmt_ts(x["created"]), human_size(x["size"]), x["quarantine_path"]], start=1):
                 it = QTableWidgetItem(v)
-                it.setToolTip(plain_tip(v))
+                it.setToolTip(plain_tip(v + ("\n\n" + engine.OUTLOOK_TIP if j == 4 else "")))
                 self.q.setItem(i, j, it)
         self.q.blockSignals(False)
         self._q_update()
-        self.qinfo.setText(f"{len(q)} files, {human_size(sum(x['size'] for x in q))}. Restore puts a file back where "
-                           "it was; Ready to delete removes it for good now instead of after the quarantine period.")
+        self.qinfo.setText(f"{len(q)} files, {human_size(sum(x['size'] for x in q))}. Deleted says when each is "
+                           "deleted, or why it isn't. Restore puts a file back where it was; Ready to delete removes "
+                           "it for good now instead of after the quarantine period.")
 
     # ---- how each replacement's download is getting on (read in the background by the window)
     def _status_cell(self, a) -> str:
@@ -265,7 +276,7 @@ class ReplacementsPage(QWidget):
         state = REPLACEMENT_STATE.get(x["status"], x["status"])
         if x["status"] == "pending" and self.progress.get(x["id"]):
             return self.progress[x["id"]]
-        if wait_shown(x):
+        if wait_shown(x) and x.get("wait_kind") != "kept":     # (why it's kept is in the Deleted column)
             state = ("downloaded" if x["status"] == "replaced" else state) + ". " + x["wait_reason"]
         return state
 

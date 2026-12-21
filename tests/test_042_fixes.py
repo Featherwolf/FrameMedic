@@ -220,5 +220,221 @@ class TestDeletionTiming(_Rules):
         self.assertEqual(self._row()["status"], "purged")
 
 
+
+class _Followed(_Rules):
+    """A replacement started by FrameMedic, then whatever file Sonarr/Radarr ends up with."""
+
+    def setUp(self):
+        super().setUp()
+        self.ctx.cfg["replace"]["quarantine_days"] = 5
+        self.confirm(CORRUPT)
+        self.plan()
+        self.a = self.con.execute("SELECT * FROM actions").fetchone()
+
+    def _file(self, name, data=b"y" * 2000):
+        p = os.path.join(os.path.dirname(self.a["path"]), name)
+        with open(p, "wb") as fh:
+            fh.write(data)
+        return p
+
+    def _checked_ok(self, p):
+        """A deep check of `p` made here, after its arrival, that passed."""
+        self.con.execute("DELETE FROM files WHERE pkey=?", (key_of(p),))
+        self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
+                         "VALUES(?,?,?,?,?,'ok','ok',?,'ok')", (key_of(p), p, self.lib, os.path.getsize(p),
+                                                                 os.path.getmtime(p), time.time() + 1))
+        _testenv.mark_checked_here(self.con)
+        self.con.commit()
+
+    def _row(self):
+        return self.con.execute("SELECT * FROM actions WHERE id=?", (self.a["id"],)).fetchone()
+
+    def _follow(self, **kw):
+        return engine.follow_up_actions(self.con, self.ctx, **kw)
+
+
+class TestAReplacementYouPickedYourself(_Followed):
+    def test_one_that_arrives_after_the_timeout_is_still_followed(self):
+        self.con.execute("UPDATE actions SET created=0")              # long past the timeout
+        self.con.commit()
+        self._follow()
+        self.assertEqual(self._row()["status"], "needs_attention")
+        new = self._file("Show - picked.mkv")                       # you grab one yourself, days later
+        self.arr.listed = new
+        self._follow()
+        r = self._row()
+        self.assertEqual((r["status"], r["new_path"]), ("replaced", new))
+        self.assertIn("after the timeout", r["note"])
+        self._checked_ok(new)
+        self._follow()
+        self.assertEqual(self._row()["status"], "verified")
+
+    def test_a_swap_before_its_check_is_followed(self):
+        first = self._file("Show - first.mkv")
+        self.arr.listed = first
+        self._follow()
+        self.assertEqual(self._row()["new_path"], first)
+        os.remove(first)                                              # the wrong thing: you pick another
+        second = self._file("Show - second.mkv")
+        self.arr.listed = second
+        self._follow()
+        r = self._row()
+        self.assertEqual((r["status"], r["new_path"]), ("replaced", second))
+        self.assertIn("different file", r["note"])
+        self._checked_ok(second)
+        self._follow()
+        self.assertEqual(self._row()["status"], "verified")
+
+    def test_a_swap_after_a_failed_check_is_followed(self):
+        first = self._file("Show - first.mkv")
+        self.arr.listed = first
+        self._follow()
+        self.con.execute("UPDATE actions SET status='needs_attention' WHERE id=?", (self.a["id"],))   # failed too
+        self.con.commit()
+        second = self._file("Show - second.mkv")
+        self.arr.listed = second
+        self._follow()
+        self.assertEqual((self._row()["status"], self._row()["new_path"]), ("replaced", second))
+
+    def test_a_swap_after_it_passed_restarts_the_period_and_keeps_the_original(self):
+        first = self._file("Show - first.mkv")
+        self.arr.listed = first
+        self._follow()
+        self._checked_ok(first)
+        self._follow()
+        self.assertEqual(self._row()["status"], "verified")
+        self.con.execute("UPDATE actions SET verified_at=?", (time.time() - 30 * DAY,))   # due long ago
+        self.con.commit()
+        second = self._file("Show - second.mkv", b"z" * 3000)        # you swapped it for another release
+        self.arr.listed = second
+        self._follow()
+        r = self._row()
+        self.assertEqual((r["status"], r["new_path"], r["verified_at"]), ("replaced", second, None))
+        self.assertTrue(os.path.exists(self.a["quarantine_path"]))  # never deleted on the first file's check
+        self._checked_ok(second)
+        self._follow()
+        r = self._row()
+        self.assertEqual(r["status"], "verified")
+        self.assertGreater(r["verified_at"], time.time() - 60)       # the period starts again
+        self._follow()
+        self.assertTrue(os.path.exists(self.a["quarantine_path"]))
+
+    def test_the_same_file_in_other_letter_case_isnt_a_swap(self):
+        first = self._file("Show - first.mkv")
+        self.arr.listed = first
+        self._follow()
+        self.arr.listed = first.upper()
+        self._follow()
+        self.assertEqual(self._row()["new_path"], first)
+
+    def test_a_file_outside_your_library_isnt_followed(self):
+        first = self._file("Show - first.mkv")
+        self.arr.listed = first
+        self._follow()
+        self.arr.listed = r"Z:\\elsewhere\\Show.mkv"
+        self._follow()
+        self.assertEqual(self._row()["new_path"], first)
+
+
+class TestKeptReasons(_Followed):
+    def _due(self):
+        first = self._file("Show - first.mkv")
+        self.arr.listed = first
+        self._follow()
+        self._checked_ok(first)
+        self._follow()
+        self.con.execute("UPDATE actions SET verified_at=?", (time.time() - 30 * DAY,))
+        self.con.commit()
+
+    def test_a_kept_reason_stays_with_its_time_over_several_scans(self):
+        self._due()
+        q = self.a["quarantine_path"]
+        os.rename(q, q + ".away")
+        seen = []
+        for _ in range(3):
+            self._follow()
+            r = self._row()
+            seen.append((r["wait_kind"], r["wait_since"]))
+        self.assertEqual([k for k, _t in seen], ["kept"] * 3)
+        self.assertEqual(len({t for _k, t in seen}), 1)               # its time isn't reset each scan
+        os.rename(q + ".away", q)
+        self._follow()
+        self.assertEqual(self._row()["status"], "purged")
+
+    def test_an_earlier_versions_original_still_follows_its_replacement(self):
+        self._due()
+        self.con.execute("UPDATE actions SET quarantine_qid=NULL")
+        self.con.commit()
+        os.remove(self._row()["new_path"])                            # the replacement is gone
+        self.con.execute("DELETE FROM files WHERE pkey=?", (key_of(self._row()["new_path"]),))
+        self.con.commit()
+        self.arr.listed = None
+        self._follow()
+        r = self._row()
+        self.assertEqual(r["status"], "needs_attention")
+        self.assertTrue(os.path.exists(self.a["quarantine_path"]))
+
+
+class TestDeletionOutlook(unittest.TestCase):
+    CFG = {"mode": "replace", "replace": {"quarantine_days": 5}}
+
+    def _a(self, **kw):
+        a = {"status": "verified", "delete_requested": None, "imported": None, "item_ids": "[1]",
+             "quarantine_qid": "q", "verified_at": 1000.0, "wait_kind": None, "wait_reason": None}
+        a.update(kw)
+        return a
+
+    def _say(self, at, cfg=None, brake=False, **kw):
+        return engine.deletion_outlook(self._a(**kw), cfg or self.CFG, at=at, brake=brake)
+
+    def test_counts_down_then_is_due(self):
+        self.assertTrue(self._say(1000 + 2 * DAY).startswith("In 3 days ("))
+        self.assertTrue(self._say(1000 + 5 * DAY - 3 * 3600).startswith("In 3 hours ("))
+        self.assertTrue(self._say(1000 + 5 * DAY - 600).startswith("In 10 minutes ("))
+        self.assertEqual(self._say(1000 + 6 * DAY), "Now: at the next Auto-replace scan")
+
+    def test_says_why_not(self):
+        t = 1000 + 9 * DAY
+        self.assertIn("Report only", self._say(t, cfg={"mode": "report", "replace": {"quarantine_days": 5}}))
+        self.assertIn("safety brake", self._say(t, brake=True))
+        self.assertIn("before 0.2.0", self._say(t, quarantine_qid=None))
+        self.assertIn("several episodes", self._say(t, item_ids="[1, 2]"))
+        self.assertIn("no Sonarr/Radarr", self._say(t, status="held"))
+        self.assertIn("imported", self._say(t, imported=1))
+        self.assertIn("Ready to delete", self._say(t, delete_requested=5.0))
+        self.assertEqual(self._say(t, wait_kind="kept", wait_reason="Kept for now: x."), "Kept for now: x")
+        self.assertIn("after its replacement downloads", self._say(t, status="pending", verified_at=None))
+        self.assertIn("5 days after the new copy passes", self._say(t, status="replaced", verified_at=None))
+        self.assertIn("attention", self._say(t, status="needs_attention"))
+
+    def test_the_replacements_page_has_the_column(self):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("PySide6 not installed")
+        from framemedic.gui import page_replacements
+        self.assertEqual(page_replacements.Q_COLS[4], "Deleted")
+        self.assertTrue(QApplication)
+
+
+class TestNewDownloadsNeverGoBack(TestStagesSeenInRealRuns):
+    def test_an_old_known_file_in_a_new_downloads_run(self):
+        self._run("full")                                             # everything checked: files[5] is old
+        self.seen.clear()
+        con = engine.store.connect()
+        con.execute("UPDATE files SET probe_status=NULL, deep_status=NULL WHERE pkey=?", (key_of(self.files[5]),))
+        con.commit()
+        con.close()
+        ctx = engine.Context(settings.load())
+        recent = time.time() - 2 * DAY
+        os.utime(self.files[0], (recent, recent - 5))                # (a new one too)
+        with mock.patch.object(engine, "sync_runtimes", return_value=0):
+            engine.run_new_imports(ctx, [self.files[0], self.files[5]])
+        order = ["prep", "quick", "deep", "sums", "finish"]
+        idx = [order.index(st) for st, _sub, _l in self._check_steps()]
+        self.assertTrue(idx)
+        self.assertEqual(idx, sorted(idx))
+
+
 if __name__ == "__main__":
     unittest.main()

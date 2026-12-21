@@ -2,7 +2,15 @@
 
 ## 0.4.2
 
+**New**
+- Replacements › Quarantine has a **Deleted** column: when each original will be deleted ("In 3 days (…)"), or
+  why it won't be.
+
 **Fixed**
+- A replacement you picked yourself is followed. If a download times out and you grab one later, or you swap the
+  new copy for another file in Sonarr/Radarr (before or after its check), FrameMedic checks the file Sonarr/Radarr
+  has now, and the quarantine period starts again once it passes. Before, the original could stay in quarantine
+  for good.
 - The scan panel shows the stage the scan is really in. New files only and new-download checks go through Quick
   checks, Deep checks and Checksums; a full scan says which check its new files are on ("New and flagged files:
   checksums").

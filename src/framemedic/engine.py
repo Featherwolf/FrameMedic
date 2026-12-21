@@ -800,8 +800,10 @@ def risk_order(con, pkeys: list[str], mtimes: dict[str, float] | None = None, or
 
 def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = None,
                record: RunRecord | None = None, stats: dict | None = None, quick_only: bool = False,
-               kinds: set | None = None, new_only: bool = False) -> dict:
-    """Quick + deep checks in priority order until done or the budget expires.
+               kinds: set | None = None, new_only: bool = False, by_stage: bool = False) -> dict:
+    """Quick + deep checks in priority order until done or the budget expires. by_stage: every quick check first,
+    then every deep check, then checksums (a run with no stage of its own for new files, so it never goes back
+    to an earlier stage).
 
     When the budget expires no new checks start; in-flight ones get `grace_minutes` to finish, then
     they're abandoned (their files stay unchecked and are picked up first next time). A file is only
@@ -897,6 +899,9 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         phases = [p for p in phases if p[0] in kinds]
     if new_only:                                 # New files only: the new and changed files, none of the backlog
         phases = [p for p in phases if p[2]]
+    if by_stage:
+        order = {"probe": 0, "deep": 1, "hash": 2, "verify": 2}
+        phases.sort(key=lambda p: order[p[0]])   # (stable: new files still before the rest in each)
     sched = ctx.settings.get("schedule") or {}
 
     def in_active_hours() -> bool:
@@ -1481,6 +1486,47 @@ def _root_label(root: str) -> str:
     return "a library folder (check its path under Connections)" if shares_saved_key(root) else root
 
 
+def _other_current_file(ctx, a) -> str | None:
+    """The file Sonarr/Radarr has for this item now, when it's a different one from the replacement FrameMedic is
+    following (a download you picked yourself, or an upgrade) and it's really in your library; else None (also
+    when they can't be asked: nothing is decided on a guess)."""
+    arr = ctx.arrs.get(a["service"]) if a["service"] else None
+    if not arr or not hasattr(arr, "current_file"):
+        return None
+    try:
+        cur = arr.current_file(a["parent_id"], json.loads(a["item_ids"] or "[]"))
+    except Exception:                 # noqa: BLE001 - can't ask: nothing changes
+        return None
+    if not cur or not isinstance(cur, str):
+        return None
+    cur = os.path.normpath(cur)
+    # (a difference only in letter case isn't taken for another file here; deleting still needs the exact path)
+    if a["new_path"] and os.path.normcase(cur) == os.path.normcase(os.path.normpath(a["new_path"])):
+        return None
+    if not _in_library(ctx, cur) or _shares_key(cur):
+        return None
+    return cur
+
+
+def _arrive(con, a, p: str, note: str = "") -> None:
+    """The item's file is now `p`: it's the replacement being followed. It must pass a check of its own made after
+    now, and any earlier verification (of another file) no longer counts, so the quarantine period starts again
+    once it passes."""
+    con.execute("UPDATE actions SET status='replaced', new_path=?, arrived_at=?, arrival_seq=?, verified_at=NULL, "
+                "verified_size=NULL, verified_mtime=NULL, verified_qid=NULL, verified_seq=NULL, verified_proof=NULL, "
+                "wait_kind=NULL, wait_reason=NULL, wait_since=NULL, note=COALESCE(note,'')||?, updated=? WHERE id=?",
+                (p, now(), store.next_seq(con), note, now(), a["id"]))
+    # a check made before it was noticed doesn't count: queue one of its own; and a checksum taken of
+    # whatever was at this path before belongs to that file, not this one: a new baseline is taken
+    con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL", (now(), key_of(p)))
+    con.execute("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL WHERE pkey=?",
+                (key_of(p),))
+
+
+SWAPPED_NOTE = ("; Sonarr/Radarr now has a different file for it (one you picked, or an upgrade): that file is "
+                "checked instead, and the quarantine period starts again once it passes")
+
+
 def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considered: bool = True,
                       should_stop=None) -> dict:
     """Earlier replacements: arrived? timed out? verified? Then, and only then, delete old originals.
@@ -1490,10 +1536,14 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
     the safety brake is on, and never for files held in quarantine without a replacement."""
     rc = ctx.cfg["replace"]
     out = {"replaced": 0, "timed_out": 0, "purged": 0}
-    for a in con.execute("SELECT * FROM actions WHERE status='pending'").fetchall():
+    # waiting for a download; and ones that timed out, in case one arrives later (picked by you, or found late)
+    for a in con.execute("SELECT * FROM actions WHERE status='pending' OR (status='needs_attention' AND "
+                         "stage='searched' AND new_path IS NULL AND quarantine_path IS NOT NULL AND imported IS NULL)"
+                         ).fetchall():
         con.commit()                 # never hold the database while asking Sonarr/Radarr
         if should_stop and should_stop():
             return out               # (a short run asked to stop: each item is finished or untouched)
+        late = a["status"] == "needs_attention"
         arr = ctx.arrs.get(a["service"])
         if not arr:
             continue
@@ -1509,17 +1559,10 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
         if p:                                 # the path as named (never swapped for an inventory spelling)
             p = os.path.normpath(p)
         if p:
-            con.execute("UPDATE actions SET status='replaced', new_path=?, arrived_at=?, arrival_seq=?, updated=? "
-                        "WHERE id=?", (p, now(), store.next_seq(con), now(), a["id"]))
-            # a check made before it was noticed doesn't count: queue one of its own; and a checksum taken of
-            # whatever was at this path before belongs to that file, not this one: a new baseline is taken
-            con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
-                        (now(), key_of(p)))
-            con.execute("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL WHERE pkey=?",
-                        (key_of(p),))
+            _arrive(con, a, p, "; a replacement arrived after the timeout" if late else "")
             out["replaced"] += 1
-            log.info("action %d: replacement arrived", a["id"])
-        elif now() - a["created"] > 3600 * rc["replacement_timeout_hours"]:
+            log.info("action %d: replacement arrived%s", a["id"], " (after the timeout)" if late else "")
+        elif not late and now() - a["created"] > 3600 * rc["replacement_timeout_hours"]:
             con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
                         (f"no replacement downloaded within {rc['replacement_timeout_hours']}h", now(), a["id"]))
             out["timed_out"] += 1
@@ -1529,6 +1572,12 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
         con.commit()             # never hold the database while asking Sonarr/Radarr
         if should_stop and should_stop():
             return out
+        if a["status"] != "superseded":
+            other = _other_current_file(ctx, a)
+            if other:                            # the file being followed isn't the item's file any more
+                _arrive(con, a, other, SWAPPED_NOTE)
+                log.info("action %d: Sonarr/Radarr has a different file for it now; checking that one", a["id"])
+                continue
         if a["arrival_seq"] is None and a["new_path"]:
             # an arrival recorded by an earlier version (after a downgrade): it gets one now, and a check after it
             con.execute("UPDATE actions SET arrival_seq=? WHERE id=?", (store.next_seq(con), a["id"]))
@@ -1584,6 +1633,16 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
                         " (same failure)" if same else "")
         elif a["status"] != "superseded":
             _set_wait(con, a, None)                   # (no longer waiting on Sonarr/Radarr)
+    for a in con.execute("SELECT * FROM actions WHERE status='verified' AND quarantine_path IS NOT NULL "
+                         "AND imported IS NULL AND delete_requested IS NULL").fetchall():
+        con.commit()             # never hold the database while asking Sonarr/Radarr
+        if should_stop and should_stop():
+            return out
+        other = _other_current_file(ctx, a)
+        if other:                # its checked replacement was swapped for another file: that one is checked too
+            _arrive(con, a, other, SWAPPED_NOTE)
+            log.info("action %d: Sonarr/Radarr has a different file for it now; checking that one before the "
+                     "original is deleted", a["id"])
     for a in con.execute("SELECT * FROM actions WHERE status='needs_attention' AND quarantine_path IS NULL").fetchall():
         f = con.execute("SELECT verdict FROM files WHERE pkey=?", (a["pkey"],)).fetchone()
         if not f or f["verdict"] in ("ok", "ignored"):
@@ -1634,7 +1693,11 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
                 _set_wait(con, a, None)               # (in its quarantine period: nothing to explain)
             continue
         if not a["quarantine_qid"]:
-            # moved by a version that didn't record which file it put there: never deleted automatically
+            # moved by a version that didn't record which file it put there: never deleted automatically (its
+            # replacement is still followed, from the database alone: gone, or another file in its place)
+            fine, why, good = _fine_or_rebound(con, good)
+            if _not_fine_any_more(con, a, good, fine, why):
+                continue
             _set_wait(con, a, "kept", LEGACY_KEPT)
             legacy += 1
             continue
@@ -1643,7 +1706,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
             log.info("action %d: not deleting the original: Sonarr/Radarr can't confirm its replacement", a["id"])
             _set_wait(con, a, "confirm", f"Kept: {_why_not(why)}.")
             continue
-        _set_wait(con, a, None)
+        # (no reason cleared here: _purge_one deletes it, says why it's kept, or moves it on; so a reason that
+        # still holds keeps its time)
         # from here to the deletion the replacement is held: nothing can change, move or replace it meanwhile
         held = _hold_unchanged(good["new_path"]) if good["new_path"] else None
         try:
@@ -1661,6 +1725,63 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
 
 LEGACY_KEPT = ("Kept: an earlier version moved it into quarantine without recording which file it was, so it isn't "
                "deleted automatically. Tick it and use Ready to delete.")
+
+
+def deletion_outlook(a, cfg: dict, at: float | None = None, brake: bool = False) -> str:
+    """When the quarantined original of action `a` (a quarantine_list row) will be deleted, or why it won't be, in
+    a few words for the Replacements page. Display only: follow_up_actions decides."""
+    at = now() if at is None else at
+    rc = cfg.get("replace") or {}
+    days = float(rc.get("quarantine_days") or 0)
+    st = a["status"]
+    keys = a.keys() if hasattr(a, "keys") else a
+    if a["delete_requested"]:
+        return "Soon: you marked it Ready to delete (now, or once the scan that's going finishes)"
+    if st == "held":
+        return "Not automatically: there's no Sonarr/Radarr to replace it. Restore it or use Ready to delete"
+    if a["imported"]:
+        return "Not automatically: it came from an imported database. Use Ready to delete"
+    try:
+        multi = len(json.loads(a["item_ids"] or "[]")) > 1
+    except ValueError:
+        multi = False
+    if multi:
+        return "Not automatically: it holds several episodes. Use Ready to delete"
+    period = f"{days:g} day{'s' if days != 1 else ''}"
+    if st == "pending":
+        return f"Not yet: {period} after its replacement downloads and passes its check"
+    if st == "replaced":
+        return f"Not yet: {period} after the new copy passes its check"
+    if st == "needs_attention":
+        return "Not while it needs your attention"
+    if st == "superseded":
+        reason = a["wait_reason"] if "wait_reason" in keys and a["wait_reason"] else ""
+        return reason or f"Once a later replacement passes its check and {period} have passed"
+    if st != "verified":
+        return ""
+    if not a["quarantine_qid"]:
+        return "Not automatically: quarantined by a version before 0.2.0. Use Ready to delete"
+    if "wait_kind" in keys and a["wait_kind"] in ("kept", "confirm") and a["wait_reason"]:
+        return a["wait_reason"].rstrip(".")
+    due = (a["verified_at"] or at) + days * DAY
+    if cfg.get("mode") != "replace":
+        when = "Not while FrameMedic is set to Report only (Settings > Replacement)"
+    elif brake:
+        when = "Not while the safety brake is on"
+    else:
+        when = ""
+    if due > at:
+        left = due - at
+        n = f"{left / DAY:.0f} days" if left >= 1.5 * DAY else (f"{left / 3600:.0f} hours" if left >= 5400 else
+                                                                  f"{max(1, round(left / 60))} minutes")
+        text = f"In {n} ({fmt_ts(due)})"
+        return f"{text}. {when}" if when else text
+    return when or "Now: at the next Auto-replace scan"
+
+
+OUTLOOK_TIP = ("A quarantined original is deleted by the first Auto-replace scan after its quarantine period "
+               "(Settings > Replacement), which starts when its new copy passes its check. If Sonarr/Radarr later "
+               "has a different file for it, that file is checked and the period starts again.")
 
 
 def _drop_unasked(con) -> None:
@@ -1717,11 +1838,10 @@ def _fine_or_rebound(con, g, read: str | None = None):
     return fine, why, g
 
 
-def _purge_one(con, ctx, a, good, rc, out, held=None) -> None:
-    """The last checks and the deletion of one original, while its replacement is held: the checks read the held
-    file itself, and the original is deleted only if the library path still leads to that file."""
-    exact = _bound_path(held, good["new_path"]) if held else None
-    fine, why, good = _fine_or_rebound(con, good, read=exact)        # then the files themselves, last
+def _not_fine_any_more(con, a, good, fine: bool, why: str) -> bool:
+    """After _fine_or_rebound: a replacement that isn't there, unchanged and good any more moves the action on (a
+    file that took its place is checked, and the period starts again; one that's gone needs your attention) and
+    says why its original is kept. True when it isn't fine."""
     if not fine and why in ("changed since its check", NOT_CHECKED_HERE) and a["status"] == "verified":
         # another file took its place: it has to pass its own check, and the period starts again
         con.execute("UPDATE actions SET status='replaced', verified_at=NULL, verified_proof=NULL, arrived_at=?, "
@@ -1730,18 +1850,29 @@ def _purge_one(con, ctx, a, good, rc, out, held=None) -> None:
                     (key_of(good["new_path"] or ""),))
         con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
                     (now(), key_of(good["new_path"] or "")))
-    if not fine:                          # it must still be there, unchanged and good, right now
-        if why == "gone" and a["status"] == "verified":
-            con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? "
-                        "WHERE id=?", ("; the replacement has gone from the library, so the original stays "
-                                       "in quarantine", now(), a["id"]))
-        log.info("action %d: not deleting the original yet: the replacement is %s", a["id"], why)
-        _set_wait(con, a, "kept", f"Kept for now: its replacement is {why}.")
+    if fine:
+        return False
+    if why == "gone" and a["status"] == "verified":   # it must still be there, unchanged and good, right now
+        con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? "
+                    "WHERE id=?", ("; the replacement has gone from the library, so the original stays "
+                                   "in quarantine", now(), a["id"]))
+    log.info("action %d: not deleting the original yet: the replacement is %s", a["id"], why)
+    _set_wait(con, a, "kept", f"Kept for now: its replacement is {why}.")
+    return True
+
+
+def _purge_one(con, ctx, a, good, rc, out, held=None) -> None:
+    """The last checks and the deletion of one original, while its replacement is held: the checks read the held
+    file itself, and the original is deleted only if the library path still leads to that file."""
+    exact = _bound_path(held, good["new_path"]) if held else None
+    fine, why, good = _fine_or_rebound(con, good, read=exact)        # then the files themselves, last
+    if _not_fine_any_more(con, a, good, fine, why):
         return
     q = a["quarantine_path"]
     if not os.path.exists(q):
         log.info("action %d: not deleting the original: it can't be found in quarantine right now", a["id"])
-        _set_wait(con, a, "kept", "Kept for now: its file can't be found in quarantine (its drive may be offline).")
+        _set_wait(con, a, "kept", "Kept for now: its file can't be found in quarantine (its drive may be offline, "
+                                  "or it was removed).")
         return                            # gone, or its drive is offline: nothing is decided now
     if not _quarantine_unchanged(con, a):
         if a["quarantine_qid"]:
@@ -1764,6 +1895,8 @@ def _purge_one(con, ctx, a, good, rc, out, held=None) -> None:
         out["purged"] += 1
     except OSError as e:
         log.warning("action %d: cannot delete %s: %s", a["id"], q, e)
+        _set_wait(con, a, "kept", "Kept for now: Windows wouldn't let it be deleted (it may be in use). It's "
+                                  "tried again next scan.")
 
 
 def _confirm_its_file(ctx, a, path: str) -> str | None:
@@ -1802,7 +1935,8 @@ def _set_wait(con, a, kind: str | None, reason: str | None = None) -> None:
     (kind "confirm": Sonarr/Radarr can't confirm its replacement; "kept": why the original stays). None clears
     it. Display only: no decision reads it. Its time is kept while the kind stays the same; a change of status
     clears it (store.TRIGGERS). Writes only when it changes, and never leaves the database held."""
-    have = (a["wait_kind"], a["wait_reason"]) if "wait_kind" in a.keys() else (None, None)
+    row = con.execute("SELECT wait_kind, wait_reason FROM actions WHERE id=?", (a["id"],)).fetchone()
+    have = (row[0], row[1]) if row else (None, None)          # (the row now: `a` can be from before a change)
     want = (kind, reason) if kind and reason else (None, None)
     if want == have:
         return
@@ -4099,7 +4233,7 @@ def run_new_imports(ctx: Context, paths_: list[str]) -> dict:
             stats.update(files=len(keys), new=len(keys))
             follow_up_actions(con, ctx, purge=False, should_stop=budget.expired)   # an arrival first
             if keys and not budget.expired():
-                run_checks(con, ctx, budget, keys, rec, stats, kinds=kinds)
+                run_checks(con, ctx, budget, keys, rec, stats, kinds=kinds, by_stage=True)
             if not budget.expired():                          # (asked to stop, e.g. for the nightly scan: at once)
                 follow_up_actions(con, ctx, purge=False, should_stop=budget.expired)   # and its check
             stats["deleted_by_you"] = delete_requested(con, ctx)["deleted"]      # (Ready to delete, asked meanwhile)
