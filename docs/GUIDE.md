@@ -19,7 +19,9 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   it, and Sonarr/Radarr only delete a record whose file is already safe in quarantine. Restore it with
   one click. A quarantined original is deleted only after its replacement arrived, passed a check made
   after it arrived, and the quarantine period (14 days by default) has passed since then; never while
-  the safety brake is on, and only while the replacement is still there and good. Every permanent
+  the safety brake is on, and only while the replacement is still there and good. It's deleted by the first
+  Auto-replace scan after that (Report only and new-download checks never delete); one kept past then says
+  why on Replacements. Every permanent
   deletion is written to a **deletion log** (Replacements > Deletion log) with what was deleted, when
   and why. To clear quarantine sooner, tick files there and press **Ready to delete**.
 - **Folders you didn't connect stay yours.** A file in a folder that isn't connected to Sonarr/Radarr
