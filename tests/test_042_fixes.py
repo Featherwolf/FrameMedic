@@ -391,7 +391,7 @@ class TestDeletionOutlook(unittest.TestCase):
         self.assertTrue(self._say(1000 + 2 * DAY).startswith("In 3 days ("))
         self.assertTrue(self._say(1000 + 5 * DAY - 3 * 3600).startswith("In 3 hours ("))
         self.assertTrue(self._say(1000 + 5 * DAY - 600).startswith("In 10 minutes ("))
-        self.assertEqual(self._say(1000 + 6 * DAY), "Now: at the next Auto-replace scan")
+        self.assertTrue(self._say(1000 + 6 * DAY).startswith("Now: at the next Auto-replace scan"))
 
     def test_says_why_not(self):
         t = 1000 + 9 * DAY
@@ -434,6 +434,94 @@ class TestNewDownloadsNeverGoBack(TestStagesSeenInRealRuns):
         idx = [order.index(st) for st, _sub, _l in self._check_steps()]
         self.assertTrue(idx)
         self.assertEqual(idx, sorted(idx))
+
+
+
+class TestReviewRound2(_Followed):
+    def _verified(self, name="Show - first.mkv"):
+        first = self._file(name)
+        self.arr.listed = first
+        self._follow()
+        self._checked_ok(first)
+        self._follow()
+        self.assertEqual(self._row()["status"], "verified")
+        return first
+
+    def test_a_check_made_before_the_swap_doesnt_count(self):
+        self._verified()
+        second = self._file("Show - second.mkv", b"z" * 3000)
+        self._checked_ok(second)                                     # checked before Sonarr/Radarr took it
+        self.arr.listed = second
+        self._follow()
+        self._follow()
+        self.assertEqual((self._row()["status"], self._row()["new_path"]), ("replaced", second))
+
+    def test_the_note_says_it_once_however_often_its_swapped(self):
+        first = self._verified()
+        second = self._file("Show - second.mkv", b"z" * 3000)
+        for p in (second, first, second):
+            self.arr.listed = p
+            self._follow()
+        self.assertEqual(self._row()["note"].count(engine.SWAPPED_NOTE), 1)
+
+    def test_an_original_from_before_0_2_isnt_sent_round_again(self):
+        self._verified()
+        self.con.execute("UPDATE actions SET quarantine_qid=NULL, verified_size=NULL, verified_at=?",
+                         (time.time() - 30 * DAY,))                  # (as before 0.2.0 recorded these)
+        self.con.commit()
+        for _ in range(2):
+            self._follow()
+        r = self._row()
+        self.assertEqual((r["status"], r["wait_reason"]), ("verified", engine.LEGACY_KEPT))
+        self.assertTrue(os.path.exists(self.a["quarantine_path"]))
+
+    def test_the_quarantined_original_is_never_taken_for_its_replacement(self):
+        self.assertTrue(engine._in_quarantine(self.ctx, self._row(), self.a["quarantine_path"]))
+        name = self.ctx.cfg["replace"]["quarantine_dirname"]
+        self.assertTrue(engine._in_quarantine(self.ctx, self._row(), os.path.join(self.lib, name, "Show.mkv")))
+        self.assertFalse(engine._in_quarantine(self.ctx, self._row(), os.path.join(self.lib, "Show", "x.mkv")))
+        self.con.execute("UPDATE actions SET created=0")
+        self.con.commit()
+        self._follow()                                               # timed out
+        self.arr.listed = self.a["quarantine_path"]
+        self._follow()
+        self.assertEqual(self._row()["status"], "needs_attention")
+
+
+class _Down:
+    """A Sonarr that doesn't answer."""
+    name = "Sonarr"
+
+    def __init__(self):
+        self.calls = 0
+
+    def current_file(self, parent_id, ids):
+        self.calls += 1
+        raise engine.ApiError("timed out")
+
+
+class TestAServerThatsDownIsAskedOnce(_Rules):
+    def test_once_per_follow_up(self):
+        self.confirm(CORRUPT)
+        self.plan(limit=3)
+        n = self.con.execute("SELECT COUNT(*) FROM actions").fetchone()[0]
+        self.assertGreaterEqual(n, 2)
+        self.con.execute("UPDATE actions SET status='verified', new_path=path||'.new', verified_at=?",
+                         (time.time(),))
+        self.con.commit()
+        down = _Down()
+        self.ctx.arrs = {"c1": down}
+        engine.follow_up_actions(self.con, self.ctx)
+        self.assertEqual(down.calls, 1)
+
+
+class TestOutlookRound2(TestDeletionOutlook):
+    def test_more_reasons(self):
+        t = 1000 + 9 * DAY
+        self.assertIn("before 0.2.0", self._say(t, status="replaced", quarantine_qid=None))
+        self.assertIn("timed out", self._say(t, status="needs_attention", stage="searched", new_path=None))
+        self.assertIn("drive reports failing", engine.deletion_outlook(self._a(), self.CFG, at=t, failing=True))
+        self.assertIn("last check", self._say(t))
 
 
 if __name__ == "__main__":

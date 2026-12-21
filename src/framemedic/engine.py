@@ -1486,16 +1486,33 @@ def _root_label(root: str) -> str:
     return "a library folder (check its path under Connections)" if shares_saved_key(root) else root
 
 
-def _other_current_file(ctx, a) -> str | None:
+def _in_quarantine(ctx, a, p: str) -> bool:
+    """`p` is this action's quarantined original, or inside a quarantine folder: never a replacement."""
+    if a["quarantine_path"] and key_of(p) == key_of(a["quarantine_path"]):
+        return True
+    name = os.path.normcase((ctx.cfg.get("replace") or {}).get("quarantine_dirname") or "")
+    folder = (ctx.cfg.get("replace") or {}).get("quarantine_folder") or ""
+    parts = [os.path.normcase(x) for x in os.path.normpath(p).split(os.sep)]
+    if name and name in parts:
+        return True
+    return bool(folder) and key_of(p).startswith(key_of(os.path.join(folder, "")))
+
+
+def _other_current_file(ctx, a, down: set | None = None) -> str | None:
     """The file Sonarr/Radarr has for this item now, when it's a different one from the replacement FrameMedic is
     following (a download you picked yourself, or an upgrade) and it's really in your library; else None (also
-    when they can't be asked: nothing is decided on a guess)."""
+    when they can't be asked: nothing is decided on a guess). down: connections that didn't answer earlier in this
+    follow-up, which aren't asked again (so a server that's down can't hold a scan up item after item)."""
     arr = ctx.arrs.get(a["service"]) if a["service"] else None
     if not arr or not hasattr(arr, "current_file"):
         return None
+    if down is not None and a["service"] in down:
+        return None
     try:
         cur = arr.current_file(a["parent_id"], json.loads(a["item_ids"] or "[]"))
-    except Exception:                 # noqa: BLE001 - can't ask: nothing changes
+    except Exception as e:            # noqa: BLE001 - can't ask: nothing changes
+        if down is not None and isinstance(e, (ApiError, OSError)):
+            down.add(a["service"])
         return None
     if not cur or not isinstance(cur, str):
         return None
@@ -1503,7 +1520,7 @@ def _other_current_file(ctx, a) -> str | None:
     # (a difference only in letter case isn't taken for another file here; deleting still needs the exact path)
     if a["new_path"] and os.path.normcase(cur) == os.path.normcase(os.path.normpath(a["new_path"])):
         return None
-    if not _in_library(ctx, cur) or _shares_key(cur):
+    if not _in_library(ctx, cur) or _shares_key(cur) or _in_quarantine(ctx, a, cur):
         return None
     return cur
 
@@ -1514,8 +1531,9 @@ def _arrive(con, a, p: str, note: str = "") -> None:
     once it passes."""
     con.execute("UPDATE actions SET status='replaced', new_path=?, arrived_at=?, arrival_seq=?, verified_at=NULL, "
                 "verified_size=NULL, verified_mtime=NULL, verified_qid=NULL, verified_seq=NULL, verified_proof=NULL, "
-                "wait_kind=NULL, wait_reason=NULL, wait_since=NULL, note=COALESCE(note,'')||?, updated=? WHERE id=?",
-                (p, now(), store.next_seq(con), note, now(), a["id"]))
+                "wait_kind=NULL, wait_reason=NULL, wait_since=NULL, note=CASE WHEN instr(COALESCE(note,''), ?) > 0 "
+                "THEN note ELSE COALESCE(note,'')||? END, updated=? WHERE id=?",
+                (p, now(), store.next_seq(con), note, note, now(), a["id"]))
     # a check made before it was noticed doesn't count: queue one of its own; and a checksum taken of
     # whatever was at this path before belongs to that file, not this one: a new baseline is taken
     con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL", (now(), key_of(p)))
@@ -1536,6 +1554,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
     the safety brake is on, and never for files held in quarantine without a replacement."""
     rc = ctx.cfg["replace"]
     out = {"replaced": 0, "timed_out": 0, "purged": 0}
+    down: set = set()                # connections that didn't answer in this follow-up: not asked again
     # waiting for a download; and ones that timed out, in case one arrives later (picked by you, or found late)
     for a in con.execute("SELECT * FROM actions WHERE status='pending' OR (status='needs_attention' AND "
                          "stage='searched' AND new_path IS NULL AND quarantine_path IS NOT NULL AND imported IS NULL)"
@@ -1545,13 +1564,16 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
             return out               # (a short run asked to stop: each item is finished or untouched)
         late = a["status"] == "needs_attention"
         arr = ctx.arrs.get(a["service"])
-        if not arr:
+        if not arr or a["service"] in down:
             continue
         try:
             p = arr.current_file(a["parent_id"], json.loads(a["item_ids"]))
         except ApiError as e:
             log.warning("action %d: cannot ask %s: %s", a["id"], arr.name, e)
+            down.add(a["service"])
             continue
+        if p and _in_quarantine(ctx, a, p):
+            p = None                          # (never the quarantined original itself)
         if p and (not _in_library(ctx, p) or _shares_key(p)):   # a file that's really there, in your library
             log.info("action %d: %s names a new file that isn't in your library folders yet; waiting", a["id"],
                      arr.name)
@@ -1573,7 +1595,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
         if should_stop and should_stop():
             return out
         if a["status"] != "superseded":
-            other = _other_current_file(ctx, a)
+            other = _other_current_file(ctx, a, down)
             if other:                            # the file being followed isn't the item's file any more
                 _arrive(con, a, other, SWAPPED_NOTE)
                 log.info("action %d: Sonarr/Radarr has a different file for it now; checking that one", a["id"])
@@ -1638,7 +1660,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
         con.commit()             # never hold the database while asking Sonarr/Radarr
         if should_stop and should_stop():
             return out
-        other = _other_current_file(ctx, a)
+        other = _other_current_file(ctx, a, down)
         if other:                # its checked replacement was swapped for another file: that one is checked too
             _arrive(con, a, other, SWAPPED_NOTE)
             log.info("action %d: Sonarr/Radarr has a different file for it now; checking that one before the "
@@ -1696,8 +1718,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
             # moved by a version that didn't record which file it put there: never deleted automatically (its
             # replacement is still followed, from the database alone: gone, or another file in its place)
             fine, why, good = _fine_or_rebound(con, good)
-            if _not_fine_any_more(con, a, good, fine, why):
-                continue
+            if not fine and why == "gone" and _not_fine_any_more(con, a, good, fine, why):
+                continue            # (a check from before 0.2.0 isn't "changed": it stays kept, never deleted)
             _set_wait(con, a, "kept", LEGACY_KEPT)
             legacy += 1
             continue
@@ -1727,7 +1749,7 @@ LEGACY_KEPT = ("Kept: an earlier version moved it into quarantine without record
                "deleted automatically. Tick it and use Ready to delete.")
 
 
-def deletion_outlook(a, cfg: dict, at: float | None = None, brake: bool = False) -> str:
+def deletion_outlook(a, cfg: dict, at: float | None = None, brake: bool = False, failing: bool = False) -> str:
     """When the quarantined original of action `a` (a quarantine_list row) will be deleted, or why it won't be, in
     a few words for the Replacements page. Display only: follow_up_actions decides."""
     at = now() if at is None else at
@@ -1747,20 +1769,22 @@ def deletion_outlook(a, cfg: dict, at: float | None = None, brake: bool = False)
         multi = False
     if multi:
         return "Not automatically: it holds several episodes. Use Ready to delete"
+    if not a["quarantine_qid"] and st in ("pending", "replaced", "verified", "needs_attention", "superseded"):
+        return "Not automatically: quarantined by a version before 0.2.0. Use Ready to delete"
     period = f"{days:g} day{'s' if days != 1 else ''}"
     if st == "pending":
         return f"Not yet: {period} after its replacement downloads and passes its check"
     if st == "replaced":
         return f"Not yet: {period} after the new copy passes its check"
     if st == "needs_attention":
+        if "stage" in keys and a["stage"] == "searched" and not a["new_path"]:
+            return f"Not yet: the download timed out. {period} after a replacement arrives and passes its check"
         return "Not while it needs your attention"
     if st == "superseded":
         reason = a["wait_reason"] if "wait_reason" in keys and a["wait_reason"] else ""
         return reason or f"Once a later replacement passes its check and {period} have passed"
     if st != "verified":
         return ""
-    if not a["quarantine_qid"]:
-        return "Not automatically: quarantined by a version before 0.2.0. Use Ready to delete"
     if "wait_kind" in keys and a["wait_kind"] in ("kept", "confirm") and a["wait_reason"]:
         return a["wait_reason"].rstrip(".")
     due = (a["verified_at"] or at) + days * DAY
@@ -1768,6 +1792,8 @@ def deletion_outlook(a, cfg: dict, at: float | None = None, brake: bool = False)
         when = "Not while FrameMedic is set to Report only (Settings > Replacement)"
     elif brake:
         when = "Not while the safety brake is on"
+    elif failing:
+        when = "Not while a drive reports failing (Drives)"
     else:
         when = ""
     if due > at:
@@ -1776,12 +1802,14 @@ def deletion_outlook(a, cfg: dict, at: float | None = None, brake: bool = False)
                                                                   f"{max(1, round(left / 60))} minutes")
         text = f"In {n} ({fmt_ts(due)})"
         return f"{text}. {when}" if when else text
-    return when or "Now: at the next Auto-replace scan"
+    return when or "Now: at the next Auto-replace scan, after a last check of its replacement"
 
 
 OUTLOOK_TIP = ("A quarantined original is deleted by the first Auto-replace scan after its quarantine period "
-               "(Settings > Replacement), which starts when its new copy passes its check. If Sonarr/Radarr later "
-               "has a different file for it, that file is checked and the period starts again.")
+               "(Settings > Replacement), which starts when its new copy passes its check. Right before deleting, "
+               "FrameMedic makes sure the new copy is still there, unchanged and Sonarr/Radarr's file; if not, it's "
+               "kept and this column says why. If Sonarr/Radarr has a different file for it, that file is checked "
+               "and the period starts again.")
 
 
 def _drop_unasked(con) -> None:

@@ -239,6 +239,10 @@ class ReplacementsPage(QWidget):
             brake = bool(engine.brake_message())
         except OSError:
             brake = False
+        try:
+            failing = bool(engine._failing_drive(con, self.get_ctx()))
+        except Exception:                          # noqa: BLE001 - (display only)
+            failing = False
         self.ticked &= set(self.q_rows)              # ticks survive a refresh; gone rows drop out
         self.q.blockSignals(True)
         self.q.setRowCount(0)
@@ -252,7 +256,7 @@ class ReplacementsPage(QWidget):
             tick.setData(Qt.UserRole, x["id"])
             self.q.setItem(i, 0, tick)
             state = self._replacement_cell(x)
-            when = engine.deletion_outlook(x, cfg, brake=brake)
+            when = engine.deletion_outlook(x, cfg, brake=brake, failing=failing)
             for j, v in enumerate([str(x["id"]), x["label"] or os.path.basename(x["path"]), state, when,
                                    fmt_ts(x["created"]), human_size(x["size"]), x["quarantine_path"]], start=1):
                 it = QTableWidgetItem(v)
