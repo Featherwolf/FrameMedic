@@ -155,7 +155,11 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0, m
     stages = [s for s in (snap.get("stages") or []) if s in STAGE_LABELS]
     cur = snap.get("stage") if snap.get("stage") in stages else (stages[0] if stages else "")
     i = stages.index(cur) if cur else 0
-    strip = [(STAGE_LABELS[s], "done" if j < i else "now" if j == i else "todo") for j, s in enumerate(stages)]
+    part = str(snap.get("substage") or "")
+
+    def stage_name(s):
+        return STAGE_LABELS[s] + (f": {part}" if s == cur and part else "")
+    strip = [(stage_name(s), "done" if j < i else "now" if j == i else "todo") for j, s in enumerate(stages)]
 
     step = snap.get("step") or {}
     label = str(step.get("label") or "Working")
@@ -180,7 +184,7 @@ def describe(snap: dict | None, now: float | None = None, stop_state: int = 0, m
         step_text, step_frac = detail or label, None          # e.g. "Listing library files (12,345)"
 
     n = max(1, len(stages))
-    stage_txt = f"Stage {i + 1} of {n}" + (f" ({STAGE_LABELS[cur]})" if cur else "")
+    stage_txt = f"Stage {i + 1} of {n}" + (f" ({stage_name(cur)})" if cur else "")
     if until and until > started:
         used = min(max(0.0, now - started), until - started)
         overall_frac = used / (until - started)

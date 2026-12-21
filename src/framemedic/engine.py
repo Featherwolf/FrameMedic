@@ -919,7 +919,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
             label = {"probe": "Quick check", "deep": "Deep check", "hash": "Checksums",
                      "verify": "Verifying checksums"}[task] + (" (new files)" if new_only else "")
             log.info("phase: %s %s files: %d", task, "new/flagged" if new_only else "backlog", len(keys))
-            live.stage("new" if new_only else live_mod.TASK_STAGE[task])
+            live.check_stage(task, new_only)
             live.step(label, 0, len(keys))
             it = iter(keys)
             running: dict = {}
@@ -1606,6 +1606,7 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
         con.commit()
         return out
     cutoff = now() - 86400 * rc["quarantine_days"]
+    legacy = 0
     for a in con.execute("SELECT * FROM actions WHERE status IN ('verified','superseded') "
                          "AND quarantine_path IS NOT NULL AND imported IS NULL").fetchall():
         con.commit()             # never hold the database while asking Sonarr/Radarr
@@ -1632,6 +1633,11 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
             if a["status"] == "verified":
                 _set_wait(con, a, None)               # (in its quarantine period: nothing to explain)
             continue
+        if not a["quarantine_qid"]:
+            # moved by a version that didn't record which file it put there: never deleted automatically
+            _set_wait(con, a, "kept", LEGACY_KEPT)
+            legacy += 1
+            continue
         why = []
         if not _still_its_file(ctx, good, good["new_path"], why):          # asked first: it can take a moment
             log.info("action %d: not deleting the original: Sonarr/Radarr can't confirm its replacement", a["id"])
@@ -1645,9 +1651,16 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
             _purge_one(con, ctx, a, good, rc, out, held=held)
         finally:
             _release(held)
+    if legacy:
+        log.info("%d quarantined original(s) are past their quarantine period but were moved there by an earlier "
+                 "version, so they aren't deleted automatically: use Ready to delete on Replacements", legacy)
     prune_quarantine_dirs(ctx.cfg)
     con.commit()
     return out
+
+
+LEGACY_KEPT = ("Kept: an earlier version moved it into quarantine without recording which file it was, so it isn't "
+               "deleted automatically. Tick it and use Ready to delete.")
 
 
 def _drop_unasked(con) -> None:
@@ -1723,9 +1736,12 @@ def _purge_one(con, ctx, a, good, rc, out, held=None) -> None:
                         "WHERE id=?", ("; the replacement has gone from the library, so the original stays "
                                        "in quarantine", now(), a["id"]))
         log.info("action %d: not deleting the original yet: the replacement is %s", a["id"], why)
+        _set_wait(con, a, "kept", f"Kept for now: its replacement is {why}.")
         return
     q = a["quarantine_path"]
     if not os.path.exists(q):
+        log.info("action %d: not deleting the original: it can't be found in quarantine right now", a["id"])
+        _set_wait(con, a, "kept", "Kept for now: its file can't be found in quarantine (its drive may be offline).")
         return                            # gone, or its drive is offline: nothing is decided now
     if not _quarantine_unchanged(con, a):
         if a["quarantine_qid"]:
@@ -1735,6 +1751,8 @@ def _purge_one(con, ctx, a, good, rc, out, held=None) -> None:
         return                            # older entries without a fingerprint: Ready to delete is yours
     if os.name == "nt" and not (held and exact and _same_file(held, good["new_path"])):
         log.info("action %d: not deleting the original: its replacement couldn't be held at its path", a["id"])
+        _set_wait(con, a, "kept", "Kept for now: its replacement was in use, so it couldn't be checked one last "
+                                  "time. It's tried again next scan.")
         return
     try:
         log.info("deleting %s (quarantine period over)", q)
@@ -3738,9 +3756,8 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                                  kind="sample" if sample is not None else ("quick" if quick_only else (only or "full")),
                                  sample=sample, mode=mode, until=budget.deadline,
                                  until_kind=budget.kind if budget.deadline is not None else None,
-                                 stages=[s for s in live_mod.plan(kinds, mode, ctx.cfg.get("fingerprint", {})
-                                                                  .get("enabled", True))
-                                         if only != "newfiles" or s in ("prep", "new", "replace", "finish")],
+                                 stages=live_mod.plan(kinds, mode, ctx.cfg.get("fingerprint", {}).get("enabled", True),
+                                                      scoped=only == "newfiles"),
                                  stats=stats, started=rec.t0)
             ctx.live = live
             outer_progress = ctx.progress
@@ -4066,7 +4083,8 @@ def run_new_imports(ctx: Context, paths_: list[str]) -> dict:
             kinds = RUN_KINDS["full"]
             live = live_mod.Live(run_id=rec.id, by=getattr(ctx, "started_by", "") or "command", kind="new",
                                  sample=None, mode=mode, until=None, until_kind=None,
-                                 stages=live_mod.plan(kinds, "report", ctx.cfg.get("fingerprint", {}).get("enabled", True)),
+                                 stages=live_mod.plan(kinds, "report", ctx.cfg.get("fingerprint", {}).get("enabled", True),
+                                                      scoped=True),
                                  stats=stats, started=rec.t0)
             ctx.live = live
 

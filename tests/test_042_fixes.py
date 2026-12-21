@@ -1,0 +1,224 @@
+"""0.4.2: the scan panel's stage is the one the run is actually in, and quarantined originals are deleted on the
+first Auto-replace scan after their quarantine period (or say why they're kept)."""
+import os
+import sys
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
+
+from framemedic import checks, engine, live, paths, settings, smart  # noqa: E402
+from framemedic.gui import run_panel  # noqa: E402
+from framemedic.util import key_of, quick_id  # noqa: E402
+from test_replace_rules import CORRUPT, _Rules  # noqa: E402
+from test_resume import _HomeCase, fake_probe  # noqa: E402
+
+DAY = 86400
+
+
+class TestStagePlan(unittest.TestCase):
+    def test_runs_that_only_check_new_files_have_no_separate_new_files_stage(self):
+        self.assertEqual(live.plan(None, "report", scoped=True), ["prep", "quick", "deep", "sums", "finish"])
+        self.assertEqual(live.plan(None, "replace", sums=False, scoped=True), ["prep", "quick", "deep", "replace"])
+        self.assertEqual(live.plan(None, "report"), ["prep", "new", "quick", "deep", "sums", "finish"])
+
+
+class TestCheckStage(_HomeCase):
+    def _live(self, stages):
+        return live.Live(run_id=1, by="window", kind="full", sample=None, mode="report", until=None, until_kind=None,
+                         stages=stages, stats={}, beat=False)
+
+    def test_new_files_checks_in_a_full_scan_say_which_check(self):
+        lv = self._live(live.plan(None, "report"))
+        for task, sub in (("probe", "quick checks"), ("deep", "deep checks"), ("hash", "checksums")):
+            lv.check_stage(task, True)
+            self.assertEqual((lv.d["stage"], lv.d["substage"]), ("new", sub))
+        lv.check_stage("verify", False)
+        self.assertEqual((lv.d["stage"], lv.d["substage"]), ("sums", ""))
+
+    def test_a_scoped_run_shows_the_check_itself(self):
+        lv = self._live(live.plan(None, "report", scoped=True))
+        lv.check_stage("hash", True)
+        self.assertEqual((lv.d["stage"], lv.d["substage"]), ("sums", ""))
+        lv.check_stage("deep", True)
+        self.assertEqual(lv.d["stage"], "deep")
+
+    def test_the_panel_names_the_check_in_the_stage_strip_and_overall_line(self):
+        t = time.time()
+        snap = {"state": "running", "by": "window", "kind": "full", "mode": "report", "started": t - 60,
+                "updated": t, "stages": live.plan(None, "report"), "stage": "new", "substage": "checksums",
+                "step": {"label": "Checksums (new files)", "done": 1, "total": 4, "since": t - 30}, "counts": {}}
+        v = run_panel.describe(snap, now=t)
+        self.assertIn(("New and flagged files: checksums", "now"), v["stages"])
+        self.assertIn(("Checksums", "todo"), v["stages"])
+        self.assertIn("(New and flagged files: checksums)", v["overall_text"])
+
+
+def _fake_fp(path, chunk=4 * 1024 * 1024, background=True):
+    return {"hash": "ab" * 32, "zero_mib": 0, "size": os.path.getsize(path)}
+
+
+class TestStagesSeenInRealRuns(_HomeCase):
+    """What the live file says while a run checks new files: never a stage the run isn't in."""
+
+    def setUp(self):
+        super().setUp()
+        recent = time.time() - 2 * DAY                # new, and past the minimum age
+        for p in self.files[:2]:
+            os.utime(p, (recent, recent))
+        checks.probe = fake_probe
+        self._fp = checks.fingerprint
+        checks.fingerprint = _fake_fp
+        self.addCleanup(setattr, checks, "fingerprint", self._fp)
+        self._deep = checks.deep_check
+        checks.deep_check = lambda *a, **k: {"status": "ok", "detail": "", "errors": 0}   # (so checksums follow)
+        self.addCleanup(setattr, checks, "deep_check", self._deep)
+        self.seen = []
+        real = live.Live.step
+
+        def step(lv, label, *a, **k):
+            self.seen.append((lv.d["stage"], lv.d.get("substage", ""), label))
+            return real(lv, label, *a, **k)
+        p = mock.patch.object(live.Live, "step", step)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _run(self, only):
+        s = settings.load()
+        s["smart"]["enabled"] = False
+        settings.save(s)
+        with mock.patch.object(engine, "sync_plex", return_value=0), \
+                mock.patch.object(engine, "sync_runtimes", return_value=0), \
+                mock.patch.object(smart, "check_and_record", return_value=([], True)):
+            return engine.run(engine.Context(settings.load()), respect_hours=False, only=only)
+
+    def _check_steps(self):
+        return [(st, sub, label) for st, sub, label in self.seen if label.startswith(("Quick", "Deep", "Checksums"))]
+
+    def test_new_files_only(self):
+        self._run("newfiles")
+        steps = self._check_steps()
+        self.assertIn("Checksums (new files)", [s[2] for s in steps])
+        want = {"Quick check (new files)": "quick", "Deep check (new files)": "deep", "Checksums (new files)": "sums"}
+        for st, sub, label in steps:
+            self.assertEqual((st, sub), (want[label], ""), label)
+
+    def test_full_scan(self):
+        self._run("full")
+        steps = self._check_steps()
+        want = {"Quick check (new files)": ("new", "quick checks"), "Deep check (new files)": ("new", "deep checks"),
+                "Checksums (new files)": ("new", "checksums"), "Quick check": ("quick", ""),
+                "Deep check": ("deep", ""), "Checksums": ("sums", "")}
+        self.assertIn("Checksums (new files)", [s[2] for s in steps])
+        for st, sub, label in steps:
+            self.assertEqual((st, sub), want[label], label)
+
+    def test_new_downloads(self):
+        ctx = engine.Context(settings.load())
+        with mock.patch.object(engine, "sync_runtimes", return_value=0):
+            engine.run_new_imports(ctx, self.files[:2])
+        steps = self._check_steps()
+        self.assertIn("Checksums (new files)", [s[2] for s in steps])
+        for st, sub, label in steps:
+            self.assertNotEqual(st, "new", label)
+            self.assertEqual(sub, "", label)
+
+
+class TestDeletionTiming(_Rules):
+    """A quarantined original is deleted by the first Auto-replace scan once its quarantine period (counted from
+    when the new copy passed its check) is over: not a minute before."""
+
+    def _verified(self, days=5):
+        self.ctx.cfg["replace"]["quarantine_days"] = days
+        self.confirm(CORRUPT)
+        self.plan()
+        a = self.con.execute("SELECT * FROM actions").fetchone()
+        new = a["path"].replace(".mkv", " new.mkv")
+        with open(new, "wb") as fh:
+            fh.write(b"y" * 2000)
+        self.arr.listed = new
+        engine.follow_up_actions(self.con, self.ctx)                 # arrived
+        self.con.execute("INSERT INTO files(pkey, path, root, size, mtime, probe_status, deep_status, deep_at, verdict) "
+                         "VALUES(?,?,?,?,?,'ok','ok',?,'ok')", (key_of(new), new, self.lib, 2000, time.time(),
+                                                                 time.time() + 1))
+        _testenv.mark_checked_here(self.con)
+        self.con.commit()
+        engine.follow_up_actions(self.con, self.ctx)                 # its check counts: verified
+        a = self.con.execute("SELECT * FROM actions").fetchone()
+        self.assertEqual(a["status"], "verified")
+        self.assertTrue(a["quarantine_qid"])
+        return a
+
+    def _verified_ago(self, secs):
+        self.con.execute("UPDATE actions SET verified_at=?", (time.time() - secs,))
+        self.con.commit()
+
+    def _row(self):
+        return self.con.execute("SELECT * FROM actions").fetchone()
+
+    def test_kept_until_the_period_is_over_then_deleted(self):
+        a = self._verified(days=5)
+        self._verified_ago(5 * DAY - 120)                            # two minutes to go
+        engine.follow_up_actions(self.con, self.ctx)
+        self.assertTrue(os.path.exists(a["quarantine_path"]))
+        self.assertIsNone(self._row()["wait_kind"])                  # (in its period: nothing to explain)
+        self._verified_ago(5 * DAY + 60)                             # a minute past
+        out = engine.follow_up_actions(self.con, self.ctx)
+        self.assertEqual(out["purged"], 1)
+        self.assertFalse(os.path.exists(a["quarantine_path"]))
+        self.assertEqual(self._row()["status"], "purged")
+        with open(os.path.join(paths.log_dir(), "deletions.log"), encoding="utf-8") as fh:
+            self.assertIn("kept 5 days after that", fh.read())
+
+    def test_the_period_is_the_setting(self):
+        a = self._verified(days=14)
+        self._verified_ago(6 * DAY)
+        engine.follow_up_actions(self.con, self.ctx)
+        self.assertTrue(os.path.exists(a["quarantine_path"]))
+        self.ctx.cfg["replace"]["quarantine_days"] = 5               # shortened: due now
+        engine.follow_up_actions(self.con, self.ctx)
+        self.assertFalse(os.path.exists(a["quarantine_path"]))
+
+    def test_never_by_report_only_or_new_downloads_runs(self):
+        a = self._verified()
+        self._verified_ago(30 * DAY)
+        engine.follow_up_actions(self.con, self.ctx, purge=False, deletions_considered=False)   # Report only
+        engine.follow_up_actions(self.con, self.ctx, purge=False)                              # new downloads
+        self.assertTrue(os.path.exists(a["quarantine_path"]))
+
+    def test_one_from_an_earlier_version_is_kept_and_says_why(self):
+        a = self._verified()
+        self.con.execute("UPDATE actions SET quarantine_qid=NULL")   # (moved before 0.2.0 recorded which file)
+        self._verified_ago(30 * DAY)
+        with self.assertLogs(engine.log, "INFO") as logs:
+            engine.follow_up_actions(self.con, self.ctx)
+        self.assertTrue(os.path.exists(a["quarantine_path"]))
+        r = self._row()
+        self.assertEqual((r["status"], r["wait_kind"], r["wait_reason"]), ("verified", "kept", engine.LEGACY_KEPT))
+        self.assertTrue(any("Ready to delete" in m for m in logs.output))
+        # Ready to delete still removes it
+        res = engine.request_deletion(self.con, self.ctx, [r["id"]], seen={r["id"]: quick_id(r["quarantine_path"])})
+        self.assertEqual(res["deleted"], 1)
+        self.assertFalse(os.path.exists(a["quarantine_path"]))
+
+    def test_one_that_cant_be_found_says_so(self):
+        a = self._verified()
+        self._verified_ago(30 * DAY)
+        moved = a["quarantine_path"] + ".away"
+        os.rename(a["quarantine_path"], moved)                       # (as if its drive were offline)
+        engine.follow_up_actions(self.con, self.ctx)
+        r = self._row()
+        self.assertEqual((r["status"], r["wait_kind"]), ("verified", "kept"))
+        self.assertIn("can't be found", r["wait_reason"])
+        os.rename(moved, a["quarantine_path"])                       # back: deleted at the next scan
+        engine.follow_up_actions(self.con, self.ctx)
+        self.assertFalse(os.path.exists(a["quarantine_path"]))
+        self.assertEqual(self._row()["status"], "purged")
+
+
+if __name__ == "__main__":
+    unittest.main()

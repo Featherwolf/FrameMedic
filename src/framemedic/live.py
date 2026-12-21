@@ -21,6 +21,7 @@ VERSION = 1
 STAGE_LABELS = {"prep": "Getting ready", "new": "New and flagged files", "quick": "Quick checks",
                 "deep": "Deep checks", "sums": "Checksums", "replace": "Replacements", "finish": "Wrapping up"}
 TASK_STAGE = {"probe": "quick", "deep": "deep", "hash": "sums", "verify": "sums"}
+SUB_LABELS = {"probe": "quick checks", "deep": "deep checks", "hash": "checksums", "verify": "checksums"}
 STEP_NAMES = {"drives": "Drive health", "inventory": "Listing files", "plex": "Asking media servers",
               "replace": "Replacements"}
 
@@ -29,10 +30,11 @@ def path() -> str:
     return os.path.join(paths.sub("state"), FILE)
 
 
-def plan(kinds: set | None, mode: str, sums: bool = True) -> list[str]:
+def plan(kinds: set | None, mode: str, sums: bool = True, scoped: bool = False) -> list[str]:
     """The stages a run goes through, in order, for the checks it runs (None: all of them). sums: checksums
-    are switched on."""
-    st = ["prep", "new"]
+    are switched on. scoped: a run that only checks new files (New files only, new downloads), so it has no
+    separate stage for them: their checks show as the quick, deep and checksum stages themselves."""
+    st = ["prep"] if scoped else ["prep", "new"]
     if kinds is None or "probe" in kinds:
         st.append("quick")
     if kinds is None or "deep" in kinds:
@@ -78,10 +80,19 @@ class Live:
             self.heartbeat()
 
     # ---- what the run tells it
-    def stage(self, key: str) -> None:
-        if key in self.d["stages"] and key != self.d["stage"]:
+    def stage(self, key: str, sub: str = "") -> None:
+        if key in self.d["stages"] and (key, sub) != (self.d["stage"], self.d.get("substage", "")):
             self.d["stage"] = key
+            self.d["substage"] = sub
             self.write(force=True)
+
+    def check_stage(self, task: str, new_only: bool) -> None:
+        """The stage for a check phase: new files' checks are part of the new-files stage when the run has one
+        (with which check it's on), and otherwise their own quick, deep or checksum stage."""
+        if new_only and "new" in self.d["stages"]:
+            self.stage("new", SUB_LABELS[task])
+        else:
+            self.stage(TASK_STAGE[task])
 
     def step(self, label: str, done: int = 0, total: int = 0, detail: str = "") -> None:
         self.d["step"] = {"label": label, "detail": detail, "done": int(done or 0), "total": int(total or 0),

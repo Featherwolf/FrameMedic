@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.2
+
+**Fixed**
+- The scan panel shows the stage the scan is really in. New files only and new-download checks go through Quick
+  checks, Deep checks and Checksums; a full scan says which check its new files are on ("New and flagged files:
+  checksums").
+- A quarantined original that isn't deleted when its quarantine period ends now says why on Replacements, and in
+  the log. Originals quarantined by versions before 0.2.0 are never deleted automatically, since those versions
+  didn't record which file they moved: tick them and use **Ready to delete**.
+
 ## 0.4.1
 
 **Changed**
