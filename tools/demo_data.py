@@ -102,8 +102,11 @@ def main():
                     (f"demo{i}", rf"D:\Media\TV\{label}.mkv", son["id"], f"{son['id']}:{i}", i, "[1]", i, label,
                      "truncated: file data stops at 20.1min of 42.0min", rf"D:\FrameMedic-quarantine\{label}.mkv",
                      status, strike, t, t, note))
+        con.execute("UPDATE actions SET quarantine_qid='demo', stage='searched' WHERE pkey=?", (f"demo{i}",))
+        if note.startswith("bad copy") or status == "replaced":     # (a copy that arrived)
+            con.execute("UPDATE actions SET new_path=path WHERE pkey=?", (f"demo{i}",))
         if status == "verified":            # (a new copy that passed its check a day ago: the period counts down)
-            con.execute("UPDATE actions SET verified_at=?, quarantine_qid='demo' WHERE pkey=?", (now - 86400, f"demo{i}"))
+            con.execute("UPDATE actions SET verified_at=? WHERE pkey=?", (now - 86400, f"demo{i}"))
     for disk, model, status, detail in (("Disk 0", "WD Red Plus 14TB", "healthy", "no problems reported [12.7 TB, 34 C, 31,204 h on; smartctl]"),
                                         ("Disk 1", "Seagate IronWolf 16TB", "warning", "8 reallocated sectors [14.6 TB, 38 C, 22,871 h on; smartctl]"),
                                         ("Disk 2", "Seagate IronWolf 16TB", "healthy", "no problems reported [14.6 TB, 36 C, 22,870 h on; smartctl]"),

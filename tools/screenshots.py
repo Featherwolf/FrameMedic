@@ -23,6 +23,10 @@ def main():
     app = QApplication(sys.argv[:1])
     if dark:
         app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
+        from framemedic import settings as settings_mod   # (the demo folder's own setting: offscreen Qt can ignore
+        s = settings_mod.load()                            # the colour scheme asked for above)
+        s["ui"]["theme"] = "dark"
+        settings_mod.save(s)
     from framemedic import engine
     from framemedic.gui import app as gapp, theme
     engine.setup_logging()
