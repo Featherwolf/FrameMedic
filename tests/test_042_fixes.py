@@ -524,5 +524,44 @@ class TestOutlookRound2(TestDeletionOutlook):
         self.assertIn("last check", self._say(t))
 
 
+
+class _NotFoundThenFine:
+    """A Sonarr where one show was removed (404) and the others answer."""
+    name = "Sonarr"
+
+    def __init__(self, bad_parent):
+        self.bad, self.calls = bad_parent, []
+
+    def current_file(self, parent_id, ids):
+        self.calls.append(parent_id)
+        if parent_id == self.bad:
+            raise engine.ApiError("not found", status=404)
+        return None
+
+
+class TestReviewRound3(_Rules):
+    def test_a_removed_show_doesnt_stop_the_others_being_asked(self):
+        self.confirm(CORRUPT)
+        self.plan(limit=3)
+        rows = self.con.execute("SELECT id, parent_id FROM actions ORDER BY id").fetchall()
+        self.assertGreaterEqual(len(rows), 2)
+        self.con.execute("UPDATE actions SET parent_id=id")
+        self.con.commit()
+        arr = _NotFoundThenFine(bad_parent=rows[0]["id"])
+        self.ctx.arrs = {"c1": arr}
+        engine.follow_up_actions(self.con, self.ctx)
+        self.assertEqual(sorted(set(arr.calls)), sorted(r["id"] for r in rows))
+
+    def test_a_quarantine_folder_named_like_a_library_doesnt_hide_it(self):
+        a = self.con.execute("SELECT * FROM actions").fetchone() if self.con.execute(
+            "SELECT COUNT(*) FROM actions").fetchone()[0] else {"quarantine_path": None}
+        self.ctx.cfg["replace"]["quarantine_location"] = "folder"
+        self.ctx.cfg["replace"]["quarantine_folder"] = self.lib.rstrip("\\/")[:-2]   # a prefix of the library
+        inside = os.path.join(self.lib, "Show", "x.mkv")
+        self.assertFalse(engine._in_quarantine(self.ctx, a, inside))
+        self.ctx.cfg["replace"]["quarantine_folder"] = os.path.join(self.lib, "q")
+        self.assertTrue(engine._in_quarantine(self.ctx, a, os.path.join(self.lib, "q", "x.mkv")))
+
+
 if __name__ == "__main__":
     unittest.main()

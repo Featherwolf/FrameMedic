@@ -1490,12 +1490,18 @@ def _in_quarantine(ctx, a, p: str) -> bool:
     """`p` is this action's quarantined original, or inside a quarantine folder: never a replacement."""
     if a["quarantine_path"] and key_of(p) == key_of(a["quarantine_path"]):
         return True
-    name = os.path.normcase((ctx.cfg.get("replace") or {}).get("quarantine_dirname") or "")
-    folder = (ctx.cfg.get("replace") or {}).get("quarantine_folder") or ""
-    parts = [os.path.normcase(x) for x in os.path.normpath(p).split(os.sep)]
-    if name and name in parts:
-        return True
-    return bool(folder) and key_of(p).startswith(key_of(os.path.join(folder, "")))
+    try:
+        return settings_mod.in_quarantine(ctx.cfg, p)
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+
+
+def _unreachable(e: Exception) -> bool:
+    """The server didn't answer, or failed as a whole (not an answer about one item, such as a 404 for a show
+    that was removed): its other items aren't asked again in this follow-up."""
+    if isinstance(e, ApiError):
+        return e.status is None or e.status >= 500 or e.status in (408, 429)
+    return isinstance(e, OSError)
 
 
 def _other_current_file(ctx, a, down: set | None = None) -> str | None:
@@ -1511,7 +1517,7 @@ def _other_current_file(ctx, a, down: set | None = None) -> str | None:
     try:
         cur = arr.current_file(a["parent_id"], json.loads(a["item_ids"] or "[]"))
     except Exception as e:            # noqa: BLE001 - can't ask: nothing changes
-        if down is not None and isinstance(e, (ApiError, OSError)):
+        if down is not None and _unreachable(e):
             down.add(a["service"])
         return None
     if not cur or not isinstance(cur, str):
@@ -1570,7 +1576,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
             p = arr.current_file(a["parent_id"], json.loads(a["item_ids"]))
         except ApiError as e:
             log.warning("action %d: cannot ask %s: %s", a["id"], arr.name, e)
-            down.add(a["service"])
+            if _unreachable(e):
+                down.add(a["service"])
             continue
         if p and _in_quarantine(ctx, a, p):
             p = None                          # (never the quarantined original itself)
