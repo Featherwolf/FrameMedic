@@ -212,7 +212,8 @@ language tracks.
 ## What gets checked first
 
 Every file gets the quick check before any deep check starts. Files you asked to re-check, then new or
-changed files, always go first (New files only takes just the new and changed ones). A file deep-checked
+changed files, always go first (New files only takes just the new and changed ones, and
+new copies that replacements are waiting on). A file deep-checked
 from 0.4.0 on and renamed in its folder (the same file: its ID, size, time and fingerprint) keeps its
 results instead of counting as new; a copy counts as new. If you turn on *Check files again when they're moved
 to another folder* (Settings > Checks; off by default), an OK file moved unchanged is checked again in its normal

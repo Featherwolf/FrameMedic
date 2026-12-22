@@ -614,10 +614,18 @@ class TestAFollowedCopyIsCheckedInTheSameScan(TestStagesSeenInRealRuns):
         other = self.files[-2]
         os.utime(other, (time.time() - 60 * DAY,) * 2)
         self._run("full")
-        self.con.execute("UPDATE files SET queued='recheck' WHERE pkey=?", (key_of(other),))
-        self.con.commit()
-        self._run("newfiles")
-        self.assertEqual(self._f(other)["queued"], "recheck")
+        for state in ("recheck", "rechecking"):             # (rechecking: left by an interrupted scan)
+            engine.store.reset_checks(self.con, "pkey=?", (key_of(other),))
+            self.con.execute("UPDATE files SET queued=? WHERE pkey=?", (state, key_of(other)))
+            self.con.commit()
+            self._run("newfiles")
+            self.assertEqual((self._f(other)["queued"], self._f(other)["probe_status"]), (state, None))
+
+    def test_a_sample_scan_never_wipes_its_results(self):
+        with mock.patch.object(engine.random, "sample", return_value=[key_of(self.files[0])]), \
+                mock.patch.object(smart, "check_and_record", return_value=([], True)):
+            engine.run(engine.Context(settings.load()), respect_hours=False, only="newfiles", sample=1)
+        self.assertEqual((self._f()["queued"], self._f()["verdict"]), ("recheck", "ok"))
 
     def test_one_still_being_written_waits(self):
         self.con.execute("UPDATE files SET changed_at=? WHERE pkey=?", (time.time(), key_of(self.old)))

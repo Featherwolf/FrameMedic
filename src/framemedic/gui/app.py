@@ -102,8 +102,9 @@ class MainWindow(QMainWindow):
         m.addSection("What to run now")
         for label, only, tip in (
                 ("Full scan", "full", "Quick checks, deep checks and checksums, then replacements"),
-                ("New files only", "newfiles", "Check only new and changed files, then replace what's broken "
-                                               "(in Auto-replace mode). The backlog waits for a full scan."),
+                ("New files only", "newfiles", "Check only new and changed files, and new copies that replacements are "
+                                               "waiting on, then replace what's broken (in Auto-replace mode). The "
+                                               "backlog waits for a full scan."),
                 ("Quick checks only", "quick", "Does each file open, with video and a real length? Fast."),
                 ("Deep checks only", "deep", "Decode samples of files already quick-checked"),
                 ("Checksums only", "checksums", "Take and re-verify checksums (silent corruption)")):

@@ -4007,12 +4007,12 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             if mode != "replace" and not budget.expired():
                 # Report only: still notice arrivals and checked copies; deleting waits for Auto-replace
                 stats.update(follow_up_actions(con, ctx, purge=False, deletions_considered=False))
-                if kinds is None and not quick_only:
+                if kinds is None and not quick_only and sample is None:
                     start_followed_rechecks(con, ctx)
             if mode == "replace" and not budget.expired():
                 ctx.progress("replace", 0, 0, "Following up earlier replacements")
                 stats.update(follow_up_actions(con, ctx))
-                if kinds is None and not quick_only:       # (before any replacement: a re-check wins)
+                if kinds is None and not quick_only and sample is None:       # (before any replacement: a re-check wins)
                     start_followed_rechecks(con, ctx)
                 try:
                     ctx.progress("replace", 0, 0, "Replacing corrupt files found earlier")
