@@ -22,7 +22,9 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   the safety brake is on, and only while the replacement is still there and good. It's deleted by the first
   Auto-replace scan after that (Report only and new-download checks never delete). The **Deleted** column on
   Replacements shows when, or why not. If Sonarr/Radarr ends up with a different file (one you picked, or an
-  upgrade), that file is checked and the period starts again. Every permanent
+  upgrade), that file is checked and the period starts again. A replacement that isn't getting on (Sonarr/Radarr
+  can't be asked, or the new copy is missing, can't be checked or didn't check clean) says why, then asks for your
+  attention, and is still followed. Every permanent
   deletion is written to a **deletion log** (Replacements > Deletion log) with what was deleted, when
   and why. To clear quarantine sooner, tick files there and press **Ready to delete**.
 - **Folders you didn't connect stay yours.** A file in a folder that isn't connected to Sonarr/Radarr

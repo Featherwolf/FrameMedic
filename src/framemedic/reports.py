@@ -53,7 +53,7 @@ def _risky_next(con) -> int:
 
 # replacements Sonarr/Radarr couldn't confirm since a given time (only this database's own, in a status the reason
 # belongs to)
-WAIT_STATUSES = ("replaced", "superseded", "verified", "needs_attention")
+WAIT_STATUSES = ("pending", "replaced", "superseded", "verified", "needs_attention")
 CONFIRM_STUCK_SQL = ("SELECT COUNT(*) FROM actions WHERE wait_kind='confirm' AND wait_since < ? AND imported IS NULL "
                      "AND status IN ('replaced','verified','needs_attention') AND delete_requested IS NULL")
 

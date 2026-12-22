@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
 
 from framemedic import checks, engine, live, paths, settings, smart  # noqa: E402
-from framemedic.gui import run_panel  # noqa: E402
+from framemedic.gui import page_replacements, run_panel  # noqa: E402
 from framemedic.util import key_of, quick_id  # noqa: E402
 from test_replace_rules import CORRUPT, _Rules  # noqa: E402
 from test_resume import _HomeCase, fake_probe  # noqa: E402
@@ -632,6 +632,127 @@ class TestAFollowedCopyIsCheckedInTheSameScan(TestStagesSeenInRealRuns):
         self.con.commit()
         self.assertEqual(engine.start_followed_rechecks(self.con, engine.Context(settings.load())), 0)
         self.assertEqual(self._f()["queued"], "recheck")
+
+
+class TestNothingWaitsSilently(_Followed):
+    """Every replacement that isn't getting on says why, asks for attention in the end, and is still followed."""
+
+    def _later(self, hours):
+        real = time.time
+        p = mock.patch("time.time", lambda: real() + hours * 3600)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _arrived(self, **result):
+        """A new copy that arrived, then a deep check of it made here with this result."""
+        p = self._file("Show - new.mkv")
+        self.ctx.arrs["c1"].listed = p
+        self._follow(purge=False)
+        self._checked_ok(p)
+        for k, v in result.items():
+            self.con.execute(f"UPDATE files SET {k}=? WHERE pkey=?", (v, key_of(p)))
+        _testenv.mark_checked_here(self.con)
+        engine.store.refresh_verdict(self.con, key_of(p))
+        self.con.commit()
+        self._follow(purge=False)
+        return p
+
+    def _picks_up_a_good_one(self):
+        good = self._file("Show - mine.mkv")
+        self.ctx.arrs["c1"].listed = good
+        self._follow(purge=False)
+        self._checked_ok(good)
+        self._follow(purge=False)
+        self.assertEqual(self._row()["status"], "verified")
+
+    def test_a_download_that_cant_be_noticed_says_why_then_times_out(self):
+        arr, outside = self.ctx.arrs["c1"], os.path.join(self.home, "elsewhere.mkv")
+        with open(outside, "wb") as fh:
+            fh.write(b"y")
+
+        def fails(e):
+            def current_file(parent, ids):
+                raise e
+            return mock.Mock(spec=["current_file", "name"], current_file=current_file)
+        for name, stand_in, says in (
+                ("no connection", None, "connection is gone"),
+                ("down", fails(engine.ApiError("no answer")), "couldn't be asked"),
+                ("removed there", fails(engine.ApiError("not found", 404)), "doesn't have this item any more"),
+                ("an odd answer", fails(KeyError("path")), "couldn't be asked"),
+                ("not in the library", mock.Mock(spec=["current_file"], current_file=lambda *a: outside),
+                 "can't find in your library folders")):
+            with self.subTest(name):
+                if stand_in:
+                    stand_in.name = "Sonarr"
+                self.ctx.arrs = {"c1": stand_in} if stand_in else {}
+                self._follow()
+                r = self._row()
+                self.assertEqual((r["status"], r["wait_kind"]), ("pending", "download"))
+                self.assertIn(says, r["wait_reason"])
+                self.assertIn(says, page_replacements.note_text(r))
+        self.ctx.arrs = {"c1": arr}
+        self._follow()
+        self.assertIsNone(self._row()["wait_reason"])         # (answers again: nothing to explain)
+        self.ctx.arrs = {}
+        self._later(97)
+        self._follow()
+        self.assertEqual(self._row()["status"], "needs_attention")
+        self.assertIn("connection is gone", self._row()["note"])
+        self.ctx.arrs = {"c1": arr}
+        self._picks_up_a_good_one()
+
+    def test_one_odd_answer_doesnt_stop_the_others(self):
+        self.con.execute("INSERT INTO actions(pkey, path, service, item_key, parent_id, item_ids, status, stage, "
+                         "created, updated) VALUES('z','z','c1','c1:9',9,NULL,'pending','searched',?,?)",
+                         (time.time(), time.time()))
+        self.con.execute("UPDATE actions SET id=0 WHERE pkey='z'")        # (asked first)
+        self.con.commit()
+        self.ctx.arrs["c1"].listed = self._file("Show - new.mkv")
+        self._follow()
+        self.assertEqual(self._row()["status"], "replaced")
+
+    def test_a_copy_whose_check_wasnt_clean_asks_for_attention(self):
+        for name, result, says in (("suspect", {"deep_status": "suspect", "deep_detail": "a few odd frames"},
+                                    "a few odd frames"),
+                                   ("short", {"meta_status": "suspect", "meta_detail": "12 min"}, "12 min"),
+                                   ("ignored", {"user_override": "ignore"}, "you set the new copy to Ignore")):
+            with self.subTest(name):
+                self.con.execute("UPDATE actions SET status='pending', new_path=NULL")
+                self._arrived(**result)
+                r = self._row()
+                self.assertEqual(r["status"], "needs_attention")
+                self.assertIn(says, r["note"])
+                self.assertTrue(os.path.exists(r["quarantine_path"]))
+        self._picks_up_a_good_one()
+
+    def test_a_copy_that_cant_be_checked_is_tried_again_then_asks(self):
+        p = self._arrived(deep_status="error", deep_detail="couldn't read")
+        r = self._row()
+        self.assertEqual((r["status"], r["wait_kind"]), ("replaced", "check"))
+        self.assertIn("couldn't read", r["wait_reason"])
+        # while it's being checked again the reason and its time stay, so the time isn't started over every scan
+        self.con.execute("UPDATE files SET probe_status=NULL, deep_status=NULL, verdict=NULL WHERE pkey=?", (key_of(p),))
+        self._follow()
+        self.assertEqual(self._row()["wait_since"], r["wait_since"])
+        self.con.execute("UPDATE files SET probe_status='error', probe_detail='no' WHERE pkey=?", (key_of(p),))
+        self.con.commit()
+        self._later(97)
+        self._follow()
+        self.assertEqual(self._row()["status"], "needs_attention")
+
+    def test_a_copy_that_disappears_asks_and_is_followed_when_its_back(self):
+        p = self._file("Show - new.mkv")
+        self.ctx.arrs["c1"].listed = p
+        self._follow()
+        os.remove(p)
+        self.ctx.arrs["c1"].listed = None
+        self._follow()
+        self.assertIn("can't be found", self._row()["wait_reason"])
+        self._later(97)
+        self._follow()
+        self.assertEqual(self._row()["status"], "needs_attention")
+        self.assertTrue(os.path.exists(self._row()["quarantine_path"]))
+        self._picks_up_a_good_one()
 
 
 if __name__ == "__main__":

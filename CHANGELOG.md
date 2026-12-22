@@ -13,6 +13,10 @@
   for good.
 - The new copy a replacement is waiting on is checked in the same full or New files only scan, if it hasn't
   changed for an hour (the minimum file age). Before, an older file waited for the next full scan.
+- No replacement waits without saying why. If its download can't be noticed, or its new copy is missing, can't be
+  checked or didn't check clean, Replacements gives the reason and then lists it under *Needs attention*. It's
+  still followed there. Before, it could stay at "waiting" for good, and an unexpected Sonarr/Radarr answer about
+  one item could stop the scan.
 - The scan panel shows the stage the scan is really in. New files only and new-download checks go through Quick
   checks, Deep checks and Checksums; a full scan says which check its new files are on ("New and flagged files:
   checksums").

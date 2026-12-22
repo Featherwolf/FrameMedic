@@ -1555,6 +1555,63 @@ SWAPPED_NOTE = ("; Sonarr/Radarr now has a different file for it (one you picked
                 "checked instead, and the quarantine period starts again once it passes")
 
 
+def _several_items(a) -> bool:
+    try:
+        return len(json.loads(a["item_ids"] or "[]")) > 1
+    except (TypeError, ValueError):
+        return False
+
+
+UNCHECKABLE = "The new copy couldn't be checked"
+
+
+def _new_copy_trouble(con, a, checked_after: bool) -> tuple[str | None, str, bool]:
+    """What keeps a downloaded new copy (which hasn't failed) from passing its check: (why, what you can do, True
+    when another scan won't change it). None: nothing is wrong, its check just hasn't run yet."""
+    again = "Search for it again in Sonarr/Radarr: a new download is followed"
+    if not os.path.exists(a["new_path"]):
+        return "The new copy can't be found (it was removed, or its drive is offline)", again, False
+    f = con.execute("SELECT * FROM files WHERE pkey=?", (key_of(a["new_path"]),)).fetchone()
+    if not f:
+        return ("The new copy isn't in FrameMedic's list of your library yet (if it stays that way, its type or name "
+                "is one that's skipped)"), "Check it yourself, then restore the original or use Ready to delete", False
+    yours = "If it plays fine, use Ready to delete to remove the original; if not, ask for another replacement " \
+            "(Files > Replace on next run)"
+    if f["verdict"] == "ignored":
+        return "You set the new copy to Ignore, so its check doesn't count", yours, True
+    failed = next((f[c + "_detail"] or "no details" for c in ("probe", "deep") if f[c + "_status"] == "error"), None)
+    if failed is None and not checked_after and (f["deep_at"] or 0) >= (a["arrived_at"] or a["updated"] or 0) \
+            and f["deep_status"]:
+        failed = "it changed or was in use meanwhile"
+    if failed is not None:
+        return f"{UNCHECKABLE}: {failed[:200]}", yours, False
+    if checked_after and f["verdict"] == "suspect":
+        said = next((f[c + "_detail"] for c in ("deep", "probe", "hash", "meta")
+                     if f[c + "_status"] in ("suspect", "corrupt") and f[c + "_detail"]),
+                    "your media server couldn't read it" if f["plex_flag"] else "no details")
+        return f"The new copy's check wasn't clean: {said[:200]}", yours, True
+    return None, "", False
+
+
+def _follow_unproven_copy(con, a, checked_after: bool, rc: dict) -> None:
+    """A downloaded new copy that hasn't passed or failed: say what's in the way, and once that's final, or has
+    lasted as long as a download may take, ask for your attention. It's still followed after that."""
+    why, todo, final = _new_copy_trouble(con, a, checked_after)
+    if not why:
+        # (a copy that couldn't be checked is being checked again: its reason and time stay until there's a result)
+        if not ((a["wait_reason"] or "").startswith(UNCHECKABLE) and con.execute(
+                "SELECT 1 FROM files WHERE pkey=? AND deep_status IS NULL", (key_of(a["new_path"]),)).fetchone()):
+            _set_wait(con, a, None)
+        return
+    since = a["wait_since"] if a["wait_kind"] == "check" and a["wait_since"] else now()
+    if final or now() - since > 3600 * rc["replacement_timeout_hours"]:
+        con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? WHERE id=?",
+                    (f"; {why[0].lower() + why[1:]}. The original is kept. {todo}", now(), a["id"]))
+        log.warning("action %d: the new copy hasn't passed its check - paused for review", a["id"])
+    else:
+        _set_wait(con, a, "check", f"{why}. It's tried again at the next scan.")
+
+
 def followed_copies(con) -> list[str]:
     """The files that replacements are waiting on: downloaded, and not yet passed a check of their own."""
     return sorted({key_of(r[0]) for r in con.execute(
@@ -1591,21 +1648,28 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
             return out               # (a short run asked to stop: each item is finished or untouched)
         late = a["status"] == "needs_attention"
         arr = ctx.arrs.get(a["service"])
-        if not arr or a["service"] in down:
-            continue
-        try:
-            p = arr.current_file(a["parent_id"], json.loads(a["item_ids"]))
-        except ApiError as e:
-            log.warning("action %d: cannot ask %s: %s", a["id"], arr.name, e)
-            if _unreachable(e):
-                down.add(a["service"])
-            continue
+        p, why = None, None                   # why: what's in the way of noticing its download, if anything is
+        if not arr:
+            why = "Its Sonarr/Radarr connection is gone or can't be used (see Connections)"
+        elif a["service"] in down:
+            why = f"{arr.name} couldn't be asked about it"
+        else:
+            try:
+                p = arr.current_file(a["parent_id"], json.loads(a["item_ids"]))
+            except Exception as e:            # noqa: BLE001 - (one item's odd answer never stops the others)
+                log.warning("action %d: cannot ask %s: %s", a["id"], arr.name,
+                            e if isinstance(e, ApiError) else type(e).__name__)
+                if _unreachable(e):
+                    down.add(a["service"])
+                why = (f"{arr.name} doesn't have this item any more"
+                       if isinstance(e, ApiError) and e.status == 404 else f"{arr.name} couldn't be asked about it")
         if p and _in_quarantine(ctx, a, p):
             p = None                          # (never the quarantined original itself)
         if p and (not _in_library(ctx, p) or _shares_key(p)):   # a file that's really there, in your library
             log.info("action %d: %s names a new file that isn't in your library folders yet; waiting", a["id"],
                      arr.name)
-            continue
+            p, why = None, (f"{arr.name} has a new file for it that FrameMedic can't find in your library folders "
+                            "(check the folders on Connections)")
         if p:                                 # the path as named (never swapped for an inventory spelling)
             p = os.path.normpath(p)
         if p:
@@ -1613,9 +1677,15 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
             out["replaced"] += 1
             log.info("action %d: replacement arrived%s", a["id"], " (after the timeout)" if late else "")
         elif not late and now() - a["created"] > 3600 * rc["replacement_timeout_hours"]:
+            if not why and _several_items(a):
+                why = ("It held several episodes: if they came as separate files, check those, then use Ready to "
+                       "delete")
             con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
-                        (f"no replacement downloaded within {rc['replacement_timeout_hours']}h", now(), a["id"]))
+                        (f"no replacement downloaded within {rc['replacement_timeout_hours']}h"
+                         + (f". {why}" if why else ""), now(), a["id"]))
             out["timed_out"] += 1
+        elif not late:
+            _set_wait(con, a, "download" if why else None, f"{why}. It's tried again at the next scan." if why else None)
     for a in con.execute("SELECT * FROM actions WHERE (status IN ('replaced','superseded') OR "
                          "(status='needs_attention' AND stage='searched')) AND new_path IS NOT NULL "
                          "AND imported IS NULL").fetchall():
@@ -1681,6 +1751,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
                                        "replacement (Files > Replace on next run)", now(), a["id"]))
             log.warning("action %d: the new copy failed its check too%s - paused for review", a["id"],
                         " (same failure)" if same else "")
+        elif a["status"] == "replaced":
+            _follow_unproven_copy(con, a, checked_after, rc)
         elif a["status"] != "superseded":
             _set_wait(con, a, None)                   # (no longer waiting on Sonarr/Radarr)
     for a in con.execute("SELECT * FROM actions WHERE status='verified' AND quarantine_path IS NOT NULL "
