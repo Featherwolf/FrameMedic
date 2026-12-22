@@ -1,6 +1,8 @@
 """0.4.2: the scan panel's stage is the one the run is actually in, and quarantined originals are deleted on the
 first Auto-replace scan after their quarantine period (or say why they're kept)."""
+import json
 import os
+import shutil
 import sys
 import time
 import unittest
@@ -694,6 +696,9 @@ class TestNothingWaitsSilently(_Followed):
         self._follow()
         self.assertIsNone(self._row()["wait_reason"])         # (answers again: nothing to explain)
         self.ctx.arrs = {}
+        self.con.execute("UPDATE actions SET created=created-?", (100 * 3600,))
+        self._follow()                                        # (one look that failed, however old it is, isn't a timeout)
+        self.assertEqual(self._row()["status"], "pending")
         self._later(97)
         self._follow()
         self.assertEqual(self._row()["status"], "needs_attention")
@@ -739,6 +744,71 @@ class TestNothingWaitsSilently(_Followed):
         self._later(97)
         self._follow()
         self.assertEqual(self._row()["status"], "needs_attention")
+
+    def test_a_media_servers_flag_alone_isnt_final(self):
+        p = self._arrived(plex_flag="can't read it")
+        r = self._row()
+        self.assertEqual((r["status"], r["wait_kind"]), ("replaced", "check"))
+        self.assertIn("your media server", r["wait_reason"])
+        self.con.execute("UPDATE files SET plex_flag=NULL")
+        engine.store.refresh_verdict(self.con, key_of(p))
+        self._follow(purge=False)
+        self.assertEqual(self._row()["status"], "verified")
+
+    def test_what_to_do_goes_once_its_resolved(self):
+        self._arrived(deep_status="suspect", deep_detail="a few odd frames")
+        self.assertIn("Replace on next run", page_replacements.note_text(self._row()))
+        self._follow(purge=False)                              # (and stays while it's true)
+        self.assertIn("Replace on next run", page_replacements.note_text(self._row()))
+        self._picks_up_a_good_one()
+        self.assertNotIn("Replace on next run", page_replacements.note_text(self._row()))
+
+    def test_replace_on_next_run_works_on_any_copy_that_needs_attention(self):
+        for name, result in (("couldn't be opened", {"probe_status": "error", "deep_status": None}),
+                             ("in use", {"deep_status": "error"}), ("suspect", {"deep_status": "suspect"})):
+            with self.subTest(name):
+                self.con.execute("UPDATE actions SET status='needs_attention', new_path=NULL, strike=2")
+                p = self._arrived(**result)
+                if name == "in use":
+                    self.con.execute("UPDATE files SET local_deep_qid=NULL WHERE pkey=?", (key_of(p),))
+                self.con.execute("UPDATE files SET queued=NULL WHERE pkey=?", (key_of(p),))
+                engine.store.set_override(self.con, key_of(p), "replace")
+                self._follow(purge=False)
+                self.assertIsNone(self.con.execute("SELECT queued FROM files WHERE pkey=?",
+                                                   (key_of(p),)).fetchone()[0])
+
+    def test_your_mark_goes_past_the_limit_on_automatic_tries(self):
+        self.ctx.cfg["replace"]["max_strikes"] = 1
+        p = self._file("Show - S01E01 b.mkv")
+        arr = self.ctx.arrs["c1"]
+        arr.match = lambda path: {"parent_id": 1, "file_id": 10, "item_ids": json.loads(self.a["item_ids"]),
+                                  "monitored": True, "label": "b", "size": os.path.getsize(path)}
+        self._checked_ok(p)
+        self.con.execute("UPDATE files SET deep_status='corrupt', deep_detail='x', verdict='corrupt', mtime=1 "
+                         "WHERE pkey=?", (key_of(p),))
+        os.utime(p, (1, 1))
+        _testenv.mark_checked_here(self.con)
+        self.con.execute("DELETE FROM files WHERE pkey<>?", (key_of(p),))
+        self.con.execute("UPDATE actions SET status='verified'")
+        self.con.commit()
+        self.assertIn("not trying again automatically", self.plan()[0]["note"])
+        self.assertTrue(os.path.exists(p))
+        self.con.execute("DELETE FROM actions WHERE id<>?", (self.a["id"],))
+        engine.store.set_override(self.con, key_of(p), "replace")
+        self.assertEqual(self.plan()[0]["outcome"], "replaced")
+
+    def test_one_interrupted_before_its_search_is_followed(self):
+        for stage in ("deleted", "deleting"):
+            with self.subTest(stage):
+                self.con.execute("UPDATE actions SET status='needs_attention', stage=?, new_path=NULL", (stage,))
+                self.con.commit()
+                back = os.path.join(os.path.dirname(self.a["path"]), "same.mkv")
+                shutil.copyfile(self.a["quarantine_path"], back)          # the original again: not a replacement
+                self.ctx.arrs["c1"].listed = back
+                self._follow(purge=False)
+                self.assertEqual(self._row()["status"], "needs_attention")
+                self._picks_up_a_good_one()
+                self.assertEqual(self._row()["stage"], stage)             # (what Restore goes by)
 
     def test_a_copy_that_disappears_asks_and_is_followed_when_its_back(self):
         p = self._file("Show - new.mkv")

@@ -1452,7 +1452,8 @@ def recover_interrupted_replacements(con, ctx: Context) -> int:
             log.warning("replacement #%d was interrupted after the delete - search started now", a["id"])
         except ApiError as e:
             con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
-                        (f"interrupted after the delete and the search couldn't be started: {e}", now(), a["id"]))
+                        (f"interrupted after the delete and the search couldn't be started: {e}. Search for it in "
+                         "Sonarr/Radarr: a new download is followed", now(), a["id"]))
     con.commit()
     return n
 
@@ -1577,20 +1578,28 @@ def _new_copy_trouble(con, a, checked_after: bool) -> tuple[str | None, str, boo
                 "is one that's skipped)"), "Check it yourself, then restore the original or use Ready to delete", False
     yours = "If it plays fine, use Ready to delete to remove the original; if not, ask for another replacement " \
             "(Files > Replace on next run)"
+    if f["user_override"] == "replace":
+        return "You asked for another replacement: it starts at the next Auto-replace scan that can", "", False
     if f["verdict"] == "ignored":
         return "You set the new copy to Ignore, so its check doesn't count", yours, True
     failed = next((f[c + "_detail"] or "no details" for c in ("probe", "deep") if f[c + "_status"] == "error"), None)
-    if failed is None and not checked_after and (f["deep_at"] or 0) >= (a["arrived_at"] or a["updated"] or 0) \
-            and f["deep_status"]:
+    if failed is None and f["deep_status"] and not f["local_deep_qid"] and not f["imported"] \
+            and (f["deep_at"] or 0) >= (a["arrived_at"] or a["updated"] or 0):
         failed = "it changed or was in use meanwhile"
     if failed is not None:
         return f"{UNCHECKABLE}: {failed[:200]}", yours, False
     if checked_after and f["verdict"] == "suspect":
-        said = next((f[c + "_detail"] for c in ("deep", "probe", "hash", "meta")
-                     if f[c + "_status"] in ("suspect", "corrupt") and f[c + "_detail"]),
-                    "your media server couldn't read it" if f["plex_flag"] else "no details")
-        return f"The new copy's check wasn't clean: {said[:200]}", yours, True
+        said = [f[c + "_detail"] or "no details" for c in ("deep", "probe", "hash", "meta")
+                if f[c + "_status"] in ("suspect", "corrupt")]
+        if not said:                     # (often just not analysed yet)
+            return "The new copy passed its check, but your media server says it can't read it", yours, False
+        return f"The new copy's check wasn't clean: {said[0][:200]}", yours, True
     return None, "", False
+
+
+def _say_what_to_do(con, a, why: str, todo: str) -> None:
+    """For a new copy that needs your attention (cleared by itself once its status changes)."""
+    _set_wait(con, a, "check", f"{why}. The original is kept. {todo}".rstrip(" .") + ".")
 
 
 def _follow_unproven_copy(con, a, checked_after: bool, rc: dict) -> None:
@@ -1606,8 +1615,9 @@ def _follow_unproven_copy(con, a, checked_after: bool, rc: dict) -> None:
     since = a["wait_since"] if a["wait_kind"] == "check" and a["wait_since"] else now()
     if final or now() - since > 3600 * rc["replacement_timeout_hours"]:
         con.execute("UPDATE actions SET status='needs_attention', note=COALESCE(note,'')||?, updated=? WHERE id=?",
-                    (f"; {why[0].lower() + why[1:]}. The original is kept. {todo}", now(), a["id"]))
+                    (f"; {why[0].lower() + why[1:]}", now(), a["id"]))
         log.warning("action %d: the new copy hasn't passed its check - paused for review", a["id"])
+        _say_what_to_do(con, {**dict(a), "status": "needs_attention"}, why, todo)
     else:
         _set_wait(con, a, "check", f"{why}. It's tried again at the next scan.")
 
@@ -1640,9 +1650,10 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
     out = {"replaced": 0, "timed_out": 0, "purged": 0}
     down: set = set()                # connections that didn't answer in this follow-up: not asked again
     # waiting for a download; and ones that timed out, in case one arrives later (picked by you, or found late)
+    # (also ones interrupted before their search was sent: you may have searched for it yourself)
     for a in con.execute("SELECT * FROM actions WHERE status='pending' OR (status='needs_attention' AND "
-                         "stage='searched' AND new_path IS NULL AND quarantine_path IS NOT NULL AND imported IS NULL)"
-                         ).fetchall():
+                         "stage IN ('searched','deleting','deleted') AND new_path IS NULL AND "
+                         "quarantine_path IS NOT NULL AND imported IS NULL)").fetchall():
         con.commit()                 # never hold the database while asking Sonarr/Radarr
         if should_stop and should_stop():
             return out               # (a short run asked to stop: each item is finished or untouched)
@@ -1670,24 +1681,31 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
                      arr.name)
             p, why = None, (f"{arr.name} has a new file for it that FrameMedic can't find in your library folders "
                             "(check the folders on Connections)")
+        if p and a["stage"] != "searched" and late and (
+                not a["quarantine_qid"] or quick_id(p) in (None, a["quarantine_qid"])):
+            p = None                          # (interrupted: only a file that surely isn't the original again)
         if p:                                 # the path as named (never swapped for an inventory spelling)
             p = os.path.normpath(p)
         if p:
-            _arrive(con, a, p, "; a replacement arrived after the timeout" if late else "")
+            _arrive(con, a, p, ("; a replacement arrived after the timeout" if a["stage"] == "searched" else
+                                "; a replacement arrived") if late else "")
             out["replaced"] += 1
             log.info("action %d: replacement arrived%s", a["id"], " (after the timeout)" if late else "")
-        elif not late and now() - a["created"] > 3600 * rc["replacement_timeout_hours"]:
-            if not why and _several_items(a):
-                why = ("It held several episodes: if they came as separate files, check those, then use Ready to "
-                       "delete")
+        elif not late and why and now() - (a["wait_since"] if a["wait_kind"] == "download" and a["wait_since"]
+                                           else now()) > 3600 * rc["replacement_timeout_hours"]:
             con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
-                        (f"no replacement downloaded within {rc['replacement_timeout_hours']}h"
-                         + (f". {why}" if why else ""), now(), a["id"]))
+                        (f"no replacement noticed for {rc['replacement_timeout_hours']}h: {why}", now(), a["id"]))
+            out["timed_out"] += 1
+        elif not late and not why and now() - a["created"] > 3600 * rc["replacement_timeout_hours"]:
+            several = (". It held several episodes: if they came as separate files, check those, then use Ready to "
+                       "delete" if _several_items(a) else "")
+            con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
+                        (f"no replacement downloaded within {rc['replacement_timeout_hours']}h{several}", now(), a["id"]))
             out["timed_out"] += 1
         elif not late:
             _set_wait(con, a, "download" if why else None, f"{why}. It's tried again at the next scan." if why else None)
     for a in con.execute("SELECT * FROM actions WHERE (status IN ('replaced','superseded') OR "
-                         "(status='needs_attention' AND stage='searched')) AND new_path IS NOT NULL "
+                         "(status='needs_attention' AND stage IN ('searched','deleting','deleted'))) AND new_path IS NOT NULL "
                          "AND imported IS NULL").fetchall():
         con.commit()             # never hold the database while asking Sonarr/Radarr
         if should_stop and should_stop():
@@ -1719,8 +1737,9 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
                              and f["local_deep_proof"] == store.check_proof(f["local_deep_seq"], f["local_deep_qid"],
                                                                             f["local_deep_status"]))
         failed_here = f and f["imported"] == 2               # failed a quick check made here
-        if f and not checked_after and not failed_here:
-            con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
+        if f and not checked_after and not failed_here:          # (one you marked Replace goes ahead instead)
+            con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL "
+                        "AND COALESCE(user_override, '') <> 'replace'",
                         (now(), key_of(a["new_path"])))
         why: list = []
         if f and checked_after and f["verdict"] == "ok" and not _still_its_file(ctx, a, a["new_path"], why):
@@ -1753,6 +1772,10 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
                         " (same failure)" if same else "")
         elif a["status"] == "replaced":
             _follow_unproven_copy(con, a, checked_after, rc)
+        elif a["status"] == "needs_attention" and a["wait_kind"] == "check":
+            why, todo, _final = _new_copy_trouble(con, a, checked_after)
+            if why:
+                _say_what_to_do(con, a, why, todo)    # (as it is now)
         elif a["status"] != "superseded":
             _set_wait(con, a, None)                   # (no longer waiting on Sonarr/Radarr)
     for a in con.execute("SELECT * FROM actions WHERE status='verified' AND quarantine_path IS NOT NULL "
@@ -2713,7 +2736,8 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         if not m:
             o.update(outcome="needs_attention", note=f"file is not tracked by {arr.name}; replace it by hand")
             outcomes.append(o)
-            if act:
+            if act and not con.execute("SELECT 1 FROM actions WHERE pkey=? AND status='needs_attention' AND note=?",
+                                       (f["pkey"], o["note"])).fetchone():         # (said once, not every scan)
                 _record(con, f, None, conn_id, reason, None, "needs_attention", 0, o["note"])
             continue
         if int(m["size"]) != int(f["size"] or 0):
@@ -2738,7 +2762,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             continue
         strikes = con.execute("SELECT COUNT(*) FROM actions WHERE item_key=? AND status NOT IN ('restored','rolled_back') "
                               "AND imported IS NULL", (item_key,)).fetchone()[0]
-        if strikes >= rc["max_strikes"]:
+        if strikes >= rc["max_strikes"] and f["user_override"] != "replace":     # (asked for by you: goes ahead)
             o.update(outcome="needs_attention",
                      note=f"replaced {strikes} times already and still bad; not trying again automatically")
             outcomes.append(o)
