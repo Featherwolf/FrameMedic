@@ -799,13 +799,19 @@ class TestNothingWaitsSilently(_Followed):
 
     def test_one_replaced_again_says_so(self):
         p = self._arrived(deep_status="suspect", deep_detail="odd")
-        self.con.execute("INSERT INTO actions(pkey, path, status, stage, created, updated) VALUES(?,?,'pending',"
-                         "'searched',1,1)", (key_of(p), p))
-        os.remove(p)
+        self.con.execute("INSERT INTO actions(pkey, path, status, stage, created, updated, quarantine_path) "
+                         "VALUES(?,?,'pending','searched',1,1,'q')", (key_of(p), p))
         self._follow(purge=False)
         said = page_replacements.note_text(self._row())
         self.assertIn("replaced again (#2)", said)
-        self.assertNotIn("Search for it", said)
+        self.assertNotIn("Ready to delete", said)
+        # only while that one is really being followed: else what to do about this copy is said
+        for change in ("status='purged'", "status='held'", "status='needs_attention', stage='quarantining'",
+                       "status='needs_attention', stage=NULL, quarantine_path=NULL"):
+            with self.subTest(change):
+                self.con.execute(f"UPDATE actions SET {change} WHERE id=2")
+                self._follow(purge=False)
+                self.assertIn("Ready to delete", page_replacements.note_text(self._row()))
 
     def test_one_found_broken_later_never_suggests_deleting_the_original(self):
         p = self._arrived(deep_status="error", deep_detail="couldn't read")
@@ -833,6 +839,20 @@ class TestNothingWaitsSilently(_Followed):
             for _ in range(3):
                 self.plan()
         self.assertEqual(tried.call_count, 1)
+
+    def test_a_marked_file_that_changes_just_before_its_move_keeps_its_mark(self):
+        p = self.files[1]
+        self.con.execute("DELETE FROM files WHERE pkey<>?", (key_of(p),))
+        for earlier in (False, True):              # (also with an earlier try that left both copies)
+            with self.subTest(earlier=earlier):
+                if earlier:
+                    self.con.execute("INSERT INTO actions(pkey, path, status, stage) VALUES(?,?,'needs_attention',"
+                                     "'quarantining')", (key_of(p), p))
+                engine.store.set_override(self.con, key_of(p), "replace")
+                with mock.patch.object(engine, "_still_the_checked_file", return_value="it changed; nothing was done"):
+                    self.assertEqual(self.plan()[0]["outcome"], "skipped")
+                self.assertEqual(self.con.execute("SELECT user_override FROM files").fetchone()[0], "replace")
+                self.assertTrue(os.path.exists(p))
 
     def test_one_interrupted_before_its_search_is_followed(self):
         for stage in ("deleted", "deleting"):

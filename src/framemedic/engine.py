@@ -1570,8 +1570,10 @@ def _new_copy_trouble(con, a, checked_after: bool) -> tuple[str | None, str, boo
     """What keeps a downloaded new copy (which hasn't failed) from passing its check: (why, what you can do, True
     when another scan won't change it). None: nothing is wrong, its check just hasn't run yet."""
     again = "Search for it again in Sonarr/Radarr: a new download is followed"
-    later = con.execute("SELECT id FROM actions WHERE pkey=? AND id>? AND imported IS NULL AND status NOT IN "
-                        "('rolled_back','restored') ORDER BY id DESC", (key_of(a["new_path"]), a["id"])).fetchone()
+    later = con.execute(                  # (one whose download is really being followed)
+        "SELECT id FROM actions WHERE pkey=? AND id>? AND imported IS NULL AND quarantine_path IS NOT NULL AND ("
+        "status IN ('pending','in_progress','replaced') OR (status='needs_attention' AND stage IN "
+        "('searched','deleting','deleted'))) ORDER BY id DESC", (key_of(a["new_path"]), a["id"])).fetchone()
     if later:
         return f"The new copy was replaced again (#{later[0]}): that download is followed", "", False
     if not os.path.exists(a["new_path"]):
@@ -1583,7 +1585,7 @@ def _new_copy_trouble(con, a, checked_after: bool) -> tuple[str | None, str, boo
     yours = "If it plays fine, use Ready to delete to remove the original; if not, ask for another replacement " \
             "(Files > Replace on next run)"
     if f["user_override"] == "replace":
-        return "You asked for another replacement: it starts at the next full Auto-replace scan that can", "", False
+        return "You asked for another replacement: a full Auto-replace scan starts it", "", False
     if f["verdict"] == "ignored":
         return "You set the new copy to Ignore, so its check doesn't count", yours, True
     if f["verdict"] == "corrupt" and f["imported"] != 1 and (
@@ -2791,11 +2793,12 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             continue
         res = replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp,
                           auto=f["user_override"] != "replace", checked_qid=qid)
-        if f["user_override"] == "replace" and con.execute(
-                "SELECT status='needs_attention' AND stage='quarantining' FROM actions WHERE pkey=? "
-                "ORDER BY id DESC LIMIT 1", (f["pkey"],)).fetchone()[0]:
-            # the move left both copies: your mark is used up, so it isn't copied to quarantine again every scan
-            store.set_override(con, f["pkey"], None)
+        if f["user_override"] == "replace" and not res.get("not_attempted"):
+            last = con.execute("SELECT status, stage FROM actions WHERE pkey=? ORDER BY id DESC LIMIT 1",
+                               (f["pkey"],)).fetchone()
+            if last and tuple(last) == ("needs_attention", "quarantining"):
+                # the move left both copies: your mark is used up, so it isn't copied to quarantine again every scan
+                store.set_override(con, f["pkey"], None)
         if not res.get("not_attempted"):  # counted against the limits once it reached the move, whatever followed
             done += 1
             today += f["user_override"] != "replace"
