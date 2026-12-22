@@ -1570,6 +1570,10 @@ def _new_copy_trouble(con, a, checked_after: bool) -> tuple[str | None, str, boo
     """What keeps a downloaded new copy (which hasn't failed) from passing its check: (why, what you can do, True
     when another scan won't change it). None: nothing is wrong, its check just hasn't run yet."""
     again = "Search for it again in Sonarr/Radarr: a new download is followed"
+    later = con.execute("SELECT id FROM actions WHERE pkey=? AND id>? AND imported IS NULL AND status NOT IN "
+                        "('rolled_back','restored') ORDER BY id DESC", (key_of(a["new_path"]), a["id"])).fetchone()
+    if later:
+        return f"The new copy was replaced again (#{later[0]}): that download is followed", "", False
     if not os.path.exists(a["new_path"]):
         return "The new copy can't be found (it was removed, or its drive is offline)", again, False
     f = con.execute("SELECT * FROM files WHERE pkey=?", (key_of(a["new_path"]),)).fetchone()
@@ -1579,9 +1583,13 @@ def _new_copy_trouble(con, a, checked_after: bool) -> tuple[str | None, str, boo
     yours = "If it plays fine, use Ready to delete to remove the original; if not, ask for another replacement " \
             "(Files > Replace on next run)"
     if f["user_override"] == "replace":
-        return "You asked for another replacement: it starts at the next Auto-replace scan that can", "", False
+        return "You asked for another replacement: it starts at the next full Auto-replace scan that can", "", False
     if f["verdict"] == "ignored":
         return "You set the new copy to Ignore, so its check doesn't count", yours, True
+    if f["verdict"] == "corrupt" and f["imported"] != 1 and (
+            max(f["probe_at"] or 0, f["deep_at"] or 0, f["hash_at"] or 0) >= (a["arrived_at"] or a["updated"] or 0)):
+        return "The new copy failed its check too", ("Restore the original, or ask for another replacement (Files > "
+                                                     "Replace on next run)"), True
     failed = next((f[c + "_detail"] or "no details" for c in ("probe", "deep") if f[c + "_status"] == "error"), None)
     if failed is None and f["deep_status"] and not f["local_deep_qid"] and not f["imported"] \
             and (f["deep_at"] or 0) >= (a["arrived_at"] or a["updated"] or 0):
@@ -1776,6 +1784,8 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
             why, todo, _final = _new_copy_trouble(con, a, checked_after)
             if why:
                 _say_what_to_do(con, a, why, todo)    # (as it is now)
+            elif not a["wait_reason"].startswith(UNCHECKABLE):          # (e.g. its drive is back)
+                _say_what_to_do(con, a, "The new copy is waiting for its check", "")
         elif a["status"] != "superseded":
             _set_wait(con, a, None)                   # (no longer waiting on Sonarr/Radarr)
     for a in con.execute("SELECT * FROM actions WHERE status='verified' AND quarantine_path IS NOT NULL "
@@ -2781,6 +2791,11 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             continue
         res = replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp,
                           auto=f["user_override"] != "replace", checked_qid=qid)
+        if f["user_override"] == "replace" and con.execute(
+                "SELECT status='needs_attention' AND stage='quarantining' FROM actions WHERE pkey=? "
+                "ORDER BY id DESC LIMIT 1", (f["pkey"],)).fetchone()[0]:
+            # the move left both copies: your mark is used up, so it isn't copied to quarantine again every scan
+            store.set_override(con, f["pkey"], None)
         if not res.get("not_attempted"):  # counted against the limits once it reached the move, whatever followed
             done += 1
             today += f["user_override"] != "replace"

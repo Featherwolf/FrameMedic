@@ -797,6 +797,43 @@ class TestNothingWaitsSilently(_Followed):
         engine.store.set_override(self.con, key_of(p), "replace")
         self.assertEqual(self.plan()[0]["outcome"], "replaced")
 
+    def test_one_replaced_again_says_so(self):
+        p = self._arrived(deep_status="suspect", deep_detail="odd")
+        self.con.execute("INSERT INTO actions(pkey, path, status, stage, created, updated) VALUES(?,?,'pending',"
+                         "'searched',1,1)", (key_of(p), p))
+        os.remove(p)
+        self._follow(purge=False)
+        said = page_replacements.note_text(self._row())
+        self.assertIn("replaced again (#2)", said)
+        self.assertNotIn("Search for it", said)
+
+    def test_one_found_broken_later_never_suggests_deleting_the_original(self):
+        p = self._arrived(deep_status="error", deep_detail="couldn't read")
+        self._later(97)
+        self._follow(purge=False)
+        self.assertEqual(self._row()["status"], "needs_attention")
+        self.con.execute("UPDATE files SET deep_status='corrupt', deep_at=? WHERE pkey=?", (time.time(), key_of(p)))
+        engine.store.refresh_verdict(self.con, key_of(p))
+        self._follow(purge=False)
+        said = page_replacements.note_text(self._row())
+        self.assertIn("failed its check too", said)
+        self.assertNotIn("Ready to delete", said)
+
+    def test_a_move_that_left_both_copies_uses_your_mark_up(self):
+        p = self.files[1]
+        engine.store.set_override(self.con, key_of(p), "replace")
+        self.con.execute("DELETE FROM files WHERE pkey<>?", (key_of(p),))
+        self.con.commit()
+
+        def both_kept(con, ctx, arr, f, *a, **k):
+            con.execute("INSERT INTO actions(pkey, path, status, stage) VALUES(?,?,'needs_attention','quarantining')",
+                        (f["pkey"], f["path"]))
+            return {"outcome": "error", "note": "both copies kept"}
+        with mock.patch.object(engine, "replace_one", side_effect=both_kept) as tried:
+            for _ in range(3):
+                self.plan()
+        self.assertEqual(tried.call_count, 1)
+
     def test_one_interrupted_before_its_search_is_followed(self):
         for stage in ("deleted", "deleting"):
             with self.subTest(stage):

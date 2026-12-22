@@ -17,6 +17,8 @@
   checked or didn't check clean, Replacements gives the reason and then lists it under *Needs attention*. It's
   still followed there. Before, it could stay at "waiting" for good, and an unexpected Sonarr/Radarr answer about
   one item could stop the scan.
+- **Replace on next run** works on any new copy that needs attention, also past *Give up after this many bad
+  copies*, which now limits automatic tries only.
 - The scan panel shows the stage the scan is really in. New files only and new-download checks go through Quick
   checks, Deep checks and Checksums; a full scan says which check its new files are on ("New and flagged files:
   checksums").
