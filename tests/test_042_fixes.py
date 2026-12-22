@@ -563,5 +563,68 @@ class TestReviewRound3(_Rules):
         self.assertTrue(engine._in_quarantine(self.ctx, a, os.path.join(self.lib, "q", "x.mkv")))
 
 
+class TestAFollowedCopyIsCheckedInTheSameScan(TestStagesSeenInRealRuns):
+    """The new copy is an old, known file that passed a check before Sonarr/Radarr was seen to have it."""
+
+    test_new_files_only = test_full_scan = test_new_downloads = None
+
+    def setUp(self):
+        super().setUp()
+        s = settings.load()
+        s["mode"] = "report"
+        settings.save(s)
+        self.old = self.files[-1]
+        long_ago = time.time() - 60 * DAY
+        os.utime(self.old, (long_ago, long_ago))
+        self._run("full")                                   # every file has passed
+        con = engine.store.connect()
+        self.addCleanup(con.close)
+        self.con = con
+        con.execute("INSERT INTO actions(pkey, path, service, status, stage, new_path, created, updated) "
+                    "VALUES('x','x','svc','replaced','searched',?,?,?)", (self.old, time.time(), time.time()))
+        con.commit()
+        self.a = con.execute("SELECT * FROM actions").fetchone()
+        engine._arrive(con, self.a, self.old, engine.SWAPPED_NOTE)
+        con.commit()
+
+    def _f(self, p=None):
+        return self.con.execute("SELECT * FROM files WHERE pkey=?", (key_of(p or self.old),)).fetchone()
+
+    def _passes(self, only):
+        before = self._f()["local_deep_seq"]
+        self._run(only)
+        r = self._f()
+        self.assertEqual((r["queued"], r["verdict"], r["deep_status"]), (None, "ok", "ok"))
+        self.assertGreater(r["local_deep_seq"], before)
+        self.assertGreater(r["local_deep_seq"], self.con.execute("SELECT arrival_seq FROM actions").fetchone()[0])
+        self.assertTrue(r["hash"])                          # and a checksum of its own
+        engine.follow_up_actions(self.con, engine.Context(settings.load()), purge=False)
+        # its check now counts: only Sonarr/Radarr (none in this test) is left to confirm it
+        self.assertEqual(self.con.execute("SELECT wait_kind FROM actions").fetchone()[0], "confirm")
+
+    def test_by_new_files_only(self):
+        self._passes("newfiles")
+
+    def test_by_a_full_scan_that_only_notices_it_after_starting(self):
+        self.con.execute("UPDATE files SET queued=NULL")    # the follow-up in the scan queues it
+        self.con.commit()
+        self._passes("full")
+
+    def test_new_files_only_still_leaves_other_rechecks(self):
+        other = self.files[-2]
+        os.utime(other, (time.time() - 60 * DAY,) * 2)
+        self._run("full")
+        self.con.execute("UPDATE files SET queued='recheck' WHERE pkey=?", (key_of(other),))
+        self.con.commit()
+        self._run("newfiles")
+        self.assertEqual(self._f(other)["queued"], "recheck")
+
+    def test_one_still_being_written_waits(self):
+        self.con.execute("UPDATE files SET changed_at=? WHERE pkey=?", (time.time(), key_of(self.old)))
+        self.con.commit()
+        self.assertEqual(engine.start_followed_rechecks(self.con, engine.Context(settings.load())), 0)
+        self.assertEqual(self._f()["queued"], "recheck")
+
+
 if __name__ == "__main__":
     unittest.main()

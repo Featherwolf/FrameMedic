@@ -819,7 +819,11 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                   "bytes_hashed": 0})
     newcut = now() - 86400 * c["new_file_days"]
     agecut = now() - 60 * c["min_file_age_minutes"]
-    only_new_files = new_only                # (a New files only run: no Plex-flagged or re-check files either)
+    # A New files only run: no Plex-flagged or re-check files either, except the new copies that replacements are
+    # waiting on (their re-check is the check that finishes the replacement).
+    only_new_files = new_only
+    followed = followed_copies(con) if only_new_files else []
+    followed_sql = f"(queued='rechecking' AND pkey IN ({','.join('?' * len(followed))}))" if followed else "0"
     tdarr_held: set = set()                  # files Tdarr had open this run (stats get only their number)
     recheck = _recheck_clause(cfg)
     s_where, s_params = "", []
@@ -836,9 +840,9 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                f"(deep_status='error' AND deep_at < {now() - 6 * 3600}))){recheck})")
         params: list = []
         if new_only:
-            sql += (f" AND {NEW_SQL}" if only_new_files else
+            sql += (f" AND ({NEW_SQL} OR {followed_sql})" if only_new_files else
                     f" AND ({NEW_SQL} OR plex_flag IS NOT NULL OR queued='rechecking')")
-            params.append(newcut)
+            params += [newcut, *followed]
         keys = [r[0] for r in con.execute(sql + s_where + " ORDER BY (plex_flag IS NULL), mtime DESC",
                                           (*params, *s_params))]
         ordered = risk_order(con, keys, order=c.get("deep_order"))
@@ -866,7 +870,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
     def hash_queue(new_only: bool) -> list[str]:
         if not fp_on:
             return []
-        extra = (f" AND {NEW_SQL}", (newcut,)) if new_only else ("", ())
+        extra = (f" AND ({NEW_SQL} OR {followed_sql})", (newcut, *followed)) if new_only else ("", ())
         return q("SELECT pkey FROM files WHERE verdict='ok' AND hash IS NULL AND hash_status IS NULL" + extra[0],
                  extra[1])
 
@@ -881,9 +885,9 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
     phases = [
         ("probe", lambda: q("SELECT pkey FROM files WHERE (probe_status IS NULL OR (probe_status='error' AND "
                             f"probe_at < {now() - 6 * 3600})) AND " + (
-                                f"{SETTLED_SQL} AND {NEW_SQL}" if only_new_files else
+                                f"(({SETTLED_SQL} AND {NEW_SQL}) OR {followed_sql})" if only_new_files else
                                 f"(queued='rechecking' OR ({SETTLED_SQL} AND ({NEW_SQL} OR plex_flag IS NOT NULL)))"),
-                            (agecut, newcut)), True),
+                            (agecut, newcut, *followed)), True),
         ("deep", lambda: deep_queue(True), True),
         ("hash", lambda: hash_queue(True), True),
         ("probe", lambda: q("SELECT pkey FROM files WHERE (probe_status IS NULL OR (probe_status='error' AND "
@@ -1549,6 +1553,23 @@ def _arrive(con, a, p: str, note: str = "") -> None:
 
 SWAPPED_NOTE = ("; Sonarr/Radarr now has a different file for it (one you picked, or an upgrade): that file is "
                 "checked instead, and the quarantine period starts again once it passes")
+
+
+def followed_copies(con) -> list[str]:
+    """The files that replacements are waiting on: downloaded, and not yet passed a check of their own."""
+    return sorted({key_of(r[0]) for r in con.execute(
+        "SELECT new_path FROM actions WHERE status='replaced' AND new_path IS NOT NULL AND imported IS NULL")})
+
+
+def start_followed_rechecks(con, ctx: Context) -> int:
+    """A new copy the follow-up just queued for its own check gets it in this scan, once it's settled (a copy
+    still being written waits for the next one)."""
+    keys = followed_copies(con)
+    if not keys:
+        return 0
+    cut = now() - 60 * ctx.cfg["checks"]["min_file_age_minutes"]
+    return store.start_queued_rechecks(con, f"pkey IN ({','.join('?' * len(keys))}) AND {SETTLED_SQL}",
+                                       (*keys, cut))
 
 
 def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considered: bool = True,
@@ -3940,7 +3961,8 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             ctx.progress = progress
             newfiles = only == "newfiles"
             # Each task before the checks only when this kind of run needs it. New files only: no media-server
-            # flags, re-check requests or earlier findings (those wait for a scan of the whole library), and a
+            # flags, re-check requests (but new copies that replacements wait on are checked) or earlier findings
+            # (those wait for a scan of the whole library), and a
             # drive check only before replacing if the last one is over a day old (replacements always pause for
             # a disk the last check found failing).
             new_since = now() - 86400 * ctx.cfg["checks"]["new_file_days"] if newfiles else None
@@ -3985,9 +4007,13 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             if mode != "replace" and not budget.expired():
                 # Report only: still notice arrivals and checked copies; deleting waits for Auto-replace
                 stats.update(follow_up_actions(con, ctx, purge=False, deletions_considered=False))
+                if kinds is None and not quick_only:
+                    start_followed_rechecks(con, ctx)
             if mode == "replace" and not budget.expired():
                 ctx.progress("replace", 0, 0, "Following up earlier replacements")
                 stats.update(follow_up_actions(con, ctx))
+                if kinds is None and not quick_only:       # (before any replacement: a re-check wins)
+                    start_followed_rechecks(con, ctx)
                 try:
                     ctx.progress("replace", 0, 0, "Replacing corrupt files found earlier")
                     outcomes += plan_replacements(con, ctx, True, limit, budget, new_since)

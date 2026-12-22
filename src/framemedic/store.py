@@ -492,10 +492,11 @@ def cancel_queued(con, pkeys: list[str]) -> int:
     return cur.rowcount
 
 
-def start_queued_rechecks(con) -> int:
-    """At the start of a run: files queued for a re-check lose their old results and go first."""
-    n = reset_checks(con, "queued='recheck'")
-    con.execute("UPDATE files SET queued='rechecking' WHERE queued='recheck'")
+def start_queued_rechecks(con, where: str = "1", params=()) -> int:
+    """At the start of a run: files queued for a re-check (those matching `where`) lose their old results and go
+    first."""
+    n = reset_checks(con, f"queued='recheck' AND ({where})", params)
+    con.execute(f"UPDATE files SET queued='rechecking' WHERE queued='recheck' AND ({where})", params)
     con.commit()
     return n
 
