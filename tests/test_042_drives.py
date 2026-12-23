@@ -981,8 +981,11 @@ class TestSaving(DriveCase):
 def released_smart():
     """The drive check of the last released version, or None where its tag isn't here."""
     for ref in ("v0.4.2-beta.3", "cbbd431"):
-        r = subprocess.run(["git", "show", ref + ":src/framemedic/smart.py"], cwd=ROOT, capture_output=True, text=True,
-                           encoding="utf-8")
+        try:
+            r = subprocess.run(["git", "show", ref + ":src/framemedic/smart.py"], cwd=ROOT, capture_output=True,
+                               text=True, encoding="utf-8")
+        except OSError:                                        # (no git on this PC)
+            return None
         if r.returncode == 0:
             m = types.ModuleType("framemedic._released_smart")
             m.__package__ = "framemedic"
