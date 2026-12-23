@@ -1,4 +1,4 @@
-"""0.3.0-beta.15, eighteenth review round: drive failures.
+"""0.3.0-beta.15: drive failures.
 
 A failure SMART found at its last check stays failing until SMART reads that disk again (smartctl not found, a
 .cmd/.bat this beta no longer accepts, or a smartctl that can't read the disk this time): Windows' view can't

@@ -79,14 +79,11 @@ class TestBrakeSwitchInSettings(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self._old = os.environ.get("FRAMEMEDIC_HOME")
-        os.environ["FRAMEMEDIC_HOME"] = tempfile.mkdtemp(prefix="fm-brake-ui-")
-
-    def tearDown(self):
-        if self._old is None:
-            os.environ.pop("FRAMEMEDIC_HOME", None)
-        else:
-            os.environ["FRAMEMEDIC_HOME"] = self._old
+        from unittest import mock
+        p = mock.patch.dict(os.environ, {"FRAMEMEDIC_HOME": tempfile.mkdtemp(prefix="fm-brake-ui-"),
+                                         "FRAMEMEDIC_DEMO": "1"})      # no real scheduled-task lookups
+        p.start()
+        self.addCleanup(p.stop)
 
     def test_switching_it_off_asks_and_greys_the_thresholds(self):
         from unittest import mock

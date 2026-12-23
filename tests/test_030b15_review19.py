@@ -1,4 +1,4 @@
-"""0.3.0-beta.15, seventeenth review round: drive failures.
+"""0.3.0-beta.15: drive failures.
 
 PowerShell from Windows' own folder, a hardware error Windows reports counts as failing (and malformed status text
 never stops the check), Windows reporting a disk failing is kept when smartctl also reads it, and readings that
