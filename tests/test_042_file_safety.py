@@ -249,6 +249,34 @@ class TestNothingMovesOnAReadError(_Rules):
         self.assertFalse(proc.ABORT.is_set())
         self.nothing_moved()
 
+    def test_a_stop_whose_grace_time_is_over_ends_the_fresh_check(self):
+        stop, budget = self.budget()
+        self.confirm(CORRUPT)
+        self.ctx.cfg["schedule"]["grace_minutes"] = 0
+
+        def slow(*a):
+            stop.set()
+            if proc.ABORT.wait(20):
+                raise proc.Aborted()
+            return dict(CORRUPT)
+        checks.deep_check = slow
+        out = engine.plan_replacements(self.con, self.ctx, act=True, limit=1, budget=budget)
+        self.assertEqual({o["outcome"] for o in out}, {"deferred"}, out)
+        self.nothing_moved()
+
+    def test_a_stop_while_sonarr_is_asked_leaves_the_file(self):
+        """Also one you marked, which has no fresh check: nothing was done yet, and the mark is kept."""
+        stop, budget = self.budget()
+        self.confirm(CORRUPT)
+        store.set_override(self.con, key_of(self.files[0]), "replace")
+        self.arr.find_grab = lambda *a: (stop.set(), "no download found")[1]
+        out = engine.plan_replacements(self.con, self.ctx, act=True, limit=1, budget=budget)
+        self.assertEqual({o["outcome"] for o in out}, {"deferred"}, out)
+        self.nothing_moved()
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM actions").fetchone()[0], 0)
+        self.assertEqual(self.con.execute("SELECT user_override FROM files WHERE pkey=?",
+                                          (key_of(self.files[0]),)).fetchone()[0], "replace")
+
     def test_a_tool_that_cant_start_leaves_the_file(self):
         checks.probe = mock.Mock(side_effect=FileNotFoundError(2, "not found"))
         self.assertEqual(self.plan()[0]["outcome"], "skipped")

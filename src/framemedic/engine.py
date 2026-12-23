@@ -2837,7 +2837,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         if not qid or not _still_wanted(con, f, o, outcomes):
             continue
         res = replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp,
-                          auto=f["user_override"] != "replace", checked_qid=qid)
+                          auto=f["user_override"] != "replace", checked_qid=qid, budget=budget)
         if f["user_override"] == "replace" and not res.get("not_attempted"):
             last = con.execute("SELECT status, stage FROM actions WHERE pkey=? ORDER BY id DESC LIMIT 1",
                                (f["pkey"],)).fetchone()
@@ -3139,7 +3139,7 @@ def hold_one(con, ctx, f, reason, stamp, auto: bool = False, checked_qid: str | 
 
 
 def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, auto: bool = False,
-                checked_qid: str | None = None) -> dict:
+                checked_qid: str | None = None, budget: Budget | None = None) -> dict:
     """One replacement as a journaled sequence: quarantine -> (blocklist) -> delete in Sonarr/Radarr ->
     search. The stage is saved before each step so an interruption can be rolled back or finished.
     Sonarr/Radarr is only ever asked to delete a record whose file is already safely in quarantine."""
@@ -3176,6 +3176,8 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
         log.warning("NOT replaced: %s: %s", why, f["path"])
         return {"outcome": "skipped", "note": why.replace("; nothing", " while Sonarr/Radarr was asked; nothing"),
                 "not_attempted": True}
+    if budget is not None and budget.expired():       # the last moment to stop: from here on it's finished
+        return {"outcome": "deferred", "note": "paused: continues next run", "not_attempted": True}
     aid = _record(con, f, m, conn_id, reason, qpath, "in_progress", strikes + 1, "", item_key, stage="start")
     con.execute("UPDATE actions SET quarantine_qid=? WHERE id=?", (checked_qid, aid))
     con.commit()                        # which file is being moved, recorded before the move
