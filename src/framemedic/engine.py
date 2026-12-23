@@ -890,14 +890,16 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
             store.refresh_verdict(con, k)
         con.commit()
 
+    turns = _LongReads(con, budget)
+
     def hash_queue(new_only: bool) -> list[str]:
         # what an earlier full read found stands until the file is read again, whatever the settings: first, as far as
         # that leaves time for the other checks; the rest after them
-        again = q("SELECT pkey FROM files WHERE hash_again=1 AND hash_status IN ('corrupt','suspect') AND probe_status IS NOT NULL AND "
-                  f"COALESCE(verdict, '')!='ignored' AND {readable_again}" +
+        again = q("SELECT pkey FROM files WHERE hash_again=1 AND hash_status IN ('corrupt','suspect') AND probe_status "
+                  f"IS NOT NULL AND COALESCE(verdict, '')!='ignored' AND {readable_again}" +
                   (f" AND {followed_sql}" if only_new_files else ""), followed)
         if new_only and not only_new_files:
-            turns = _LongReads(con, budget)
+            again.sort(key=lambda k: con.execute("SELECT fresh_left FROM files WHERE pkey=?", (k,)).fetchone()[0] or 0)
             again = [k for k in again if turns.first(con.execute("SELECT * FROM files WHERE pkey=?", (k,)).fetchone())]
         if not fp_on:
             return again
@@ -1042,12 +1044,14 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         res = fut.result()
                     except proc.Aborted:
                         stats["abandoned"] += 1         # not recorded: stays unchecked
-                        if task == "hash" and r["hash_again"] and budget.reason != "user":
-                            con.execute("UPDATE files SET fresh_left=? WHERE pkey=?", (now(), k))
+                        if task == "hash" and new_only:
+                            turns.cut_off(k, budget)
                         continue
                     except Exception as e:
                         res = {"status": "error", "detail": f"check failed: {e}"}
                     stats["time"][task] += elapsed
+                    if task == "hash":
+                        turns.used(k)
                     if task in ("hash", "verify") and "hash" in res:
                         stats["bytes_hashed"] += res.get("size", 0)
                         yours = res.get("restored")
@@ -1110,6 +1114,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                 if record and found_new:
                     record.save(stats, force=True)   # new findings and the run's count of them, saved together
                 con.commit()        # saved before waiting again: the window is never kept waiting by a run
+            turns.give_back()
             con.commit()
             live.checks_over()
             if stats["stopped_early"]:
@@ -2789,6 +2794,8 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     outcomes: list[dict] = []
     done = 0
     turns = _LongReads(con, budget) if act and before_checks else None
+    if turns:                            # (stable: of those that need a long read, the one that waited longest first)
+        cands.sort(key=lambda f: 0 if f["user_override"] == "replace" else f["fresh_left"] or 0)
     for f in cands:
         if act and budget is not None and budget.expired():
             outcomes.append({"path": f["path"], "outcome": "deferred", "note": "paused: continues next run"})
@@ -2994,9 +3001,8 @@ def _still_same_and_broken(con, ctx, f, o, outcomes, budget=None, restored=(), t
             qid = _fresh_check(con, ctx, f, o, outcomes, turns)
     except proc.Aborted:
         qid = None
-        if _only_full_read(f) and (budget is None or budget.reason != "user"):
-            con.execute("UPDATE files SET fresh_left=? WHERE pkey=?", (now(), f["pkey"]))
-            con.commit()
+        if turns is not None:
+            turns.cut_off(f["pkey"], budget)
     except OSError as e:                         # (ffmpeg or ffprobe couldn't be started)
         log.warning("NOT replaced, its fresh check couldn't run (%s): %s", e, f["path"])
         outcomes.append({**o, "outcome": "skipped", "note": f"the check before replacing it couldn't run "
@@ -3027,12 +3033,7 @@ def _fresh_check(con, ctx, f, o, outcomes, turns=None):
     if p["status"] in ("ok", "suspect"):
         if _only_full_read(f):
             # only reading the whole file showed it: samples would most likely miss it, so it's read again
-            if turns is not None and f["user_override"] != "replace" and not turns.first(f):
-                outcomes.append({**o, "outcome": "deferred", "note": "the whole file has to be read again first: when a "
-                                                                     "scan has time left after its checks, or within "
-                                                                     "about a week"})
-                return False
-            return _full_read_again(con, ctx, f, p, qid, o, outcomes)
+            return _full_read_again(con, ctx, f, p, qid, o, outcomes, turns)
         fresh = checks.deep_check(ctx.cfg, f["path"], p["duration"], p["info"], True, *found_at)
     if fresh["status"] == "corrupt" and fresh.get("basis") == "errors":
         n = checks.confirm_errors(ctx.cfg, f["path"], p["duration"], p["info"]["video_index"], info=p["info"],
@@ -3046,7 +3047,7 @@ def _fresh_check(con, ctx, f, o, outcomes, turns=None):
         log.info("fresh check confirms the damage before replacing: %s", f["path"])
         return _same_after_check(f, qid, o, outcomes)
     if full and p["status"] in ("ok", "suspect"):
-        return _full_read_again(con, ctx, f, p, qid, o, outcomes)
+        return _full_read_again(con, ctx, f, p, qid, o, outcomes, turns)
     return _not_confirmed(con, f, fresh["status"], o, outcomes)
 
 
@@ -3060,38 +3061,69 @@ def _only_full_read(f) -> bool | None:
 
 class _LongReads:
     """Whole files that have to be read again before a scan's checks. They get up to a quarter of the time it has, so
-    the checks always get their turn; and about once a week one that needs longer (or that the end of a scan cut off
-    lately) goes first as well, so it isn't put off for ever where the checks fill every scan."""
+    the checks always get their turn; and about once a week one that needs longer (or that was cut off when it went
+    first) goes first as well, so it isn't put off for ever where the checks fill every scan. One that had such a turn
+    lets the others go before it. (files.fresh_left: when a file's turn was.)"""
 
     def __init__(self, con, budget: Budget | None):
         self.con = con
         self.left = (budget.deadline - now()) / 4 if budget is not None and budget.deadline is not None else None
-        self.week = now() - 7 * DAY
-        self.had_turn = con.execute("SELECT 1 FROM files WHERE fresh_left > ? LIMIT 1", (self.week,)).fetchone()
+        self.turn = None                 # (file, what its fresh_left was): marked, but not read yet
+        self.had_turn = con.execute("SELECT 1 FROM files WHERE fresh_left > ? AND fresh_left <= ? LIMIT 1",
+                                    (now() - 7 * DAY, now())).fetchone()
 
     def first(self, f) -> bool:
         """Does this one go before the checks?"""
-        if self.left is None:
+        if self.left is None or f["user_override"] == "replace":
             return True
         need = (f["size"] or 0) / SLOW_READ
-        if (f["fresh_left"] or 0) <= self.week and need <= self.left:
+        since = now() - (f["fresh_left"] or 0)           # (below 0: marked while the PC's clock was ahead)
+        if not 0 <= since < 7 * DAY and need <= self.left:
             self.left -= need
             return True
-        if self.had_turn:
+        if self.had_turn or 0 <= since < 14 * DAY:
             return False
-        self.had_turn, self.left = True, 0.0
-        self.con.execute("UPDATE files SET fresh_left=? WHERE pkey=?", (now(), f["pkey"]))
-        self.con.commit()
+        self.had_turn, self.left, self.turn = True, 0.0, (f["pkey"], f["fresh_left"])
+        self._mark(f["pkey"], now())
         return True
+
+    def used(self, pkey: str) -> None:
+        if self.turn and self.turn[0] == pkey:
+            self.turn = None
+
+    def cut_off(self, pkey: str, budget: Budget | None) -> None:
+        """Its read ended early: by the end of the scan, or by you (then it keeps its place)."""
+        if budget is not None and budget.reason == "user":
+            self.give_back()
+        else:
+            self.used(pkey)
+            self._mark(pkey, now())
+
+    def give_back(self) -> None:
+        """A turn that wasn't used after all."""
+        if self.turn:
+            self._mark(*self.turn)
+            self.turn = None
+
+    def _mark(self, pkey: str, when: float | None) -> None:
+        self.con.execute("UPDATE files SET fresh_left=? WHERE pkey=?", (when, pkey))
+        self.con.commit()
 
 
 SLOW_READ = 30e6         # bytes a second: a careful guess for a busy drive read in the background
 
 
-def _full_read_again(con, ctx, f, p, qid, o, outcomes):
+def _full_read_again(con, ctx, f, p, qid, o, outcomes, turns=None):
     """Damage a checksum's full read found: reading the whole file once more must find the same (unwritten data or
     a missing end again, or the same changed checksum as before)."""
+    if turns is not None and not turns.first(f):
+        outcomes.append({**o, "outcome": "deferred", "note": "the whole file has to be read again first: when a scan "
+                                                             "has time left after its checks, or when its turn comes "
+                                                             "(one long file a week)"})
+        return False
     again = checks.full_read(ctx.cfg, f["path"], p["duration"], p["info"])
+    if turns is not None:
+        turns.used(f["pkey"])
     changed = bool(f["hash"] and "hash" in again and again["hash"] != f["hash"])
     if f["hash_status"] and "hash" in again:         # (this result now stands, whatever it is)
         _apply_fingerprint(con, f, again, ctx.cfg.get("fingerprint") or {})

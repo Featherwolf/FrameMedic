@@ -667,7 +667,7 @@ class TestDamageOnlyTheFullReadFinds(_Scan):
         self.scan()
 
         with self.long_one_done_lately(), mock.patch.object(engine, "SLOW_READ", 1000.0):
-            self.assertIn("read again", self.first(10)["note"])
+            self.assertIn("one long file a week", self.first(10)["note"])
             self.assertEqual(self.plan()[0]["outcome"], "replaced")      # (after the checks it goes ahead)
 
     def long_one_done_lately(self):
@@ -692,14 +692,84 @@ class TestDamageOnlyTheFullReadFinds(_Scan):
     def test_a_stop_of_yours_doesnt_put_it_off(self):
         self.put(self.HOLE)
         self.scan()
-        budget = engine.Budget(self.ctx, minutes=600)
+        for speed in (engine.SLOW_READ, 1000.0):                           # (one that fits, and one that needs the turn)
+            budget = engine.Budget(self.ctx, minutes=600 if speed > 1000 else 10)
 
-        def stopped(*a, **k):
-            budget.reason = "user"
-            raise engine.proc.Aborted
-        with mock.patch.object(checks, "full_read", stopped):
-            engine.plan_replacements(self.con, self.ctx, True, 5, budget, before_checks=True)
+            def stopped(*a, **k):
+                budget.reason = "user"
+                raise engine.proc.Aborted
+            with mock.patch.object(checks, "full_read", stopped), mock.patch.object(engine, "SLOW_READ", speed):
+                engine.plan_replacements(self.con, self.ctx, True, 5, budget, before_checks=True)
+                self.assertIsNone(self.row()["fresh_left"])
+                self.con.execute("UPDATE files SET hash_again=1")
+                engine.run_checks(self.con, self.ctx, budget)
+                self.assertIsNone(self.row()["fresh_left"])
+                self.con.execute("UPDATE files SET hash_again=NULL")
         self.assertEqual(self.first(600)["outcome"], "replaced")
+
+    def test_a_turn_not_used_is_given_back(self):
+        """Tdarr has the file open when its turn comes."""
+        self.put(self.HOLE)
+        self.scan()
+        self.con.execute("UPDATE files SET hash_again=1")
+        self.con.commit()
+        with mock.patch.object(engine, "SLOW_READ", 1000.0), \
+                mock.patch.object(engine, "tdarr_busy", return_value={key_of(self.path)}):
+            engine.run_checks(self.con, self.ctx, engine.Budget(self.ctx, minutes=10))
+        self.assertEqual((self.row()["hash_again"], self.row()["fresh_left"]), (1, None))
+
+    def test_only_a_read_before_the_checks_uses_a_turn(self):
+        """Started last and cut off by the end of every scan, it would never come first."""
+        self.put(self.HOLE)
+        self.scan()
+        with mock.patch.object(checks, "full_read", side_effect=engine.proc.Aborted):
+            self.assertIn("paused", self.plan()[0]["note"])
+            self.assertIsNone(self.row()["fresh_left"])
+            self.con.execute("UPDATE files SET hash_again=1")
+            with self.long_one_done_lately(), mock.patch.object(engine, "SLOW_READ", 1000.0):
+                engine.run_checks(self.con, self.ctx, engine.Budget(self.ctx, minutes=10))
+            self.assertIsNone(self.con.execute("SELECT fresh_left FROM files WHERE pkey!='other'").fetchone()[0])
+
+    def test_a_long_read_waits_also_when_samples_found_it_before(self):
+        """The samples don't confirm it this time, so the whole file has to be read."""
+        self.put(self.HOLE)
+        self.scan()
+        self.con.execute("UPDATE files SET deep_status='corrupt', deep_detail='x'")
+        self.con.commit()
+        with self.long_one_done_lately(), mock.patch.object(engine, "SLOW_READ", 1000.0), \
+                mock.patch.object(checks, "full_read") as read:
+            self.assertIn("read again", self.first(10)["note"])
+        read.assert_not_called()
+
+    def turns(self, minutes=60):
+        return engine._LongReads(self.con, engine.Budget(self.ctx, minutes=minutes))
+
+    def waiting(self, **left):
+        """Files with a long read each: days since their last turn (None: none yet)."""
+        self.con.execute("DELETE FROM files")
+        for name, days in left.items():
+            self.con.execute("INSERT INTO files(pkey, path, size, fresh_left) VALUES(?,?,?,?)",
+                             (name, name, 10 ** 12, None if days is None else now() - days * 86400))
+        self.con.commit()
+        return {r["pkey"]: r for r in self.con.execute("SELECT * FROM files")}
+
+    def test_the_turn_goes_round(self):
+        f = self.waiting(a=8, b=None)
+        turns = self.turns()
+        self.assertFalse(turns.first(f["a"]))                              # (one that never fits would take them all)
+        self.assertTrue(turns.first(f["b"]))
+        for left, goes in (({"a": 15}, True), ({"a": None, "b": 3}, False),
+                           ({"a": None, "b": -1000}, True), ({"a": -1000}, True)):         # (the clock was wrong)
+            f = self.waiting(**left)
+            self.assertEqual(self.turns().first(f["a"]), goes, left)
+
+    def test_long_reads_get_a_quarter_of_a_scan(self):
+        f = self.waiting(a=None, b=None, c=None, d=None)
+        with mock.patch.object(engine, "SLOW_READ", 10 ** 12 / 600):                      # (10 minutes each)
+            turns = self.turns(100)
+            self.assertEqual([turns.first(f[k]) for k in "abcd"], [True, True, True, False])   # (two fit, one has the turn)
+            self.assertEqual([k for k in "abcd" if self.con.execute(
+                "SELECT fresh_left FROM files WHERE pkey=?", (k,)).fetchone()[0]], ["c"])
 
     def first(self, minutes):
         return engine.plan_replacements(self.con, self.ctx, True, 5, engine.Budget(self.ctx, minutes=minutes),

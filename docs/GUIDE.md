@@ -208,7 +208,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 Messages about cover pictures and subtitles don't count, and what ffmpeg says while opening a file counts
 once, not once per sample. Every threshold can be changed in Settings. The deep check samples about a minute
 of each file;
-the checksums cover the whole file, so once a file's checksum is taken, any later change is caught. Checksums
+the checksums cover the whole file, so once a file's checksum is taken, any later change is caught. When the whole of a very big file has to be read
+again before it's replaced, that waits until a scan has time left, or for its turn: one such file a week. Checksums
 are re-verified (every 90 days by default) and OK files get new sample points (yearly) a share at a time: each
 night takes about an even share, more when many come due together, so the whole library is never due at once.
 Not detected: audio slightly out of sync, poor-quality or fake (upscaled) releases, and wrong
