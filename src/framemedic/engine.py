@@ -1098,13 +1098,15 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     # what an earlier full read found, and no other check here: it counts once it's read again
                     standing = r["hash_again"] and r["hash_status"] == v and \
                         v not in (r["probe_status"], r["deep_status"])
-                    known = v == r["verdict_before"] and (          # (before the re-check that's going on now)
+                    # (as bad or worse before the re-check that's going on now)
+                    known = r["verdict_before"] in ((v,) if v == "corrupt" else (v, "corrupt")) and (
                         r["queued"] == "rechecking" or (r["hash_again"] and r["hash_status"] in ("corrupt", "suspect")))
+                    failed = v == "suspect" and res["status"] == "error"
                     if known:
                         if res["status"] == v == "corrupt":
                             log.warning("STILL CORRUPT after a re-check [%s] %s: %s", task, r["path"],
                                         res.get("detail", ""))
-                    elif standing and res["status"] != v:
+                    elif standing and res["status"] != v and not failed:
                         pass
                     elif (v != before or standing) and v in ("corrupt", "suspect"):
                         stats["new_" + v].append(r["path"])
@@ -4475,7 +4477,8 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                 log.warning("runtime check skipped: %s", e)
             if mode == "replace":
                 stats["brake_set"] = apply_brake(ctx, len(stats["new_corrupt"]))
-                stats["brake_checked"] = True           # saved with the run: not counted again later
+                stats["brake_checked"] = True           # saved with the run: not counted again later, ...
+                rec.save(stats, force=True)             # ... also when the scan is cut short after this
             used = sum(1 for o in outcomes if o.get("attempted"))
             if mode == "replace" and not budget.expired():
                 # what this run's checks found about new copies is recorded before anything else moves

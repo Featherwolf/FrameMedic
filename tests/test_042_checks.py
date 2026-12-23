@@ -1294,6 +1294,61 @@ class TestKnownBefore(_Scan):
                 store.finish_rechecks(self.con)
             self.assertEqual(engine.check_unbraked_runs(self.con, self.ctx), counted)
 
+    def test_asked_again_before_it_was_read(self):
+        """A finding from another PC that no check here has made yet stays that, however often you ask."""
+        self.put(TestDamageOnlyTheFullReadFinds.HOLE)
+        self.again(verdict="corrupt", probe_status="ok", deep_status="ok", hash_status="corrupt", queued=None, hash=None,
+                   hash_detail="5 MiB of the file are zero bytes", imported=1)
+        with mock.patch.object(checks, "full_read", side_effect=engine.proc.Aborted):
+            self.assertEqual(self.scan()["new_corrupt"], [])
+        store.finish_rechecks(self.con)
+        self.again()
+        self.assertEqual(len(self.scan()["new_corrupt"]), 1)
+
+    def test_marked_files_after_the_upgrade(self):
+        TestChecksumResults.old_finding(self, TestDamageOnlyTheFullReadFinds.HOLE, user_override="replace")
+        self.assertEqual(self.scan()["new_corrupt"], [])
+
+    def test_a_failed_check_is_said_beside_a_waiting_finding(self):
+        self.put(media(3 * MB))
+        self.again(verdict="suspect", probe_status="ok", deep_status="ok", hash_status="suspect", queued=None, hash=None,
+                   hash_detail="zero bytes", imported=1)
+        with mock.patch.object(checks, "deep_check", lambda *a: {"status": "error", "detail": "it failed", "errors": 0}):
+            self.assertEqual(len(self.scan()["new_suspect"]), 1)
+
+    def test_better_than_before_is_no_new_find(self):
+        """Corrupt before; now only its missing sound is left to say, or the deep check hasn't got to it yet."""
+        no_sound = {"status": "suspect", "detail": "no audio stream", "duration": 1200.0, "info": {}}
+        for data, deep, verdict in ((media(3 * MB), OK, "suspect"), (media(4 * MB), self.BROKEN, "corrupt")):
+            self.put(data)
+            self.again(verdict="corrupt", probe_status="suspect", queued=None, hash=None,
+                       **({"hash_status": "corrupt", "hash_detail": "zero bytes"} if deep is OK else
+                          {"deep_status": "corrupt"}))
+            with mock.patch.object(checks, "probe", lambda *a: dict(no_sound)), \
+                    mock.patch.object(checks, "deep_check", lambda *a: dict(deep)), \
+                    self.assertLogs(engine.log, "INFO") as logs:
+                stats = self.scan()
+            self.assertEqual((stats["new_suspect"], stats["new_corrupt"], self.row()["verdict"]), ([], [], verdict))
+            self.assertEqual([m for m in logs.output if "SUSPECT" in m], [])
+            self.con.execute("DELETE FROM files")
+
+    def test_a_scan_cut_short_after_its_checks(self):
+        """The brake has looked at its finds by then: that's saved at once, not with the end of the scan."""
+        self.put(media(3 * MB))
+        self.ctx.cfg["smart"]["enabled"] = False
+        self.ctx.cfg["mode"] = "replace"
+        with mock.patch.object(engine.store, "connect", side_effect=lambda *a, **k: self.fresh_con()), \
+                mock.patch.object(engine, "sync_inventory", return_value={}), \
+                mock.patch.object(engine, "sync_plex", return_value=0), \
+                mock.patch.object(engine, "plan_replacements", side_effect=[[], KeyboardInterrupt]), \
+                mock.patch.object(engine, "notify_run"), mock.patch.object(reports, "write_latest", return_value=""):
+            try:
+                engine.run(self.ctx, report_only=False, respect_hours=False)
+            except BaseException:                       # noqa: BLE001 - (the app was closed)
+                pass
+        stats = json.loads(self.con.execute("SELECT stats FROM runs ORDER BY id DESC").fetchone()[0])
+        self.assertTrue(stats.get("brake_checked"), stats)
+
     def test_a_sample_leaves_other_files_waiting(self):
         self.put(media(3 * MB))
         self.con.execute("UPDATE files SET queued='recheck'")
