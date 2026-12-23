@@ -28,13 +28,17 @@
   whole file is read again. Before, such a file could be checked again every scan and never replaced.
 
 **Drive health**
+- **Drives** lists the worst drive first, with what to do about it, which library folders are on it and when SMART was
+  last read. A drive only Windows' basic check has looked at is grey (*Basic check only*) instead of green.
 - What SMART found stays until SMART reads that value again. Before, a check without administrator rights put a
   failing or worn drive back to "healthy".
 - Failed self-tests, errors a drive couldn't correct, many unreadable sectors and values below the maker's limit now
   count. An old count of cable errors doesn't any more: only one that's rising does.
 - Each drive is listed once, by its own serial, and what was found follows it when Windows gives it another number.
-- A failing drive that isn't connected any more is shown, and keeps replacements paused. Before, only what SMART had
-  found was kept.
+- A failing drive that isn't connected any more is shown, and keeps replacements paused until you choose **Forget this
+  disk**. Before, only what SMART had found was kept.
+- **I've seen this** hides a drive's warning until it gets worse.
+- **Stop** also ends the drive check at the start of a scan.
 
 **More thorough**
 - A missing ending is found even when only a few seconds are gone, in MKV and MP4 files that record their size.

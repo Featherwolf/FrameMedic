@@ -116,9 +116,15 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   - a slow backlog, or GPU decoding switched off
   - low disk space or a drive warning
 - **At a glance.** The sidebar shows the current or next scan, then a coloured bubble for each connection
-  and each drive: green is fine, yellow needs a look, red is a problem, grey is not checked yet. Point at
-  a bubble for its name and details, or press the arrow to see the full list, with each connection's
-  library folders.
+  and each drive: green is fine, yellow needs a look, red is a problem, grey is not checked yet (or a drive
+  only Windows' basic check has looked at). Point at a bubble for its name and details, or press the arrow to
+  see the full list, with each connection's library folders.
+- **Drive health.** Drives lists every drive, the worst first, with what was found, what to do about it and which
+  library folders are on it. What SMART found stays until SMART reads that value again. For most drives that takes
+  administrator rights: once a month, quit FrameMedic, start it with *Run as administrator* and press **Check now**.
+  A drive without a recent SMART reading is *Basic check only*: Windows reports no problems, but it can miss a
+  failing drive. **I've seen this** hides a warning until it gets worse. **Forget this disk** stops counting a
+  drive you've removed.
 - **Run what you need.** Run now offers a full scan, new files only (new and changed files, then their
   replacements; the rest waits for a full scan), quick checks only, deep checks only, checksums only, or a sample of random
   files. New files are those changed, or found new or changed in their folder (copied or moved in), within

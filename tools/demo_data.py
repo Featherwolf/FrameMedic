@@ -107,12 +107,20 @@ def main():
             con.execute("UPDATE actions SET new_path=path WHERE pkey=?", (f"demo{i}",))
         if status == "verified":            # (a new copy that passed its check a day ago: the period counts down)
             con.execute("UPDATE actions SET verified_at=? WHERE pkey=?", (now - 86400, f"demo{i}"))
-    for disk, model, status, detail in (("Disk 0", "WD Red Plus 14TB", "healthy", "no problems reported [12.7 TB, 34 C, 31,204 h on; smartctl]"),
-                                        ("Disk 1", "Seagate IronWolf 16TB", "warning", "8 reallocated sectors [14.6 TB, 38 C, 22,871 h on; smartctl]"),
-                                        ("Disk 2", "Seagate IronWolf 16TB", "healthy", "no problems reported [14.6 TB, 36 C, 22,870 h on; smartctl]"),
-                                        ("Disk 3", "Samsung 990 EVO 1TB", "healthy", "no problems reported [931.5 GB, 41 C, 4,112 h on; smartctl]")):
-        con.execute("INSERT INTO drive_health(at,disk,model,serial,status,detail) VALUES(?,?,?,?,?,?)",
-                    (now - 3600, disk, model, "DEMO" + disk[-1], status, detail))
+    from framemedic import drives
+    at = now - 3600
+    for number, model, letter, size, temp, hours, found in (
+            (0, "WD Red Plus 14TB", "D", 14e12, 34, 31_204, {}),
+            (1, "Seagate IronWolf 16TB", "E", 16e12, 38, 22_871, {
+                "smartctl:realloc": {"level": "warning", "n": 8, "at": at}, "smartctl:crc": {"level": "note", "n": 2, "at": at}}),
+            (2, "Seagate IronWolf 16TB", "F", 16e12, 36, 22_870, {}),
+            (3, "Samsung 990 EVO 1TB", "C", 1e12, 41, 4_112, {})):
+        s = {**drives.blank(), "by": "windows", "number": number, "name": f"Disk {number}", "model": model, "size": size,
+             "serial": f"DEMO000{number}", "letters": [letter], "health": 0, "temp": temp, "hours": hours, "findings": found,
+             "smart_at": at}
+        r = drives.row(s, at, now)
+        con.execute("INSERT INTO drive_health(at,disk,model,serial,status,detail,state) VALUES(?,?,?,?,?,?,?)",
+                    (at, r["disk"], r["model"], r["serial"], r["status"], r["detail"], json.dumps(s)))
     # checksums for most OK files, one of which has changed since (silent corruption)
     ok = [r[0] for r in con.execute("SELECT pkey FROM files WHERE verdict='ok'")]
     for k in ok[: int(len(ok) * 0.72)]:
