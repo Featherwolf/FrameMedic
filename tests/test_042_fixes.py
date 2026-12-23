@@ -13,7 +13,7 @@ os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, nev
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
 
-from framemedic import checks, engine, live, paths, settings, smart  # noqa: E402
+from framemedic import checks, engine, live, paths, proc, settings, smart  # noqa: E402
 from framemedic.gui import page_replacements, run_panel  # noqa: E402
 from framemedic.util import key_of, quick_id  # noqa: E402
 from test_replace_rules import CORRUPT, _Rules  # noqa: E402
@@ -880,6 +880,17 @@ class TestNothingWaitsSilently(_Followed):
         self.assertEqual(self._row()["status"], "needs_attention")
         self.assertTrue(os.path.exists(self._row()["quarantine_path"]))
         self._picks_up_a_good_one()
+
+
+class TestStoppingAProgram(unittest.TestCase):
+    def test_it_ends_once_the_caller_says_so(self):
+        t = time.monotonic()
+        with self.assertRaises(proc.Aborted):
+            proc.run_tool([sys.executable, "-c", "import time; time.sleep(30)"], 60, stop=lambda: time.monotonic() - t > 0.2)
+        self.assertLess(time.monotonic() - t, 10)
+        with self.assertRaises(proc.Aborted):                  # (or isn't started at all)
+            proc.run_tool([sys.executable, "-c", "print(1)"], 60, stop=lambda: True)
+        self.assertEqual(proc.run_tool([sys.executable, "-c", "print(1)"], 60, stop=lambda: False)[1].strip(), "1")
 
 
 if __name__ == "__main__":

@@ -6,14 +6,13 @@ the cause is set, "settings:tools", or "fix:task" / "fix:task-create" (the sched
 Everything here is local and quick (no network calls); the scheduled-task lookup is cached."""
 from __future__ import annotations
 
-import ctypes
 import datetime as dt
 import os
 import re
 import shutil
 import time
 
-from . import active_hours, credstore, scheduler
+from . import active_hours, credstore, proc, scheduler
 
 _task_cache: dict = {"at": 0.0, "value": None}
 
@@ -29,7 +28,7 @@ def _task_status() -> dict:
         except Exception:
             _task_cache["value"] = {"installed": False, "error": True}
         try:
-            from . import proc, settings as settings_mod
+            from . import settings as settings_mod
             _task_cache["tools"] = proc.tool_report(settings_mod.load()["tools"])
         except Exception:
             _task_cache["tools"] = None
@@ -51,10 +50,7 @@ def refresh_task_status() -> None:
 
 
 def is_admin() -> bool:
-    try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
-        return False
+    return proc.is_admin()
 
 
 def estimate_nights(summary: dict, s: dict) -> float | None:

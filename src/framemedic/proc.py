@@ -71,13 +71,13 @@ FLOODED = "[framemedic] stopped early: too many messages"
 
 
 def run_tool(cmd: list[str], timeout: float, low_priority: bool = True,
-             abortable: bool = True, max_err: int | None = None) -> tuple[int, str, str, bool]:
+             abortable: bool = True, max_err: int | None = None, stop=None) -> tuple[int, str, str, bool]:
     """Returns (returncode, stdout, stderr, timed_out). Never opens a console window.
-    Raises Aborted if ABORT is set while it runs (only when abortable).
+    Raises Aborted if ABORT is set while it runs (only when abortable), or once stop() says so.
     With max_err, the tool is stopped once its messages pass that many bytes (it's then reported as timed
     out, with FLOODED as its last message line): a decoder failing on every packet can otherwise write
     gigabytes of messages."""
-    if abortable and ABORT.is_set():
+    if abortable and ABORT.is_set() or stop is not None and stop():
         raise Aborted()
     if not cmd or not os.path.isabs(str(cmd[0])):
         raise FileNotFoundError(f"a tool is only started from its full path, not {cmd[0] if cmd else 'nothing'}")
@@ -102,7 +102,7 @@ def run_tool(cmd: list[str], timeout: float, low_priority: bool = True,
                 out, err = proc.communicate(timeout=0.5)
                 break
             except subprocess.TimeoutExpired:
-                if abortable and ABORT.is_set():
+                if abortable and ABORT.is_set() or stop is not None and stop():
                     proc.kill()
                     proc.communicate()
                     raise Aborted()
@@ -123,6 +123,14 @@ def run_tool(cmd: list[str], timeout: float, low_priority: bool = True,
         if errfile:
             errfile.close()
     return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), timed_out
+
+
+def is_admin() -> bool:
+    """Does this process run with administrator rights?"""
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:                       # noqa: BLE001
+        return False
 
 
 # ---------------------------------------------------------------------------- finding tools
