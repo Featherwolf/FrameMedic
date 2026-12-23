@@ -1,6 +1,7 @@
 """0.4.1: each kind of run does only the work before (and after) its checks that it needs. New files only: no drive
 check, no media-server flags, no re-check requests, and only new files (or ones marked Replace on next run) are
 replaced."""
+import json
 import os
 import sys
 import time
@@ -12,7 +13,7 @@ os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, nev
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
 
-from framemedic import checks, engine, settings, smart, store  # noqa: E402
+from framemedic import checks, drives as drive_rules, engine, settings, smart, store  # noqa: E402
 from test_resume import _HomeCase, fake_probe  # noqa: E402
 
 
@@ -80,8 +81,9 @@ class TestWhatEachRunDoesFirst(_HomeCase):
         st, plex, rt, drives = self._run("newfiles", smart_on=True, mode="replace")
         drives.assert_called_once()                                  # (never checked)
         con = store.connect()
-        con.execute("INSERT INTO drive_health(at,disk,model,serial,status,detail) VALUES(?,?,?,?,?,?)",
-                    (time.time() - 3600, "0", "m", "s", "ok", "fine"))
+        hour_ago = time.time() - 3600
+        con.execute("INSERT INTO drive_health(at,disk,model,serial,status,detail,state) VALUES(?,?,?,?,?,?,?)",
+                    (hour_ago, "0", "m", "s", "ok", "fine", json.dumps({**drive_rules.blank(), "asked": hour_ago})))
         con.commit()
         con.close()
         st, plex, rt, drives = self._run("newfiles", smart_on=True, mode="replace")

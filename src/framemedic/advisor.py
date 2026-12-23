@@ -236,15 +236,11 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True, held_libs: li
         return re.sub(r"\s*\[[^\[\]]*\]\s*$", "", str(d.get("detail") or "")).strip().rstrip(".") or "see Drives"
     for d in found:
         if d["status"] == "failing":
-            sm = s.get("smart", {})
-            paused = ("replacements and automatic deletions are paused meanwhile"
-                      if sm.get("enabled", True) and sm.get("pause_replacements_if_failing", True)
-                      else "replacements carry on (drive checks are switched off in Settings > Integrity)"
-                      if not sm.get("enabled", True)
-                      else "replacements carry on (pausing them is switched off in Settings > Replacement)")
-            if d.get("kind") == "missing":
-                add("problem", f"{drives.title(d)} was failing and isn't connected any more. If it's gone for good, choose "
-                               f"Forget this disk on the Drives page; {paused}.", "drives")
+            pauses, paused = drives.pausing(s.get("smart", {}))
+            paused += " meanwhile" if pauses else ""
+            if drives.not_seen(d.get("state") or {}):
+                add("problem", f"{drives.title(d)} {drives.how_bad(d)}. If it's gone for good, choose Forget this disk on "
+                               f"the Drives page; {paused}.", "drives")
             else:
                 add("problem", f"{drives.title(d)} reports it's failing ({reading(d)}). Back it up; {paused}.", "drives")
         elif d["status"] == "warning":

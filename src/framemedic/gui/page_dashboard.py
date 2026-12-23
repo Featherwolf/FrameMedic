@@ -503,4 +503,5 @@ class DashboardPage(QWidget):
                      for said, colour, n in drives.counts(found)]
             self.drive_lbl.setText(f"{drives.how_many(found)}, checked {fmt_ts(found[0]['at'])}<br>" + "<br>".join(items))
         else:
-            self.drive_lbl.setText("No drive check yet. Each scan checks drive health first, or use Drives > Check now.")
+            self.drive_lbl.setText("No drive check yet. " + ("Each scan checks drive health first, or use Drives > Check "
+                                                             "now." if drive_checks else "Use Drives > Check now."))

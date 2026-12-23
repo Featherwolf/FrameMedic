@@ -4,19 +4,18 @@ from __future__ import annotations
 import html
 import os
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import drives, proc, settings as settings_mod, smart
+from .. import drives, proc, settings as settings_mod, smart, store
 from ..util import fmt_ts
 from . import theme
 from .widgets import Card, banner, confirm, error, info, page_header, page_scroll, plain_tip, swatch
 from .worker import run_job
 
+MIN_LIST = 210                                   # the least height of the list (about six drives)
 COLUMNS = ["Status", "Drive", "Used by", "SMART last read", "What was found"]
-AS_ADMIN = ("quit FrameMedic (right-click its icon near the clock), start it again with Run as administrator, "
-            "and choose Check now")
 READ_TIPS = {"-": "A pool or virtual disk has no SMART data of its own. Its drives are listed separately.",
              "Never": "SMART readings need smartctl and, for most drives, administrator rights.",
              "Can't be read": "An administrator's check couldn't read it. Some USB enclosures and RAID controllers don't "
@@ -40,11 +39,15 @@ class DrivesPage(QWidget):
         self.roots: list[str] = []
         self.chosen: dict | None = None          # the drive whose details are shown, kept when the list changes
         self.shown = None
+        self.fit_soon = QTimer(self, singleShot=True, interval=0, timeout=self._fit)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        inner = QWidget()
-        outer.addWidget(page_scroll(inner))
-        lay = QVBoxLayout(inner)
+        self.inner = QWidget()
+        scroll = page_scroll(self.inner)
+        self.room = scroll.viewport()
+        self.room.installEventFilter(self)
+        outer.addWidget(scroll)
+        lay = QVBoxLayout(self.inner)
         lay.setContentsMargins(24, 20, 24, 16)
         lay.setSpacing(10)
         header = page_header("Drive health", " ")
@@ -58,10 +61,11 @@ class DrivesPage(QWidget):
         self.t = QTableWidget(0, len(COLUMNS))
         self.t.setHorizontalHeaderLabels(COLUMNS)
         self.t.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.t.setSizeAdjustPolicy(QAbstractItemView.AdjustToContents)       # every drive shows; the page scrolls
+        self.t.setTabKeyNavigation(False)        # (Tab goes on to the buttons)
+        self.t.setSizeAdjustPolicy(QAbstractItemView.AdjustToContents)       # (as high as its rows: see _fit)
         self.t.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         from .tables import setup_table
-        self.t_cw = setup_table(self.t, "drives_2")          # ("drives" were the columns before 0.4.2)
+        self.t_cw = setup_table(self.t, "drives_2", gives=1)       # ("drives" were the columns before 0.4.2)
         self.t.itemSelectionChanged.connect(self._picked)
         c.add(self.t)
         row = QHBoxLayout()
@@ -79,6 +83,7 @@ class DrivesPage(QWidget):
         self.name = QLabel("")
         self.name.setObjectName("cardTitle")
         self.name.setTextFormat(Qt.PlainText)
+        self.name.setWordWrap(True)
         self.text = QLabel("")
         self.text.setWordWrap(True)
         self.text.setTextFormat(Qt.RichText)
@@ -107,7 +112,7 @@ class DrivesPage(QWidget):
         self.rows = smart.latest(self.get_con())
         self.roots = list(settings_mod.library_roots(s))
         self.checks = bool(s["smart"].get("enabled"))
-        self.pauses = bool(self.checks and s["smart"].get("pause_replacements_if_failing"))
+        self.pauses, self.pause_words = drives.pausing(s["smart"])
         shown = ([(r["id"], r["at"], r["kind"], r["status"], r["detail"]) for r in self.rows], self.roots,
                  self.smartctl, self.checks, self.pauses, theme.current["surface"])
         if shown == self.shown:                  # (looked at again during a scan: leave the list alone)
@@ -119,13 +124,13 @@ class DrivesPage(QWidget):
         self.t.blockSignals(True)
         self.t.setRowCount(0)
         self.t.clearSpans()
-        self.t_cw.fit_soon()
         for i, r in enumerate(self.lines):
             self.t.insertRow(i)
             if r is None:
-                it = QTableWidgetItem("Pools and virtual disks")
-                it.setFlags(Qt.NoItemFlags)
-                self.t.setItem(i, 0, it)
+                for j in range(len(COLUMNS)):    # (nothing in it can be chosen, so the arrow keys pass it)
+                    it = QTableWidgetItem("" if j else "Pools and virtual disks")
+                    it.setFlags(Qt.NoItemFlags)
+                    self.t.setItem(i, j, it)
                 self.t.setSpan(i, 0, 1, len(COLUMNS))
                 continue
             for j, (v, tip) in enumerate(self._cells(r)):
@@ -153,31 +158,46 @@ class DrivesPage(QWidget):
                 (read, READ_TIPS.get(read, "")), (found, found)]
 
     def _still(self) -> int:
-        """Where the chosen drive is now in the list; the first one when it isn't there."""
-        was = self.chosen or {}
-        for same in (("serial", "disk"), ("serial",)):
-            for i, r in enumerate(self.lines):
-                if r and was.get(same[-1]) and all(r[k] == was[k] for k in same):
-                    return i
-        return 0 if self.lines[0] else 1
+        """Where the chosen drive is now in the list; the worst one when it isn't there."""
+        i = drives.find([r["state"] for r in self.rows], self.chosen["state"]) if self.chosen else None
+        return self.lines.index(self.rows[i or 0])
+
+    def _fit(self):
+        """Keep the details and buttons of the chosen drive in sight: a list too long for that scrolls by itself."""
+        self.t_cw.fit()
+        self.t.setMaximumHeight(16777215)        # (Qt's own "no limit")
+        lay = self.inner.layout()
+        for w in self.inner.findChildren(QWidget, options=Qt.FindDirectChildrenOnly):
+            if w.layout():
+                w.layout().activate()            # (each tells the page's own layout what it needs now)
+        lay.activate()
+        over = lay.totalHeightForWidth(self.room.width()) - self.room.height()
+        whole = self.t.sizeHint().height()
+        if over > 0 and whole > MIN_LIST:
+            self.t.setMaximumHeight(max(MIN_LIST, whole - over))
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Resize and obj is self.room:
+            self.fit_soon.start()                # (once the list has its new width)
+        return False
 
     def _when(self) -> str:
         if not self.rows:
             return "Not checked yet."
         at = self.rows[0]["at"]
-        real = [r for r in self.rows if not r["state"].get("virtual") and not r["state"].get("missing")]
+        real = [r for r in self.rows if not r["state"].get("virtual") and not drives.away(r["state"])]
         n = sum(r["state"].get("smart_at") == at for r in real)
-        return f"Last checked {fmt_ts(at)}." + (f" SMART was read from {n} of {len(real)} drives." if real else "")
+        return f"Last checked {fmt_ts(at)}." + (
+            f" SMART was read from {n} of {len(real)} drive{'s' if len(real) != 1 else ''}." if real else "")
 
     def _banners(self):
         self.sub.setText("Checked when you choose Check now." if not self.checks else "Checked at the start of each scan."
-                         + (" A failing drive pauses replacements and deletions." if self.pauses else ""))
+                         + (" A failing drive pauses replacements and automatic deletions." if self.pauses else ""))
         bad = [r for r in self.rows if r["status"] == "failing"]
-        lines = [f"{drives.title(r)} {'was failing and is gone' if r['kind'] == 'missing' else 'is failing'}. "
-                 f"{drives.what_ends_it(r, self.smartctl)}" for r in bad]
+        lines = [f"{drives.title(r)} {drives.how_bad(r)}. {drives.what_ends_it(r, self.smartctl, proc.is_admin())}"
+                 for r in bad]
         if bad:
-            lines.insert(0, "Replacements and deletions are paused." if self.pauses else
-                         "Replacements carry on: pausing them for a failing drive is switched off in Settings.")
+            lines.insert(0, self.pause_words[0].upper() + self.pause_words[1:] + ".")
         self.paused.setText("\n".join(lines))
         self.paused.setVisible(bool(bad))
         n, notes = sum(map(drives.needs_admin, self.rows)), []
@@ -188,12 +208,16 @@ class DrivesPage(QWidget):
                          "from smartmontools.org), or choose smartctl.exe in Settings > App > Tools.")
         elif n and not proc.is_admin():
             notes.append(f"{n} drive{'s have' if n != 1 else ' has'} no SMART reading from the last 30 days. For a full "
-                         f"check, {AS_ADMIN}. Once a month is enough.")
+                         f"check, {drives.AS_ADMIN}. Once a month is enough.")
         self.note.setText("\n".join(notes))
         self.note.setVisible(bool(notes))
 
     # ---- the drive that's picked
     def _picked(self):
+        self._show_picked()
+        self._fit()
+
+    def _show_picked(self):
         i = self.t.currentRow()
         r = self.lines[i] if 0 <= i < len(self.lines) else None
         if r is None and self.lines:             # (the pools' heading)
@@ -206,7 +230,7 @@ class DrivesPage(QWidget):
         self.name.setText(drives.title(r))
         self.text.setText(self._details(r, libraries_on(r, self.roots)))
         self.seen_btn.setVisible(smart.can_see(r))
-        self.forget_btn.setText("Forget this disk" if s.get("missing") else "Forget this finding")
+        self.forget_btn.setText("Forget this disk" if drives.not_seen(s) else "Forget this finding")
         self.forget_btn.setVisible(smart.can_forget(r))
 
     def _details(self, r: dict, libs: list[str]) -> str:
@@ -223,7 +247,7 @@ class DrivesPage(QWidget):
         for what, do, level in drives.findings(r):
             dot = {"failing": st["corrupt"], "warning": st["suspect"]}.get(level, st["pending"])
             out.append(f"<span style='color:{dot}'>\u25cf</span> {e(what[:1].upper() + what[1:])}. {e(do)}")
-        clears = drives.what_clears_it(r, self.smartctl)
+        clears = drives.what_clears_it(r, self.smartctl, proc.is_admin())
         if clears:
             out.append(f"<b>{e(clears)}</b>")
         facts = [f"Serial {r['serial']}" if r["serial"] else "", drives.size_words(s.get("size")),
@@ -241,33 +265,42 @@ class DrivesPage(QWidget):
         r = self.chosen
         if r is None:
             return
-        what = drives.to_forget(r)
-        if r["state"].get("missing"):
-            text = (f"Forget {drives.title(r)}?\n\n" + (f"What was found on it stops counting: {what}.\n\n" if what
-                                                        else "")
-                    + "If you connect it again, what was found counts again until it's read as fine.")
+        what, gone = drives.to_forget(r), drives.not_seen(r["state"])
+        if gone:
+            text = (f"Forget {drives.title(r)}?\n\nWhat was found on it stops counting: {what}.\n\nIf it's seen "
+                    "again, what was found counts again until it's read as fine.")
         else:
             text = (f"Forget what was found on {drives.title(r)}?\n\n{what}.\n\nThis can't be read again, so "
                     "FrameMedic can't tell whether it's still so. Only do this if you know the drive is fine.")
         if r["status"] == "failing" and self.pauses:
-            text += "\n\nReplacements and deletions start again once no drive is failing."
-        do = "Forget this disk" if r["state"].get("missing") else "Forget this finding"
+            text += "\n\nReplacements and automatic deletions start again once no drive is failing."
+        do = "Forget this disk" if gone else "Forget this finding"
         if confirm(self, do, text, do, plain=True):
             self._change(smart.forget, r)
 
     def _change(self, change, r: dict | None):
+        """Save what a button does, in the background: a scan can keep the database busy for a while."""
         if r is None:
             return
-        try:
-            done = change(self.get_con(), r)
-        except Exception as e:                   # noqa: BLE001 - (the database is busy, say)
-            error(self, "Drive health", f"Nothing was changed: {e}")
-            return
-        self.reload()
-        self.changed.emit()
-        if not done:
-            info(self, "Drive health", "The drives were checked again meanwhile, so nothing was changed. The list is "
-                                       "up to date now.")
+
+        def work():
+            con = store.connect()
+            try:
+                return change(con, r)
+            finally:
+                con.close()
+
+        def done(changed):
+            self.reload()
+            self.changed.emit()
+            if not changed:
+                info(self, "Drive health", "The drives were checked again meanwhile, so nothing was changed. The list "
+                                           "is up to date now.")
+
+        def failed(e: str):
+            error(self, "Drive health", "Nothing was changed: " + (
+                "a scan is saving its results. Try again in a moment." if "locked" in e else e))
+        run_job(self, work, key="change", busy=(self.seen_btn, self.forget_btn), on_done=done, on_fail=failed)
 
     def check_now(self):
         self.btn.setEnabled(False)
@@ -275,7 +308,6 @@ class DrivesPage(QWidget):
         tools = proc.find_tools(settings_mod.load()["tools"])
 
         def work():
-            from .. import store
             con = store.connect()
             try:
                 return smart.check_and_record(con, tools["smartctl"])     # the same check as each run
@@ -288,7 +320,7 @@ class DrivesPage(QWidget):
             self.reload()
             self.changed.emit()
             if said:
-                self.when.setText(self.when.text() + " " + said)
+                self.when.setText(self._when() + " " + said)
 
         def done(result):
             found, saved = result

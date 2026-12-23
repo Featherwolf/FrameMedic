@@ -815,8 +815,7 @@ class MainWindow(QMainWindow):
                 flag("files", f"{bit} file(s) changed silently (bitrot)")
             for d in smart.latest(con):
                 if d["status"] == "failing":
-                    flag("drives", drives.title(d) + (" was failing and isn't connected any more" if d["kind"] == "missing"
-                                                      else " is failing"))
+                    flag("drives", f"{drives.title(d)} {drives.how_bad(d)}")
         except Exception:
             pass
         try:
@@ -950,7 +949,8 @@ class MainWindow(QMainWindow):
         except Exception:
             ds = []
         if not ds:
-            rows.append(("item", "Not checked yet", "note", "Checked at the start of each scan", 0))
+            rows.append(("item", "Not checked yet", "note", "Checked at the start of each scan"
+                         if s["smart"].get("enabled", True) else "Use Drives > Check now", 0))
         for d in ds:
             said, colour = drives.look(d)
             if d["state"].get("virtual") and colour == "ok":
@@ -1099,15 +1099,17 @@ class MainWindow(QMainWindow):
         self.refresh_findings()
         self.refresh_queue()
         self.poll_new_imports()
-        # a run in another process (the nightly task) changes things underneath the open page: keep it current
-        if not (self.worker and self.worker.isRunning()) and engine.run_active():
-            i = self.stack.currentIndex()
-            if i < len(PAGES) and PAGES[i][0] in ("dashboard", "replacements", "drives"):
-                self.refresh_current()
+        # a run in another process (the nightly task) changes things underneath the open page: keep it current (and
+        # the drives in any case: this window's own scan checks them too)
+        i = self.stack.currentIndex()
+        page = PAGES[i][0] if i < len(PAGES) else ""
+        if page == "drives" or page in ("dashboard", "replacements") and engine.run_active() and not (
+                self.worker and self.worker.isRunning()):
+            self.refresh_current()
         self._apply_badges()
 
     def _apply_badges(self):
-        from .widgets import ERROR_ROLE
+        from .widgets import ERROR_ROLE, plain_tip
         try:
             errs = self.page_errors()
         except Exception as e:  # badges must never take the window down
@@ -1118,7 +1120,7 @@ class MainWindow(QMainWindow):
             why = errs.get(key, [])
             if it.data(ERROR_ROLE) != why:
                 it.setData(ERROR_ROLE, why)
-                it.setToolTip("Needs attention: " + "; ".join(why) if why else "")
+                it.setToolTip(plain_tip("Needs attention: " + "; ".join(why)) if why else "")
 
     # ---- scheduled task
     def fix_task(self):

@@ -53,13 +53,14 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _SECRET_PARAM = re.compile(r"(?i)\b(api[_-]?key|apikey|x-api-key|x-plex-token|token|passkey|password|authorization"
                            r"|access_token|auth)(\"?'?\s*[=:]\s*\"?'?)(?!\*\*\*)[^\s\"'&,;)]+")
 _HEX32 = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")
-_PLACEHOLDER = re.compile(r"<(?:folder|file|server|share|site|title|connection|ip|email|user|computer)(?: \d+)?>")
+_PLACEHOLDER = re.compile(r"<(?:folder|file|server|share|site|title|connection|drive id|ip|email|user|computer)"
+                          r"(?: \d+)?>")
 
 
 class Deidentifier:
     """Replaces what could identify you or your library with stable placeholders (see the module text)."""
 
-    def __init__(self, known_paths=(), names=(), hosts=(), sites=(), secrets=(), user="", computer=""):
+    def __init__(self, known_paths=(), names=(), hosts=(), sites=(), secrets=(), user="", computer="", drives=()):
         self.secrets = sorted({s for s in secrets if isinstance(s, str) and len(s) >= 4}, key=len, reverse=True)
         self.numbers: dict[str, int] = {}
         self.given: dict[tuple[str, str], str] = {}
@@ -71,6 +72,7 @@ class Deidentifier:
             self._add_path(p)
         self.names = self._dictionary(names, "title")
         self.hosts = self._dictionary(hosts, "server") + self._dictionary(sites, "site")
+        self.drives = self._dictionary(drives, "drive id", digits=8, before="(?:0x)?")
 
     # --- placeholders ------------------------------------------------------------------------------------------
     def token(self, kind: str, value: str) -> str:
@@ -91,13 +93,15 @@ class Deidentifier:
             return self.token("file", name[:m.start()]) + name[m.start():]
         return self.token("file" if last and m else "folder", name)
 
-    def _dictionary(self, values, kind: str) -> list[tuple[re.Pattern, str]]:
+    def _dictionary(self, values, kind: str, digits: int = 0, before: str = "") -> list[tuple[re.Pattern, str]]:
+        """What to look for, and its placeholder. digits: a value of digits only counts from this many on (0: never);
+        before: what can stand in front of it."""
         out = []
         for v in sorted({v.strip() for v in values if isinstance(v, str)}, key=len, reverse=True):
-            if len(v) < 2 or v.isdigit() or v.lower() in _KEEP or \
+            if len(v) < 2 or v.isdigit() and not 0 < digits <= len(v) or v.lower() in _KEEP or \
                     v.lower() in ("sonarr", "radarr", "plex", "jellyfin", "emby"):
                 continue
-            out.append((re.compile(r"(?<![\w])%s(?![\w])" % re.escape(v), re.I), self.token(kind, v)))
+            out.append((re.compile(r"(?<![\w])%s%s(?![\w])" % (before, re.escape(v)), re.I), self.token(kind, v)))
         return out
 
     # --- known paths -------------------------------------------------------------------------------------------
@@ -256,7 +260,7 @@ class Deidentifier:
             t = _EMAIL.sub("<email>", t)
             t = _IPV4.sub(self._ip, t)
             t = _IPV6.sub(self._ip6, t)
-            for rx, tok in self.hosts + self.names:
+            for rx, tok in self.drives + self.hosts + self.names:
                 t = rx.sub(tok, t)
             for value, tok in ((self.user, "<user>"), (self.computer, "<computer>")):
                 if len(value) >= 3:
@@ -342,8 +346,7 @@ def _drive_ids(con) -> list[str]:
     out: set[str] = set()
     try:
         out |= {str(r[0]) for r in con.execute("SELECT DISTINCT serial FROM drive_health") if r[0]}
-        for r in smart.latest(con):
-            out |= {v for k in ("ids", "win") for v in r["state"][k].values()}
+        out |= smart.ids(con)
     except sqlite3.Error:
         pass
     out |= {drives.norm(x) for x in out} | {x.strip().rstrip(".") for x in out}
@@ -353,6 +356,7 @@ def _drive_ids(con) -> list[str]:
 
 def deidentifier_for(s: dict, con=None) -> Deidentifier:
     found_paths, names, hosts, sites = _settings_paths(s)
+    drives: list[str] = []
     if con is not None:
         for sql in ("SELECT path FROM files", "SELECT path FROM actions", "SELECT new_path FROM actions",
                     "SELECT quarantine_path FROM actions", "SELECT path FROM junk", "SELECT label FROM actions"):
@@ -361,10 +365,10 @@ def deidentifier_for(s: dict, con=None) -> Deidentifier:
             except sqlite3.Error:
                 continue
             (names if "label" in sql else found_paths).extend(rows)
-        names += _drive_ids(con)
+        drives = _drive_ids(con)
     found_paths += [paths.home(), os.path.expanduser("~")]
     return Deidentifier(found_paths, names, hosts, sites, _secrets(s), user=os.environ.get("USERNAME", ""),
-                        computer=os.environ.get("COMPUTERNAME", ""))
+                        computer=os.environ.get("COMPUTERNAME", ""), drives=drives)
 
 
 # the values the summary shows as they are; anything else (an imported database can hold any text) is "other"

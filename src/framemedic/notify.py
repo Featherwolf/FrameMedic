@@ -57,8 +57,9 @@ def forget(name: str) -> None:
 
 
 def run_message(stats: dict, attention: int, failing_drives: int, wanted: dict,
-                gone_drives: int = 0) -> tuple[str, str] | None:
-    """(title, text) for a finished scan, or None when nothing you asked to hear about happened."""
+                gone_drives: int = 0, paused: bool = False) -> tuple[str, str] | None:
+    """(title, text) for a finished scan, or None when nothing you asked to hear about happened. paused: replacements
+    wait for a failing drive."""
     lines = []
     n = len(stats.get("new_corrupt") or [])
     if n and wanted.get("on_corrupt", True):
@@ -72,7 +73,8 @@ def run_message(stats: dict, attention: int, failing_drives: int, wanted: dict,
         lines.append("1 drive reports failing: back up what's on it." if failing_drives == 1 else
                      f"{failing_drives} drives report failing: back up what's on them.")
     if gone_drives and wanted.get("on_drive", True):
-        lines.append("A failing drive isn't connected any more. Replacements stay paused: see Drives.")
+        lines.append("A failing drive isn't connected any more" + (
+            ". Replacements stay paused: see Drives." if paused else ": see Drives."))
     if not lines:
         return None
     return "FrameMedic: " + lines[0].rstrip("."), "\n".join(lines) + "\nOpen FrameMedic for details."

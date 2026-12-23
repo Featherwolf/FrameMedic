@@ -15,9 +15,10 @@ def now() -> float:
 
 
 def fmt_ts(ts: float | None, with_time: bool = True) -> str:
-    if not ts:
+    try:
+        return dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M" if with_time else "%Y-%m-%d") if ts else "-"
+    except (OSError, OverflowError, ValueError):                 # (no time Windows can write out: damaged data)
         return "-"
-    return dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M" if with_time else "%Y-%m-%d")
 
 
 def human_size(n: float | None) -> str:

@@ -12,6 +12,7 @@ from .. import paths
 
 MAX_AUTO_WIDTH = 420      # an automatic fit never makes one column wider than this; dragging can
 FIT_PADDING = 14          # breathing room after fitting a column to its contents
+LAST_WIDTH = 300          # what the last column should get before another gives way (see gives)
 
 
 def _store_path() -> str:
@@ -49,13 +50,14 @@ def save_widths(key: str, widths: list[int] | None) -> None:
 class ColumnWidths(QObject):
     """Attached to one table (see setup_table)."""
 
-    def __init__(self, view: QTableView, key: str, defaults: dict[int, int] | None = None):
+    def __init__(self, view: QTableView, key: str, defaults: dict[int, int] | None = None, gives: int | None = None):
         super().__init__(view)
         # the table keeps this object alive (view._column_widths); this keeps only a weak link back, so the
         # pair isn't a reference cycle that Python's garbage collector frees on some other thread
         import weakref
         self._view = weakref.ref(view)
         self.key, self.defaults = key, defaults or {}
+        self.gives = gives              # the column an automatic fit makes narrower when the last has too little room
         self.h = view.horizontalHeader()
         self._user = False              # True while the user drags a divider
         self._save_timer = QTimer(self, singleShot=True, interval=400, timeout=self._save)
@@ -93,6 +95,10 @@ class ColumnWidths(QObject):
         for i in range(n - 1):
             self.view.resizeColumnToContents(i)
             self.view.setColumnWidth(i, min(MAX_AUTO_WIDTH, self.view.columnWidth(i) + FIT_PADDING))
+        if self.gives is not None:
+            left = self.view.viewport().width() - sum(self.view.columnWidth(i) for i in range(n - 1))
+            wide = self.view.columnWidth(self.gives)
+            self.view.setColumnWidth(self.gives, min(wide, max(160, wide - max(0, LAST_WIDTH - left))))
 
     def fit_soon(self):
         QTimer.singleShot(0, self.fit)
@@ -136,10 +142,11 @@ class ColumnWidths(QObject):
 
 
 def setup_table(view: QTableView, key: str, defaults: dict[int, int] | None = None,
-                select_rows: bool = True, editable: bool = False) -> ColumnWidths:
+                select_rows: bool = True, editable: bool = False, gives: int | None = None) -> ColumnWidths:
     """Visible dividers between columns, drag-to-resize columns (double-click a divider to fit it), widths
     remembered under `key`, and a right-click header menu to fit or reset them. Call `fit()` on the returned
-    object after filling the table (it does nothing once the user has chosen widths)."""
+    object after filling the table (it does nothing once the user has chosen widths). `gives` is the column that
+    gets narrower when the last one has too little room."""
     view.setShowGrid(True)
     view.setGridStyle(Qt.SolidLine)
     view.setWordWrap(False)
@@ -155,6 +162,6 @@ def setup_table(view: QTableView, key: str, defaults: dict[int, int] | None = No
     h.setMinimumSectionSize(48)
     h.setHighlightSections(False)
     h.setToolTip("Drag a divider to change a column's width; double-click it to fit. Right-click for more.")
-    cw = ColumnWidths(view, key, defaults)
+    cw = ColumnWidths(view, key, defaults, gives)
     view._column_widths = cw            # keep it alive with the table
     return cw

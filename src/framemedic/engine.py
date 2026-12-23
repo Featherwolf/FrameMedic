@@ -3576,9 +3576,13 @@ def notify_run(con, ctx, stats: dict, started: float) -> list[str]:
                                 "AND updated >= ?", (started,)).fetchone()[0]
         bad = [d for d in (getattr(ctx, "fresh_disks", None) or []) if isinstance(d, dict) and d.get("status") == "failing"]
         # one that isn't connected any more is told once, not every night until it's forgotten
-        gone = [(d["at"], d["state"].get("missing")) for d in bad if d.get("kind") == "missing"]
-        msg = notify.run_message(stats, attention, len(bad) - len(gone), n, sum(at == since for at, since in gone))
-        return notify.send(ctx.settings, *msg) if msg else []
+        gone = smart.gone(con) if any(d.get("kind") == "missing" for d in bad) else []
+        msg = notify.run_message(stats, attention, sum(d.get("kind") != "missing" for d in bad), n, len(gone),
+                                 stats.get("mode") == "replace" and bool(_failing_drive(con, ctx)))
+        sent = notify.send(ctx.settings, *msg) if msg else []
+        if gone and n.get("on_drive", True) and any(line.endswith(": sent") for line in sent):
+            smart.gone(con, told=True)
+        return sent
     except Exception as e:                         # noqa: BLE001
         log.info("notification not sent: %s", e if isinstance(e, ApiError) else type(e).__name__)
         return []

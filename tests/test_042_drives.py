@@ -6,6 +6,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -13,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _fakepc import DAY, PC, SMARTCTL, TB, Disk, DriveCase, test_entry as entry  # noqa: E402
 
-from framemedic import drives, engine, notify, smart, store  # noqa: E402
+from framemedic import drives, engine, notify, proc, smart, store  # noqa: E402
 from test_replace_rules import CORRUPT, _Rules  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -133,6 +134,32 @@ class TestNothingHidesAFailure(DriveCase):
             self.assertNotIn("not connected", self.row(d)["disk"], how)
             self.assertEqual(len(self.rows()), 2, how)
 
+    def test_windows_health_counts_even_when_the_rest_never_comes(self):
+        """A dying disk, or several that sleep, can keep the counters an administrator's check asks for waiting until
+        time runs out. What Windows had said by then still counts."""
+        for smartctl, answer in (("", "ok"), (SMARTCTL, "timeout"), (SMARTCTL, "ok")):
+            self.con.execute("DELETE FROM drive_health")
+            d = Disk(5, "ZX10001A", answer=answer, letters=["D"], counters={"temp": 30})
+            self.pc = PC(Disk(0, "ZX10009Z"), d)
+            self.check(admin=True, smartctl=smartctl)
+            d.health, self.pc.powershell = 2, "no counters"
+            for _ in range(2):
+                self.check(admin=True, smartctl=smartctl)
+                self.assertTrue(self.paused(), (smartctl, answer))
+                self.assertEqual(self.row(d)["state"]["letters"], ["D"])
+
+    def test_a_program_that_cant_start_costs_only_its_own_reading(self):
+        first, second, third = Disk(1, "ZX10001A"), Disk(2, "ZX10002B"), Disk(3, "ZX10003C")
+        first.raw[5] = third.raw[5] = 500
+        second.answer = "wont start"
+        self.pc = PC(first, second, third)
+        self.check(admin=True)
+        self.assertEqual([self.row(d)["status"] for d in (first, second, third)], ["failing", "healthy", "failing"])
+        self.con.execute("DELETE FROM drive_health")
+        self.pc.powershell, second.answer = "wont start", "ok"
+        self.check(admin=True)
+        self.assertEqual([self.row(d)["status"] for d in (first, second, third)], ["failing", "healthy", "failing"])
+
     def test_a_health_windows_doesnt_know_clears_nothing(self):
         d = Disk(5, "ZX10001A", health=2)
         self.pc = PC(d)
@@ -172,6 +199,12 @@ class TestNothingHidesAFailure(DriveCase):
         d.passed, d.substitute = False, True        # but its guess that a drive fails does count
         self.check(admin=True)
         self.assertTrue(self.paused())
+        self.assertNotIn("own health check", self.row(d)["detail"])
+        d.passed = True                             # and only that guess can take back
+        self.check()
+        self.assertTrue(self.paused())
+        self.check(admin=True)
+        self.assertFalse(self.paused())
 
     def test_a_damaged_answer_clears_nothing(self):
         d = Disk(5, "ZX10001A")
@@ -188,6 +221,122 @@ class TestNothingHidesAFailure(DriveCase):
         self.check(admin=True)
         self.assertTrue(self.paused())
         d.patch = None
+        self.check(admin=True)
+        self.assertFalse(self.paused())
+
+    def test_a_damaged_self_test_log_clears_nothing(self):
+        d = Disk(5, "ZX10001A", tests=[entry(2, 7, 19990)])
+        self.pc = PC(d)
+        self.check(admin=True)
+        self.assertTrue(self.paused())
+        d.tests = [entry(2, 0, 19999)]
+        for damaged in ("Self-Test Log", "Extended Self-test Log", "Extended Self-test Log (1/19)"):
+            d.checksum = damaged
+            self.check(admin=True)
+            self.assertTrue(self.paused(), damaged)
+        d.checksum = "Selective Self-Test Log"      # (another log: it says nothing about failed tests)
+        self.check(admin=True)
+        self.assertFalse(self.paused())
+
+    def test_a_usb_enclosures_own_ok_says_nothing_about_the_drive(self):
+        def bridge(j):
+            for k in ("ata_smart_attributes", "ata_smart_self_test_log", "wwn", "rotation_rate", "power_on_time"):
+                j.pop(k)
+            j.update(device={"name": "/dev/sdf", "type": "scsi", "protocol": "SCSI"}, temperature={"current": 0},
+                     smart_status={"passed": True})
+        d = Disk(5, "ZX10001A", passed=False, bus=7)
+        self.pc = PC(d)
+        self.check(admin=True)
+        self.assertTrue(self.paused())
+        d.patch = bridge                            # moved to an enclosure that answers for itself
+        self.check(admin=True)
+        self.assertTrue(self.paused())
+        self.con.execute("DELETE FROM drive_health")
+        self.check(admin=True)
+        self.assertEqual((self.row(d)["kind"], drives.smart_read(self.row(d))), ("basic", "Can't be read"))
+
+    def test_a_sata_disk_read_in_part_without_administrator_rights(self):
+        """With some SATA drivers smartctl reads a little without the rights: what it finds counts, but a verdict or
+        anything it can't see then stays as it was."""
+        d = Disk(5, "ZX10001A", limited=True, passed=False)
+        self.pc = PC(d)
+        self.check(admin=True)
+        d.passed = True
+        self.check()
+        self.assertTrue(self.paused())
+        self.check(admin=True)
+        self.assertFalse(self.paused())
+        full = self.t
+        d.raw[197] = 500                            # (Windows says it's a hard disk)
+        self.check()
+        self.assertTrue(self.paused())
+        d.raw[197] = 0
+        self.check()
+        self.assertFalse(self.paused())
+        self.assertEqual(self.row(d)["state"]["smart_at"], full)      # (no full reading since)
+        ssd = Disk(5, "ZX10002B", kind="ssd", limited=True, temp=58)
+        ssd.raw[198] = 128                          # (the same whoever asks)
+        self.pc = PC(ssd)
+        for admin in (False, True, False):
+            self.check(admin=admin)
+            self.assertEqual(self.row(ssd)["status"], "warning", admin)
+            self.assertNotIn("hot", self.row(ssd)["detail"], admin)
+
+    def test_an_answer_that_didnt_really_read_it_makes_no_failure_milder(self):
+        d = Disk(5, "ZX10001A")
+        self.pc = PC(d)
+        for how in ({"checksum": "Attribute Data"}, {"patch": lambda j: j["smartctl"].update(exit_status=2)}):
+            for i in (5, 197):
+                with self.subTest(how=how, i=i):
+                    d.raw.update({5: 0, 197: 0, i: 500})
+                    self.check(admin=True)
+                    self.assertTrue(self.paused())
+                    d.raw[i] = 8
+                    d.__dict__.update(how)
+                    self.check(admin=True)
+                    self.assertTrue(self.paused())
+                    self.assertIn("500 ", self.row(d)["detail"])
+                    d.checksum = d.patch = None
+                    self.check(admin=True)                         # (now it's really 8)
+                    self.assertFalse(self.paused())
+
+    def test_a_disk_windows_lost_contact_with_isnt_read(self):
+        d = Disk(5, "ZX10001A")
+        self.pc = PC(Disk(0, "ZX10009Z"), d)
+        for bad in ((2, [2]), (0, [53272]), (2, [53272])):
+            for lost in ((5, [13]), (5, [12]), (1, [13]), (0, [2, 13])):
+                with self.subTest(bad=bad, lost=lost):
+                    d.health, d.ops = bad
+                    self.check()
+                    self.assertTrue(self.paused())
+                    d.health, d.ops = lost
+                    self.check()
+                    self.assertTrue(self.paused())
+                    d.health, d.ops = 0, [2]
+                    self.check()
+                    self.assertFalse(self.paused())
+        d.ops = [13]
+        self.check()
+        self.assertEqual((self.row(d)["status"], drives.summary(self.row(d))), (
+            "warning", "Windows reports a warning (Lost Communication)"))
+
+    def test_zeros_clear_nothing_however_old_the_drive_is(self):
+        new = Disk(1, "ZX1NV001", kind="nvme", critical=4, hours=20)
+        d = Disk(5, "ZX10001A", passed=False)
+        self.pc = PC(new, d)
+        self.check(admin=True)
+        new.critical, new.hours = 0, 0
+        d.passed, d.hours = True, None                             # (an answer without the hours it always gave)
+        self.check(admin=True)
+        self.assertEqual((self.row(new)["status"], self.row(d)["status"]), ("failing", "failing"))
+        new.hours, d.hours = 21, 20001
+        self.check(admin=True)
+        self.assertFalse(self.paused())
+        d.hours, d.passed = None, False                            # (one that never gives them is believed)
+        self.con.execute("DELETE FROM drive_health")
+        self.check(admin=True)
+        self.assertTrue(self.paused())
+        d.passed = True
         self.check(admin=True)
         self.assertFalse(self.paused())
 
@@ -235,6 +384,24 @@ class TestNothingHidesAFailure(DriveCase):
         self.check(admin=True)
         self.assertFalse(self.paused())
 
+    def test_an_answer_that_doesnt_say_what_kind_of_drive_it_is(self):
+        """Many unreadable sectors are a failure on a spinning disk only, and not every answer says that it's one."""
+        d = Disk(5, "ZX10001A", patch=lambda j: {k: v for k, v in j.items() if k != "rotation_rate"})
+        d.raw[197] = 640
+        self.pc = PC(Disk(0, "ZX10009Z"), d)
+        self.check(admin=True)                                     # (Windows said it, and it's remembered)
+        self.assertTrue(self.paused())
+        d.windows_view = lambda: {**Disk.windows_view(d), "media": 0}
+        self.check()
+        self.check(admin=True)
+        self.assertTrue(self.paused())
+        self.pc.powershell = "timeout"
+        self.check(admin=True)
+        self.assertTrue(self.paused())
+        d.raw[197] = 99
+        self.check(admin=True)
+        self.assertFalse(self.paused())
+
     def test_sectors_count_even_when_smart_gives_no_verdict(self):
         d = Disk(5, "ZX10001A", passed=None)
         d.raw[197] = 500
@@ -279,7 +446,7 @@ class TestNothingHidesAFailure(DriveCase):
                         was["smart"] = bad or (was["smart"] and bool(d.checksum))
                 failing = {r["serial"] for r in self.rows() if r["status"] == "failing"}
                 want = {s for s, w in real.items() if w["smart"] or w["win"]}
-                shown = {d.windows_view(False)["serial"]: d.serial for d in disks}
+                shown = {d.windows_view()["serial"]: d.serial for d in disks}
                 self.assertEqual({shown.get(s, s) for s in failing}, want, (seed, step))
 
 
@@ -318,6 +485,35 @@ class TestTheRightDisk(DriveCase):
         self.check()
         self.assertTrue(self.paused())
 
+    def test_another_model_in_the_same_dock_clears_nothing(self):
+        """A dock can show a disk's model but its own serial and id."""
+        dock = {"dock": ("DOCK0001", "5000ABC1DEADBEEF"), "bus": 7, "size": 4 * TB}
+        a = Disk(5, "ZX10001A", model="Example A4", health=2, **dock)
+        b = Disk(5, "ZX10002B", model="Example B4", **dock)
+        self.pc = PC(a)
+        self.check()
+        self.pc = PC(b)
+        self.check()
+        self.assertTrue(self.paused())
+        self.assertEqual(sorted((r["model"], r["status"]) for r in self.rows()),
+                         [("Example A4", "failing"), ("Example B4", "healthy")])
+        self.pc = PC(a)
+        self.check()
+        self.assertEqual([(r["model"], r["kind"]) for r in self.rows()], [("Example A4", "failing")])
+        a.health = 0
+        self.check()
+        self.assertFalse(self.paused())
+        a.raw[5] = 500                                             # (what SMART found stays with its own disk, too)
+        self.check(admin=True)
+        self.pc = PC(b)
+        self.check()
+        self.assertEqual([(r["disk"], r["model"], r["status"]) for r in self.rows()], [
+            ("Disk 5 (not connected)", "Example A4-FULL", "failing"), ("Disk 5", "Example B4", "healthy")])
+        self.assertTrue(smart.forget(self.con, self.rows()[0]))
+        for admin in (False, True, False):                         # (and the other one doesn't bring it back)
+            self.check(admin=admin)
+            self.assertFalse(self.paused())
+
     def test_two_disks_with_the_same_ids_keep_their_own_findings(self):
         dock = ("DOCK0001", "5000ABC1DEADBEEF")
         a = Disk(5, "ZX10001A", dock=dock, bus=7)
@@ -350,6 +546,36 @@ class TestTheRightDisk(DriveCase):
         self.check(admin=True)
         self.assertEqual([r["disk"] for r in self.rows()], ["Disk 3"])
         self.assertTrue(self.paused())
+
+    def test_a_disk_whose_first_path_gives_nothing_is_one_disk(self):
+        for how in ("unsupported", "timeout", "garbage"):
+            with self.subTest(how=how):
+                self.con.execute("DELETE FROM drive_health")
+                d, again = Disk(1, "ZX10001A"), Disk(1, "ZX10001A", path="/dev/csmi0,1", windows=False)
+                self.pc = PC(d, again)
+                d.answer = how
+                self.check(admin=True)
+                again.raw[5] = 500
+                self.check(admin=True)
+                self.assertEqual([(r["disk"], r["status"]) for r in self.rows()], [("Disk 1", "failing")])
+                again.raw[5] = 0
+                self.check(admin=True)
+                self.assertEqual([(r["disk"], r["kind"]) for r in self.rows()], [("Disk 1", "ok")])
+
+    def test_zeros_by_one_of_two_paths_clear_nothing(self):
+        d, again = Disk(1, "ZX10001A"), Disk(1, "ZX10001A", path="/dev/csmi0,1", windows=False)
+        d.raw[5] = again.raw[5] = 500
+        self.pc = PC(d, again)
+        self.check(admin=True)
+        again.raw = {i: 0 for i in again.raw}
+        again.hours = 0
+        for hours, attrs in ((None, {}), (20001, {})):             # (the good path doesn't give the count this time)
+            d.hours, d.raw = hours, attrs
+            self.check(admin=True)
+            self.assertTrue(self.paused(), hours)
+        d.raw, d.hours = {5: 0}, 20002
+        self.check(admin=True)
+        self.assertFalse(self.paused())
 
     def test_a_disk_windows_lists_twice_is_one_disk(self):
         d = Disk(3, "ZX10001A", windows=2, health=2)
@@ -400,6 +626,90 @@ class TestTheRightDisk(DriveCase):
                 self.assertEqual(len(self.rows()), 2, (first, admin))
                 self.assertEqual(self.rows()[0]["kind"], "failing")
 
+    def test_a_drive_that_shows_no_id_takes_over_no_failure(self):
+        """It may be another one of the same model: the failing one keeps a row of its own, and can be forgotten."""
+        def nameless(j):
+            return {k: v for k, v in j.items() if k not in ("serial_number", "wwn")}
+        cases = [({"raw": {5: 500}}, True, {"patch": nameless, "windows": False, "path": "/dev/csmi0,3"}),
+                 ({"raw": {5: 500}}, True, {"patch": nameless, "dock": ("", "")}),
+                 ({"passed": False}, True, {"patch": nameless, "dock": ("", "")}),
+                 ({"raw": {5: 500}}, True, {"patch": nameless, "dock": ("", ""), "hours": 100}),
+                 ({"health": 2}, False, {"dock": ("0123456789ABCDEF", ""), "bus": 7})]
+        for bad, admin, other in cases:
+            for number in (5, 6):                                  # (in the failing one's place, or not)
+                with self.subTest(bad=bad, other=sorted(other), number=number):
+                    self.con.execute("DELETE FROM drive_health")
+                    a, b, c = Disk(5, "ZX10001A", **bad), Disk(number, "ZX10002B", **other), Disk(0, "ZX10009Z", size=TB)
+                    self.pc = PC(c, a)
+                    self.check(admin=admin)
+                    self.pc = PC(c, b)
+                    for _ in range(4):
+                        b.hours += 24
+                        self.check(admin=admin)
+                        self.assertTrue(self.paused())
+                        self.assertEqual(len(self.rows()), 3, [(r["disk"], r["detail"]) for r in self.rows()])
+                    r = self.row(a)
+                    self.assertTrue(r["disk"].endswith("(not connected)"), r["disk"])
+                    self.assertTrue(smart.forget(self.con, r))
+                    self.check(admin=admin)
+                    self.assertFalse(self.paused())
+                    self.assertEqual(len(self.rows()), 2)
+
+    def test_a_failure_goes_to_no_other_drive_without_ids(self):
+        """Nothing tells two drives of one model apart when neither shows a serial or an id, except their place."""
+        def nameless(j):
+            return {k: v for k, v in j.items() if k not in ("serial_number", "wwn")}
+        docked = {"patch": nameless, "dock": ("0123456789ABCDEF", ""), "bus": 7}
+        c = Disk(0, "ZX10009Z", size=TB)
+        for bad, checks in (({"health": 2}, (False, False)), ({"raw": {5: 500}}, (True, True)),
+                            ({"raw": {5: 500}}, (False, True))):
+            with self.subTest(bad=bad, checks=checks):
+                self.con.execute("DELETE FROM drive_health")
+                a, b = Disk(5, "ZX10001A", **docked, **bad), Disk(6, "ZX10002B", **docked)
+                self.pc = PC(c, a)
+                self.check(admin=True)
+                a.number, a.hours = 7, a.hours + 24                # (the same drive, still failing: it's followed)
+                self.check(admin=True)
+                self.assertEqual([r["disk"] for r in self.rows()], ["Disk 7", "Disk 0"])
+                self.pc = PC(c, b)
+                for admin in checks * 2:
+                    b.hours += 24
+                    self.check(admin=admin)
+                    self.assertTrue(self.paused())
+                    self.assertEqual([r["disk"] for r in self.rows()], ["Disk 7 (not connected)", "Disk 0", "Disk 6"])
+                self.assertTrue(smart.forget(self.con, self.rows()[0]))
+                self.check(admin=True)
+                self.assertFalse(self.paused())
+                self.assertEqual(len(self.rows()), 2)
+
+    def test_a_younger_drive_without_ids_is_another_one(self):
+        def nameless(j):
+            return {k: v for k, v in j.items() if k not in ("serial_number", "wwn")}
+        a, b = (Disk(40, f"ZX1000{i}A", path="/dev/csmi0,3", windows=False, patch=nameless) for i in (0, 1))
+        a.raw[5], b.hours = 500, 10
+        self.pc = PC(Disk(0, "ZX10009Z"), a)
+        self.check(admin=True)
+        self.pc.disks[1] = b                                       # (the failing one was replaced)
+        for _ in range(4):
+            b.hours += 24
+            self.check(admin=True)
+            self.assertTrue(self.paused())
+            self.assertEqual(len(self.rows()), 3)
+        self.pc.disks[1] = a                                       # (and put back)
+        for _ in range(4):
+            a.hours += 24
+            self.check(admin=True)
+            self.assertTrue(self.paused())
+            self.assertLessEqual(len(self.rows()), 3)
+        a.raw[5] = 0
+        self.check(admin=True)
+        while self.paused():
+            r = self.rows()[0]
+            self.assertIn("(not connected)", r["disk"])
+            self.assertTrue(smart.forget(self.con, r))
+        self.check(admin=True)
+        self.assertEqual(len(self.rows()), 2)
+
     def test_a_raid_member_isnt_missing_when_only_rights_are(self):
         d = Disk(40, "ZX10001A", path="/dev/csmi0,1", windows=False)
         d.raw[5] = 500
@@ -437,6 +747,24 @@ class TestRules(DriveCase):
         self.assertEqual(self.judged(raw={5: 8589934592000}, strings={5: "0 (2000 0)"})[0], "healthy")
         self.assertEqual(self.judged(raw={5: 8589934592500}, strings={5: "500 (2000 0)"})[0], "failing")
 
+    def test_several_numbers_packed_in_the_errors_it_reports(self):
+        for n in (28 << 32, 7 << 16):
+            self.assertEqual(self.judged(raw={187: n})[0], "healthy", n)
+            self.assertEqual(self.judged(raw={184: n})[0], "healthy", n)
+        self.assertIn("3 errors it couldn't correct", self.judged(raw={187: (7 << 16) + 3})[1])
+        self.assertIn("300 errors", self.judged(raw={187: 300})[1])
+        self.assertEqual(self.judged(raw={198: 14673819}, strings={198: "0/14673819"}, kind="ssd")[0], "healthy")
+
+    def test_a_count_that_cant_be_right(self):
+        """Some drives' counters go below zero and then show a huge number."""
+        for n in (65535, 65533, 4294967295, 64153926505010, 2 ** 48 - 2):
+            for i in (197, 198):
+                status, detail = self.judged(raw={i: n})
+                self.assertEqual(status, "warning", (i, n))
+                self.assertIn("can't be right", detail)
+        self.assertEqual(self.judged(raw={197: 65000})[0], "failing")
+        self.assertEqual(self.judged(raw={197: 18171}, names={197: "Total_Pending_Sectors"})[0], "warning")
+
     def test_errors_the_drive_reports(self):
         for raw in ({187: 3}, {184: 1}):
             self.assertEqual(self.judged(raw=raw)[0], "warning", raw)
@@ -466,6 +794,10 @@ class TestRules(DriveCase):
         self.assertEqual(self.judged(extra_attrs=[{**a, "when_failed": "past"}])[0], "healthy")
         self.assertEqual(self.judged(extra_attrs=[{**a, "id": 246, "value": 255, "thresh": 255}])[0], "healthy")
         self.assertEqual(self.judged(extra_attrs=[{**a, "id": 190}])[0], "healthy")          # (a temperature)
+        new = {**a, "id": 183, "value": 100, "worst": 100, "thresh": 100, "flags": {"prefailure": False}}
+        self.assertEqual(self.judged(extra_attrs=[new])[0], "healthy")        # (a value that never moved, and its limit)
+        self.assertEqual(self.judged(extra_attrs=[{**new, "value": 99, "worst": 99}])[0], "warning")
+        self.assertEqual(self.judged(extra_attrs=[{**new, "flags": {"prefailure": True}}])[0], "failing")
 
     def test_too_hot_for_what_it_is(self):
         self.assertEqual(self.judged(temp=56)[0], "warning")
@@ -525,6 +857,15 @@ class TestRules(DriveCase):
         d.hours, d.tests = 65536 + 200, [entry(2, 7, 100)]                # the log's hours start again at 65,536
         self.check(admin=True)
         self.assertEqual(self.row(d)["status"], "failing")
+        d.hours = 65536 + 3000
+        self.check(admin=True)
+        self.assertEqual(self.row(d)["status"], "warning")
+
+    def test_a_self_test_logged_ahead_of_the_drives_own_hours(self):
+        for hours, at in ((666, 667), (630, 667), (20000, 20001)):        # (it failed just now, not long ago)
+            self.assertEqual(self.judged(hours=hours, tests=[entry(2, 7, at)])[0], "failing", (hours, at))
+        for hours, logged in ((70000, 70001 - 65536), (70000, 70000 - 65536), (65536, 1)):
+            self.assertEqual(self.judged(hours=hours, tests=[entry(result=7, hours=logged)])[0], "failing", hours)
 
     def test_a_failed_nvme_self_test(self):
         def nvme(code, result, hours):
@@ -610,6 +951,45 @@ class TestGoneForgottenSeen(DriveCase):
         self.check()
         self.assertEqual([r["serial"] for r in self.rows()], ["ZX10009Z"])
 
+    def test_a_drive_that_was_away_keeps_when_smart_was_read(self):
+        usb = Disk(3, "ZX10004D")
+        self.pc = PC(Disk(0, "ZX10009Z"), usb)
+        self.check(admin=True)
+        read = self.t
+        self.pc.disks.remove(usb)
+        self.check()
+        self.assertEqual(len(self.rows()), 1)
+        self.pc.disks.append(usb)
+        self.check()
+        self.assertEqual((self.row(usb)["kind"], drives.smart_read(self.row(usb))), ("ok", drives.fmt_ts(read)))
+        self.assertFalse(drives.needs_admin(self.row(usb)))
+        self.pc.disks.remove(usb)
+        self.check()
+        self.check(days=40)
+        saved = self.con.execute("SELECT serial FROM drive_health WHERE state IS NOT NULL").fetchall()
+        self.assertEqual([r[0] for r in saved], ["ZX10009Z"])          # (then nothing's worth keeping any more)
+
+    def test_a_warning_counts_again_when_the_drive_is_back(self):
+        for forget in (True, False):
+            self.con.execute("DELETE FROM drive_health")
+            d = Disk(5, "ZX10001A")
+            d.raw[197] = 12
+            self.pc = PC(Disk(0, "ZX10009Z"), d)
+            self.check(admin=True)
+            self.pc.disks.remove(d)
+            self.check()
+            self.assertEqual(self.row(d)["kind"], "missing")
+            if forget:
+                self.assertTrue(smart.forget(self.con, self.row(d)))
+                self.assertEqual(len(self.rows()), 1)
+            for _ in range(35):
+                self.check()
+            self.assertEqual(len(self.rows()), 1)                      # (listed for a month, then only remembered)
+            self.pc.disks.append(d)
+            self.check()
+            self.assertEqual(self.row(d)["status"], "warning", forget)
+            self.assertIn("12 pending", self.row(d)["detail"])
+
     def test_a_disk_thats_there_cant_be_forgotten_after_an_ordinary_check(self):
         d = self.failing_disk()
         self.check()
@@ -619,6 +999,31 @@ class TestGoneForgottenSeen(DriveCase):
         d.answer = "timeout"                                              # it didn't answer: no sign it's fine
         self.check(admin=True)
         self.assertFalse(smart.can_forget(self.row(d)))
+
+    def test_a_drive_that_didnt_answer_in_time_cant_be_forgotten(self):
+        """Not every name smartctl gives a drive says which disk it is."""
+        nv = Disk(1, "ZX1NV001", kind="nvme", critical=4, path="/dev/nvme0")
+        self.pc = PC(Disk(0, "ZX10009Z"), nv)
+        self.check(admin=True)
+        for how in ("timeout", "garbage", "wont start"):
+            nv.answer = how
+            self.check(admin=True)
+            self.assertEqual((self.row(nv)["status"], smart.can_forget(self.row(nv))), ("failing", False), how)
+        self.pc.lists = "empty"                                    # (nor when smartctl finds no drive at all)
+        nv.path = None
+        self.check(admin=True)
+        self.assertEqual((self.row(nv)["status"], smart.can_forget(self.row(nv))), ("failing", False))
+
+    def test_a_drive_that_only_an_administrator_sees_now_isnt_missing(self):
+        d = Disk(1, "ZX10001A")
+        d.raw[5] = 500
+        self.pc = PC(Disk(0, "ZX10009Z"), d)
+        self.check(admin=True)
+        d.windows, d.path = False, "/dev/csmi0,1"                  # (its controller was switched to RAID)
+        self.check(admin=True)
+        self.check()
+        self.assertEqual(drives.how_bad(self.row(d)), "was failing and wasn't seen by the last check")
+        self.assertIn("If it's still in this PC", drives.what_ends_it(self.row(d)))
 
     def test_a_finding_smart_cant_read_any_more_can_be_forgotten(self):
         """Moved to an enclosure that passes no SMART on, say: asked as administrator, and there's no answer."""
@@ -745,7 +1150,17 @@ class TestWords(DriveCase):
         smart.seen(self.con, self.row(d))
         self.assertEqual([(said, lv) for said, _do, lv in drives.findings(self.row(d))],
                          [("8 reallocated sectors (you've seen this)", "note"), ("2 cable (interface CRC) errors", "note")])
-        self.assertEqual(drives.summary(self.row(d)), "No problems")
+        self.assertEqual(drives.summary(self.row(d)), "Nothing new. You've seen: 8 reallocated sectors")
+        self.assertIn("you've seen: 8 reallocated sectors", self.row(d)["detail"])
+
+    def test_a_warning_from_windows_youve_seen(self):
+        d = Disk(5, "ZX10001A", health=1)
+        self.pc = PC(d)
+        self.check()
+        self.assertTrue(smart.seen(self.con, self.row(d)))
+        r = self.row(d)
+        self.assertEqual((r["status"], r["kind"]), ("healthy", "basic"))
+        self.assertEqual(drives.summary(r), "Nothing new. You've seen: Windows reports a warning")
 
     def test_the_list_says_how_much_was_checked(self):
         d, pool, odd = Disk(5, "ZX10001A"), Disk(7, "", size=2 * TB, model="COVECUBE CoveFsDisk", bus=10,
@@ -775,16 +1190,41 @@ class TestWords(DriveCase):
         self.assertIn("replace it", drives.what_ends_it(self.row(d)))
         self.assertEqual(drives.what_ends_it(self.rows()[1]), "")
         self.check()                                              # (SMART's finding, not read in this check)
-        self.assertIn("as administrator", drives.what_ends_it(self.row(d)))
-        self.assertNotIn("Tools", drives.what_ends_it(self.row(d)))
+        self.assertEqual(drives.what_ends_it(self.row(d)), drives.REPLACE)         # (this count never goes down)
+        d.raw[5], d.raw[197] = 0, 500
+        self.check(admin=True)
+        self.check()
+        said = drives.what_ends_it(self.row(d))
+        self.assertIn("as administrator", said)
+        self.assertIn("quit FrameMedic", said)                    # (a second start only shows the window that's open)
+        self.assertNotIn("Tools", said)
         self.assertIn("Settings > App > Tools", drives.what_ends_it(self.row(d), smartctl=False))
         d.answer = "unsupported"
         self.check(admin=True)
         self.assertIn("Forget this finding", drives.what_ends_it(self.row(d)))
+        self.assertIn("Check now", drives.AS_ADMIN)
+        d.answer, d.health = "ok", 2                              # Windows says so too: both must read as fine
+        self.check(admin=True)
+        self.check()
+        said = drives.what_ends_it(self.row(d))
+        self.assertIn("until Windows calls it healthy and a new SMART reading is fine: quit FrameMedic", said)
+        self.assertIn("reading is fine: choose Check now.", drives.what_ends_it(self.row(d), admin=True))
+        d.health = 0
+        self.check()
+        self.assertIn("Only a new SMART reading can clear this: choose Check now.",
+                      drives.what_ends_it(self.row(d), admin=True))
+        self.assertIn("choose smartctl.exe in Settings > App > Tools, choose Check now.".replace(", choose Check", ", choose Check"),
+                      drives.what_ends_it(self.row(d), smartctl=False, admin=True))
+        d.answer, d.health = "unsupported", 2                     # (then forgetting isn't enough)
+        self.check(admin=True)
+        said = drives.what_ends_it(self.row(d))
+        self.assertIn("Forget this finding", said)
+        self.assertNotIn("as administrator", said)
+        self.assertIn("until Windows calls it healthy", said)
         self.pc.disks.remove(d)
         self.check()
         self.assertEqual(drives.what_ends_it(self.row(d)), "If it's gone for good, choose Forget this disk.")
-        self.assertEqual([do for _said, do, _lv in drives.findings(self.row(d))], [""])        # (nothing to copy)
+        self.assertEqual({do for _said, do, _lv in drives.findings(self.row(d))}, {""})        # (nothing to copy)
 
     def test_what_ends_a_pause_fits_what_was_found(self):
         hot = Disk(0, "ZX10009Z", kind="nvme", critical=2)
@@ -798,20 +1238,135 @@ class TestWords(DriveCase):
         test = Disk(5, "ZX10001A", tests=[entry(result=7, hours=19900)])
         self.pc = PC(test)
         self.check(admin=True)
-        self.assertIn("extended) self-test that passes ends this", drives.what_ends_it(self.row(test)))
+        said = drives.what_ends_it(self.row(test))
+        self.assertTrue(said.startswith("Copy what's on it to another drive first."), said)
+        self.assertIn("extended) self-test that passes ends this", said)
+        self.assertIn("smartctl -t long", said)
         test.raw[5] = 500                                         # (a passed test wouldn't end this one)
         self.check(admin=True)
         self.assertEqual(drives.what_ends_it(self.row(test)), drives.REPLACE)
 
+    def test_a_pool_cant_simply_be_replaced(self):
+        pool = Disk(7, "", size=2 * TB, model="Microsoft Storage Space Device", bus=16, answer="unsupported", health=2,
+                    dock=("", "{0c1d2e3f-0000-4000-8000-00aa00bb00cc}"))
+        self.pc = PC(Disk(0, "ZX10009Z"), pool)
+        self.check()
+        r = self.rows()[0]
+        self.assertEqual(r["status"], "failing")
+        for said in (drives.what_ends_it(r), drives.findings(r)[0][1]):
+            self.assertNotIn("replace it", said)
+            self.assertIn("which of its drives", said)
+
+    def test_a_drive_past_its_rated_life(self):
+        for used, words in ((95, "Little of its rated life is left"), (130, "past its rated life")):
+            nv = Disk(0, "ZX1NV001", kind="nvme", used=used)
+            self.pc = PC(nv)
+            self.con.execute("DELETE FROM drive_health")
+            self.check()
+            self.assertIn(words, drives.findings(self.row(nv))[0][1])
+
     def test_a_status_has_words_and_a_colour(self):
-        self.pc = PC(Disk(0, "ZX10009Z"), Disk(5, "ZX10001A", health=2))
+        self.pc = PC(Disk(0, "ZX10009Z"), Disk(5, "ZX10001A", health=2), Disk(6, "ZX10002B", health=1))
         self.check()
         self.assertEqual([drives.look(r) for r in self.rows()],
-                         [("Failing", "corrupt"), ("Basic check only", "pending")])
-        self.pc.disks.pop()
+                         [("Failing", "corrupt"), ("Keep an eye on it", "suspect"), ("Basic check only", "pending")])
+        del self.pc.disks[1:]
         self.check()
-        self.assertEqual(drives.look(self.rows()[0]), ("Not connected", "corrupt"))        # (it still pauses)
-        self.assertEqual(drives.counts(self.rows()), [("Not connected", "corrupt", 1), ("Basic check only", "pending", 1)])
+        self.assertEqual(drives.look(self.rows()[0]), ("Failing, not connected", "corrupt"))      # (it still pauses)
+        self.assertEqual(drives.counts(self.rows()), [("Failing, not connected", "corrupt", 1),
+                                                      ("Not connected", "pending", 1), ("Basic check only", "pending", 1)])
+
+    def test_a_drive_nobody_could_check_isnt_said_to_be_fine(self):
+        self.pc = PC(Disk(0, "ZX10009Z", health=5))
+        self.check()
+        self.assertEqual((self.rows()[0]["kind"], drives.look(self.rows()[0])[0]), ("unknown", "Couldn't be checked"))
+        self.assertNotIn("no problems", self.rows()[0]["detail"])
+
+
+@unittest.skipUnless(os.name == "nt", "it runs in Windows' own PowerShell")
+class TestTheRealScript(unittest.TestCase):
+    """What Windows is asked, as it runs, with made-up disks in place of the real ones."""
+    PRETEND = """
+function Get-PhysicalDisk {
+  foreach ($i in 1, 2, 3) {
+    $p = @{}
+    foreach ($x in @('HealthStatus', $(if ($i -eq 2) { 2 } else { 0 })), @('OperationalStatus', @(2, 53272)),
+                   @('BusType', 11), @('MediaType', 3)) { $p[$x[0]] = [pscustomobject]@{ Value = $x[1] } }
+    [pscustomobject]@{ DeviceId = "$i"; FriendlyName = "Example \u00fc\u65e5 $i"; SerialNumber = " ZX1000$i "
+                       UniqueId = "5000ABC1$i"; Size = [uint64]16000900661248; CimInstanceProperties = $p }
+  }
+}
+function Get-Partition {
+  foreach ($x in @([char]'D', 1), @([char]'E', 1), @([char]0, 2)) {
+    [pscustomobject]@{ DriveLetter = $x[0]; DiskNumber = $x[1] }
+  }
+  PARTITIONS
+}
+function Get-StorageReliabilityCounter { process {
+  if ($_.DeviceId -eq '2') { COUNTERS }
+  [pscustomobject]@{ Temperature = [byte]31; ReadErrorsUncorrected = [uint64]4; Wear = $null; PowerOnHours = 900 }
+} }
+"""
+
+    def script(self, partitions="", counters="", before=""):
+        return self.PRETEND.replace("PARTITIONS", partitions).replace("COUNTERS", counters) + before + smart._SCRIPT
+
+    def test_everything_it_says_is_understood(self):
+        with mock.patch.object(smart, "_SCRIPT", self.script()):
+            plain, full = (smart._windows_disks(admin=a) for a in (False, True))
+        for got in (plain, full):
+            self.assertEqual([(d["number"], d["model"], d["serial"], d["win"]["uid"], d["health"], d["bus"], d["ssd"],
+                               d["size"], d["letters"]) for d in got],
+                             [(i, f"Example \u00fc\u65e5 {i}", f"ZX1000{i}", f"5000ABC1{i}", 2 if i == 2 else 0, 11, False,
+                               16000900661248, ["D", "E"] if i == 1 else []) for i in (1, 2, 3)])
+            self.assertEqual({d["findings"]["hardware"]["why"] for d in got}, {"Device Hardware Error"})
+        self.assertEqual([(d["temp"], d["hours"]) for d in plain], [(None, None)] * 3)
+        self.assertEqual([(d["temp"], d["hours"], d["findings"]["errors"]["n"]) for d in full], [(31, 900, 4)] * 3)
+
+    def test_a_constrained_powershell_answers_too(self):
+        """Company rules can limit PowerShell to its own commands (AppLocker, App Control)."""
+        limit = "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n"
+        with mock.patch.object(smart, "_SCRIPT", self.script(before=limit)):
+            got = smart._windows_disks(admin=True)
+        self.assertEqual([(d["health"], d["letters"], d["temp"]) for d in got],
+                         [(0, ["D", "E"], 31), (2, [], 31), (0, [], 31)])
+
+    def test_an_error_beside_the_list_costs_nothing(self):
+        for words in ("Write-Error 'one gave no answer'", ""):
+            before = f"$real = ${{function:Get-PhysicalDisk}}\nfunction Get-PhysicalDisk {{ [CmdletBinding()] param() {words}; & $real; {words} }}\n"
+            with mock.patch.object(smart, "_SCRIPT", self.script(before=before)):
+                got = smart._windows_disks()
+            self.assertEqual([d["health"] for d in got or []], [0, 2, 0], words)
+
+    def test_what_fails_costs_only_itself(self):
+        with mock.patch.object(smart, "_SCRIPT", self.script("throw 'no'", "throw 'no'")):
+            got = smart._windows_disks(admin=True)
+        self.assertEqual([(d["health"], d["letters"], d["temp"]) for d in got], [(0, [], 31), (2, [], None), (0, [], 31)])
+
+    def test_the_health_is_said_before_anything_that_can_hang(self):
+        go = os.path.join(tempfile.mkdtemp(prefix="fm-drives-go-"), "go")
+        wait = f"while (-not (Test-Path '{go}')) {{ Start-Sleep -Milliseconds 20 }}"
+        for first, script in ((1, self.script(partitions=wait)), (3, self.script(counters=wait))):
+            p = subprocess.Popen([proc.system_powershell(), "-NoProfile", "-NonInteractive", "-Command",
+                                  script.replace("ADMIN", "$true")], stdout=subprocess.PIPE,
+                                 creationflags=subprocess.CREATE_NO_WINDOW)
+            late = threading.Timer(100, p.kill)                # (nothing came: end it, and the test)
+            late.start()
+            try:
+                said = [json.loads(p.stdout.readline() or b"{}") for _ in range(first)]
+                self.assertEqual([next(iter(x)) for x in said][:1], ["disks"])
+                self.assertEqual([d["health"] for d in said[0]["disks"]], [0, 2, 0])
+                self.assertIsNone(p.poll())
+                with open(go, "w"):
+                    pass
+                rest = p.stdout.read().splitlines()
+                self.assertEqual(len(said) + len(rest), 5)
+            finally:
+                late.cancel()
+                p.kill()
+                p.stdout.close()
+                p.wait()
+            os.remove(go)
 
 
 class TestWhatsSaidAboutThePause(DriveCase):
@@ -838,7 +1393,7 @@ class TestWhatsSaidAboutThePause(DriveCase):
         d = Disk(5, "ZX10001A")
         d.raw[5] = 500
         self.pc = PC(Disk(0, "ZX10009Z"), d)
-        with mock.patch.object(notify, "send", side_effect=lambda s, title, text: told.append(text) or []):
+        with mock.patch.object(notify, "send", side_effect=lambda s, title, text: told.append(text) or ["ntfy: sent"]):
             for there in (True, True, False, False, False):
                 self.pc.disks = [x for x in self.pc.disks if there or x is not d]
                 ctx.fresh_disks = self.check(admin=there)
@@ -847,6 +1402,38 @@ class TestWhatsSaidAboutThePause(DriveCase):
         self.assertIn("1 drive reports failing", told[0])
         self.assertIn("isn't connected any more", told[2])
         self.assertNotIn("reports failing", told[2])
+
+    def test_your_phone_hears_of_it_whoever_noticed_and_only_whats_true(self):
+        told = []
+        d = Disk(5, "ZX10001A")
+        d.raw[5] = 500
+        smart_cfg = {"enabled": True, "pause_replacements_if_failing": True}
+        ctx = mock.Mock(settings={"notify": {"ntfy_on": True}}, fresh_disks=None, cfg={"smart": smart_cfg})
+        answer = ["ntfy: sent"]
+        with mock.patch.object(notify, "send", side_effect=lambda s, title, text: told.append(text) or answer):
+            for pauses, mode, waits in ((True, "replace", True), (False, "replace", False), (True, "report", False)):
+                self.con.execute("DELETE FROM drive_health")
+                self.pc = PC(Disk(0, "ZX10009Z"), d)
+                self.check(admin=True)
+                self.pc.disks.remove(d)
+                self.check()                                 # (Check now, before any scan)
+                smart_cfg["pause_replacements_if_failing"] = pauses
+                told.clear()
+                for _ in range(3):
+                    ctx.fresh_disks = self.check()
+                    engine.notify_run(self.con, ctx, {"mode": mode}, self.t)
+                self.assertEqual(len(told), 1, (pauses, mode))
+                self.assertIn("isn't connected any more", told[0])
+                self.assertEqual("stay paused" in told[0], waits, (pauses, mode))
+        self.pc.disks.append(d)                              # it's back, and gone again: that's news
+        self.check(admin=True)
+        self.pc.disks.remove(d)
+        told.clear()
+        with mock.patch.object(notify, "send", side_effect=lambda s, title, text: told.append(text) or answer):
+            for answer, want in ((["ntfy: not sent (no answer)"], 1), (["ntfy: sent"], 2), (["ntfy: sent"], 2)):
+                ctx.fresh_disks = self.check()               # (one that didn't arrive is sent again)
+                engine.notify_run(self.con, ctx, {"mode": "replace"}, self.t)
+                self.assertEqual(len(told), want)
 
 
 class TestThePauseItself(_Rules):
@@ -881,6 +1468,78 @@ class TestSaving(DriveCase):
         self.assertTrue(self.paused())
         self.assertIn("500", self.row(d)["detail"])
 
+    def test_a_check_that_ends_later_clears_nothing_read_after_its_own_reading(self):
+        d, slow = Disk(5, "ZX10001A"), Disk(6, "ZX10002B")
+        self.pc = PC(d, slow)
+        self.check(admin=True)
+        other = store.connect(os.path.join(self.dir, "t.sqlite"))
+        self.addCleanup(other.close)
+        inner = {"done": False}
+
+        def during(cmd):                                       # the scan has read Disk 5 and now reads Disk 6
+            if cmd[-1] == slow.name and not inner["done"]:
+                inner["done"] = True
+                d.raw[5], d.health = 500, 2                    # Disk 5 starts to fail, and Check now sees it
+                self.t += 60
+                smart.check_and_record(other, SMARTCTL)
+                self.t += 60
+        self.pc.during = during
+        self.check(admin=True)
+        self.assertTrue(inner["done"])
+        for said in ("500 reallocated", "unhealthy"):
+            self.assertIn(said, self.row(d)["detail"])
+        d.raw[5], d.health = 0, 0
+        self.check(admin=True, days=0.001)
+        self.assertFalse(self.paused())
+
+    def test_only_a_check_of_every_drive_counts_as_one(self):
+        """New files only asks the drives again once the last check is over a day old. One that was cut short, or couldn't
+        ask some of them, isn't that check."""
+        def ago():
+            with mock.patch.object(engine, "now", side_effect=lambda: self.t):
+                return engine._drives_checked_ago(self.con)
+        nv, a, b = Disk(0, "ZX1NV001", kind="nvme"), Disk(1, "ZX10001A"), Disk(2, "ZX10002B")
+        self.pc = PC(nv, a, b)
+        for how in ("fails", "silent", "garbage", "timeout", "empty", "wont start"):
+            self.pc.powershell = "ok"
+            self.check()
+            self.assertEqual(ago(), 0, how)
+            self.pc.powershell = how
+            self.check(days=1.1)
+            self.assertTrue(self.saved and self.fresh, how)
+            self.assertGreater(ago(), DAY, how)
+        self.pc.powershell = "ok"
+        self.check(admin=True)
+        a.answer = "wont start"
+        self.check(admin=True, days=1.1)
+        self.assertGreater(ago(), DAY)
+        a.answer, self.pc.lists = "timeout", "ok"              # (asked, and it didn't answer: that's an answer too)
+        self.check(admin=True)
+        self.assertEqual(ago(), 0)
+        for lists in ("fails", "wont start"):
+            self.pc.lists = lists
+            self.check(admin=True, days=1.1)
+            self.assertGreater(ago(), DAY, lists)
+            self.pc.lists = "ok"
+            self.check()
+        for first in ("PhysicalDisk", "--scan-open", a.name, b.name):
+            self.pc.during = None
+            self.check(admin=True)
+            stopped = {"on": False}
+
+            def during(cmd):
+                stopped["on"] = stopped["on"] or any(first in str(c) for c in cmd)
+            self.pc.during = during
+            self.check(admin=True, days=1.1, stop=lambda: stopped["on"])
+            self.assertGreater(ago(), DAY, first)
+        self.pc.during = None
+        self.check(smartctl="")
+        self.assertEqual(ago(), 0)
+        smart.seen(self.con, self.rows()[0])                   # (a click isn't a check)
+        self.assertEqual(ago(), 0)
+        self.con.execute("DELETE FROM drive_health")
+        self.assertEqual(ago(), float("inf"))
+
     def test_a_check_saved_with_a_wrong_clock_hides_nothing_later(self):
         d = Disk(5, "ZX10001A")
         self.pc = PC(d)
@@ -909,6 +1568,54 @@ class TestSaving(DriveCase):
             self.check()
             self.assertTrue(self.saved, bad)
             self.assertEqual((self.row(d)["status"], self.row(e)["status"]), ("failing", "failing"), bad)
+
+    def test_a_damaged_row_never_ends_a_scan_or_hides_a_failure(self):
+        d, e = Disk(5, "ZX10001A"), Disk(6, "ZX10002B")
+        d.raw[5] = e.raw[5] = 500
+        far, huge = 10 ** 12, 10 ** 400
+
+        def change(s, how):
+            if how == "no size":
+                del s["size"]
+            elif how == "finding":
+                s["findings"]["smartctl:realloc"]["at"] = far
+            elif how == "row":
+                self.con.execute("UPDATE drive_health SET at=? WHERE serial='ZX10001A'", (far,))
+            else:
+                s[how[0]] = how[1]
+        for how in ("no size", "finding", ("missing", far), ("smart_at", far), ("size", huge), ("number", huge),
+                    ("hours", huge), ("model", None), ("model", "\ud800"), ("letters", [1, None]), "row"):
+            self.con.execute("DELETE FROM drive_health")
+            self.pc = PC(d, e)
+            self.check(admin=True)
+            self.pc.disks.remove(d)
+            self.check()
+            s = json.loads(self.con.execute("SELECT state FROM drive_health WHERE serial='ZX10001A' AND state IS NOT "
+                                            "NULL").fetchone()[0])
+            change(s, how)
+            self.con.execute("UPDATE drive_health SET state=? WHERE serial='ZX10001A' AND state IS NOT NULL",
+                             (json.dumps(s),))
+            self.con.commit()
+            for _ in range(2):
+                rows = self.rows()
+                self.assertIn("ZX10001A", [r["serial"] for r in rows if r["status"] == "failing"], how)
+                self.assertTrue(drives.why_paused(rows))
+                self.assertTrue(all(drives.title(r) and drives.summary(r) and drives.smart_read(r) for r in rows), how)
+                self.check()
+                self.assertTrue(self.saved, how)
+                self.assertTrue(self.saved, how)
+
+    def test_a_failing_row_without_words_still_pauses(self):
+        for detail in ("", None, " ", "[smartctl]", " [Windows]", "[]", "\n", b"x"):
+            for disk in ("Disk 5", "/dev/sdf"):
+                self.con.execute("DELETE FROM drive_health")
+                self.con.execute("INSERT INTO drive_health(at,disk,model,serial,status,detail) VALUES(?,?,?,?,?,?)",
+                                 (self.t, disk, "Example HD16", "ZX10001A", "failing", detail))
+                self.con.commit()
+                self.assertTrue(self.paused(), (detail, disk))
+                self.pc = PC(Disk(0, "ZX10009Z"))
+                self.check()
+                self.assertTrue(self.paused(), (detail, disk))
 
     def test_readings_that_cant_be_saved_still_pause_this_run(self):
         d = Disk(5, "ZX10001A")
@@ -1071,6 +1778,36 @@ class TestOtherVersions(DriveCase):
         self.check()
         self.assertFalse(self.paused())
 
+    def test_what_only_windows_had_found_isnt_taken_for_smarts(self):
+        for kept in (0, 1, 2):                                     # (how often it was kept since)
+            with self.subTest(kept=kept):
+                self.con.execute("DELETE FROM drive_health")
+                d = Disk(5, "ZX10001A", health=2)
+                self.pc = PC(Disk(0, "ZX10009Z"), d)
+                self.old_check(admin=True)
+                for _ in range(kept):
+                    self.old_check()
+                self.assertTrue(self.paused())
+                self.check()
+                self.assertTrue(self.paused())
+                d.health = 0
+                self.check()
+                self.assertFalse(self.paused(), self.row(d)["detail"])
+
+    def test_an_answer_that_says_nothing_clears_nothing_after_the_update(self):
+        d, w = Disk(5, "ZX10001A"), Disk(6, "ZX10006F", ops=[5])
+        d.raw[5] = 500
+        self.pc = PC(d, w)
+        self.old_check(admin=True)
+        self.assertEqual([r["status"] for r in self.old.latest(self.con)], ["failing", "failing"])
+        d.raw, d.hours = {i: 0 for i in d.raw}, 0                  # (an answer of zeros)
+        w.ops = []                                                 # (Windows doesn't say what state it's in)
+        self.check(admin=True)
+        self.assertEqual([self.row(x)["status"] for x in (d, w)], ["failing", "failing"])
+        d.hours, w.ops = 20001, [2]
+        self.check(admin=True)
+        self.assertFalse(self.paused())
+
     def test_an_old_cable_error_is_only_a_note_after_the_update(self):
         d = Disk(5, "ZX10001A")
         d.raw[199] = 1
@@ -1097,6 +1834,18 @@ class TestOtherVersions(DriveCase):
         self.assertEqual(self.row(e)["status"], "warning")
         self.assertIn("8 reallocated sectors (read ", self.row(e)["detail"])
         self.assertNotIn("hot", self.row(e)["detail"])
+
+    def test_what_kind_of_drive_a_row_from_before_is_about(self):
+        pool = Disk(7, "", size=2 * TB, model="COVECUBE CoveFsDisk_____", bus=10, answer="unsupported")
+        hot = Disk(5, "ZX10001A", counters={"temp": 60})
+        self.pc = PC(Disk(0, "ZX10009Z"), hot, pool)
+        self.pc.admin = True
+        self.t += DAY
+        self.old.check_and_record(self.con, "")                # (without smartctl)
+        self.assertEqual({r["disk"]: r["status"] for r in self.old.latest(self.con)},
+                         {"Disk 0": "healthy", "Disk 5": "warning", "Disk 7": "healthy"})
+        self.assertEqual([(r["disk"], r["kind"], bool(r["state"]["virtual"])) for r in self.rows()],
+                         [("Disk 0", "basic", False), ("Disk 5", "basic", False), ("Disk 7", "ok", True)])
 
     def test_what_both_had_found_before_the_update(self):
         """The released version put both in one row: Windows' failure, and SMART's reading after it."""
@@ -1179,6 +1928,100 @@ class TestOtherVersions(DriveCase):
             self.check()
             self.assertTrue(self.paused(), admin)
         self.assertEqual(len(self.rows()), 2)
+
+    def test_an_older_copy_taking_turns_adds_no_rows(self):
+        gone, nv = Disk(5, "ZX10001A"), Disk(1, "ZX1NV001", kind="nvme", critical=4)
+        docked = Disk(6, "ZX10002B", dock=("DOCK0001", "5000ABC1DEADBEEF"), bus=7)
+        gone.raw[5] = docked.raw[5] = 500
+        self.pc = PC(Disk(0, "ZX10009Z"), gone, docked, nv)
+        self.check(admin=True)
+        self.pc.disks.remove(gone)
+        self.check()
+        for admin in (False, True, False, False):
+            self.old_check(admin=admin)
+            self.assertEqual(len(self.rows()), 4, admin)
+            self.check()
+            self.assertEqual(len(self.rows()), 4, admin)
+            self.assertTrue(self.paused())
+        self.assertTrue(smart.forget(self.con, self.row(gone)))        # (once is enough)
+        self.assertEqual(len(self.rows()), 3)
+        self.old_check()
+        self.check()
+        self.assertEqual(len(self.rows()), 3)
+
+    def test_a_drive_smartctl_named_before_the_update_can_be_forgotten(self):
+        """The released version saved an NVMe drive by smartctl's name for it. When it has been replaced, nothing that an
+        ordinary check asks can tell that it's gone."""
+        for checks in (1, 2):                                          # (the second one said it wasn't found)
+            for smartctl in (SMARTCTL, ""):
+                self.con.execute("DELETE FROM drive_health")
+                old, new = Disk(1, "ZX1NV001", kind="nvme", critical=4), Disk(1, "ZX1NV005", kind="nvme")
+                self.pc = PC(Disk(0, "ZX10009Z"), old)
+                self.old_check(admin=True)
+                self.assertIn("/dev/sdb", [r["disk"] for r in self.old.latest(self.con)])
+                self.pc.disks[1] = new
+                for _ in range(checks - 1):
+                    self.old_check(admin=True)
+                self.assertTrue(self.paused())
+                for _ in range(3):
+                    self.check(smartctl=smartctl)
+                    self.assertEqual(len(self.rows()), 3)
+                    r = self.row("ZX1NV001")
+                    self.assertEqual(r["status"], "failing")
+                    self.assertNotIn("Disk 1", r["disk"] + drives.title(r) + drives.why_paused([r]))
+                    self.assertTrue(smart.can_forget(r))
+                    self.assertIn("Forget this disk", drives.what_ends_it(r))
+                self.assertTrue(smart.forget(self.con, self.row("ZX1NV001")))
+                self.assertFalse(self.paused())
+                self.check(smartctl=smartctl)
+                self.assertFalse(self.paused())
+                self.pc.disks[1] = old                                 # (it was only taken out for a while)
+                self.check()
+                self.assertTrue(self.paused())
+                self.assertEqual(len([r for r in self.rows() if r["status"] == "failing"]), 1)
+
+    def test_a_docked_disk_from_before_isnt_listed_twice(self):
+        d = Disk(5, "ZX10001A", dock=("DOCK0001", "5000ABC1DEADBEEF"), bus=7)
+        self.pc = PC(Disk(0, "ZX10009Z"), d)
+        self.old_check(admin=True)
+        for admin in (False, False, True, False):
+            self.check(admin=admin)
+            self.assertEqual([r["disk"] for r in self.rows()], ["Disk 0", "Disk 5"], admin)
+
+    def test_what_windows_had_counted_stays_until_its_counted_again(self):
+        d = Disk(5, "ZX10001A", answer="unsupported", counters={"temp": 40, "errors": 3, "hours": 900})
+        self.pc = PC(d)
+        self.old_check(admin=True)
+        self.assertEqual(self.old.latest(self.con)[0]["status"], "warning")
+        for _ in range(2):                                             # (these counters are for administrators only)
+            self.check()
+            self.assertEqual(self.row(d)["status"], "warning")
+            self.assertIn("3 uncorrected read errors", self.row(d)["detail"])
+        d.counters["errors"] = 0
+        self.check(admin=True)
+        self.assertEqual(self.row(d)["status"], "healthy")
+
+    def test_a_failure_an_older_copy_finds_stays_with_its_drive(self):
+        """Neither drive shows an id: only their place tells them apart."""
+        a, b = (Disk(5 + i, f"ZX1000{i}A", dock=("", ""), bus=7) for i in (0, 1))
+        self.pc = PC(Disk(0, "ZX10009Z"), a, b)
+        self.check()
+        b.health = 2
+        self.old_check()
+        self.pc.disks.remove(b)
+        for _ in range(2):
+            self.check()
+            self.assertTrue(self.paused())
+            self.assertEqual([r["disk"] for r in self.rows()], ["Disk 6 (not connected)", "Disk 0", "Disk 5"])
+        self.con.execute("DELETE FROM drive_health")
+        b.health = 0
+        self.pc = PC(Disk(0, "ZX10009Z"), a)
+        self.check()
+        a.health, a.number = 2, 6                                  # (it gets another number, and fails)
+        self.old_check()
+        a.health, a.number = 0, 5
+        self.check()
+        self.assertTrue(self.paused())
 
     def test_a_failure_an_older_copy_finds_counts_here(self):
         d = Disk(5, "ZX10001A")

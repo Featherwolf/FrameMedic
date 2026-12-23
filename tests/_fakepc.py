@@ -56,7 +56,8 @@ class Disk:
         self.used, self.limit = 5, None
         self.counters = {}                                        # Windows' own (administrator only)
         self.letters = []
-        self.answer = "ok"                                        # or denied, timeout, garbage, unsupported
+        self.answer = "ok"                                        # or denied, timeout, garbage, unsupported, wont start
+        self.limited = False                                      # smartctl reads part of it without rights
         self.path = None                                          # smartctl's name for it, when not /dev/sdX
         self.windows = True                                       # Windows lists it (2: twice)
         self.patch = None                                         # last word on smartctl's answer: patch(j)
@@ -70,14 +71,13 @@ class Disk:
     def own_id(self):
         return ("0025381" if self.kind == "nvme" else "5000abc1") + self.wwid + ("0" if self.kind == "nvme" else "")
 
-    def windows_view(self, admin):
+    def windows_view(self):
         serial, uid = self.dock or (
             ("_".join(self.own_id.upper()[i:i + 4] for i in range(0, 16, 4)) + ".", "eui." + self.own_id.upper())
             if self.kind == "nvme" else (self.serial, self.own_id.upper()))
         return {"id": str(self.number), "model": self.model, "serial": serial, "uid": uid, "health": self.health,
                 "ops": ",".join(str(o) for o in self.ops), "bus": self.bus,
-                "media": {"hdd": 3, "ssd": 4, "nvme": 4}[self.kind], "size": self.size, "letters": self.letters,
-                **(self.counters if admin else {})}
+                "media": {"hdd": 3, "ssd": 4, "nvme": 4}[self.kind], "size": self.size}
 
     def smartctl_view(self):
         j = {"json_format_version": [1, 0],
@@ -95,8 +95,10 @@ class Disk:
         if self.substitute:
             j["smartctl"]["messages"].append({"string": "Warning: This result is based on an Attribute check.",
                                               "severity": "warning"})
-        if self.checksum:
-            j["smartctl"]["output"].append(f"Warning! SMART {self.checksum} Structure error: invalid SMART checksum.")
+        if self.checksum:                                         # (a log of several sectors ends in "(1/19)")
+            what, _, part = self.checksum.partition(" (")
+            j["smartctl"]["output"].append(f"Warning! SMART {what} Structure{' (' + part if part else ''} error: "
+                                           "invalid SMART checksum.")
         if self.kind == "nvme":
             j["smart_status"] = {"passed": not self.critical, "nvme": {"value": self.critical}}
             j["nvme_namespaces"] = [{"id": 1, "eui64": {"oui": int(self.own_id[:6], 16),
@@ -122,12 +124,23 @@ class Disk:
             j = self.patch(j) or j
         return j
 
+    def limited_view(self):
+        """What smartctl reads without administrator rights from a disk on Windows' own SATA driver: Windows' word as
+        the verdict and the attributes, without their limits, the disk's kind, size and id, or its self-tests."""
+        j = self.smartctl_view()
+        for k in ("rotation_rate", "user_capacity", "wwn", "ata_smart_self_test_log"):
+            j.pop(k, None)
+        for a in j["ata_smart_attributes"]["table"]:
+            a.pop("thresh", None)
+            a["when_failed"] = ""
+        return j
+
 
 class PC:
     def __init__(self, *disks):
         self.disks, self.admin = list(disks), False
-        self.powershell = "ok"                 # or fails, silent, garbage, timeout, empty
-        self.lists = "ok"                      # smartctl's own list: or fails
+        self.powershell = "ok"      # or fails, silent, garbage, timeout, empty, wont start, no letters, no counters
+        self.lists = "ok"                      # smartctl's own list: or fails, wont start, empty
         self.asked, self.during = [], None     # during(cmd): called before each answer
 
     def run_tool(self, cmd, timeout, **kw):
@@ -144,6 +157,8 @@ class PC:
 
     def _powershell(self, script):
         listed = [d for d in self.disks for _ in range(int(d.windows))]
+        if self.powershell == "wont start":
+            raise OSError(1455, "The paging file is too small")
         if self.powershell == "fails":
             return 1, "", "Get-PhysicalDisk : failed", False
         if self.powershell == "silent":
@@ -154,8 +169,16 @@ class PC:
             return 1, "", "", True
         if self.powershell == "empty":
             listed = []
-        if "ok=" in script.replace(" ", ""):                   # one answer for everything
-            return 0, json.dumps({"ok": True, "disks": [d.windows_view(self.admin) for d in listed]}), "", False
+        if "function Say" in script:                            # a line for each part, the health first
+            said = [{"disks": [d.windows_view() for d in listed]}]
+            if self.powershell != "no letters":
+                said.append({"letters": {str(d.number): "".join(d.letters) for d in listed if d.letters}})
+            late = self.admin and self.powershell == "no counters"
+            if self.admin and not late:
+                said += [{"counters": str(d.number), **d.counters} for d in listed if d.counters]
+            return int(late), "".join(json.dumps(x) + "\r\n" for x in said), "", late
+        if self.powershell == "no counters" and "StorageReliabilityCounter" in script:
+            return 1, "", "", True
         if "StorageReliabilityCounter" in script:               # (0.4.1 and before: two scripts)
             return 0, json.dumps([{"DeviceId": str(d.number), "Temperature": d.counters.get("temp"),
                                    "ReadErrorsUncorrected": d.counters.get("errors"), "Wear": d.counters.get("wear"),
@@ -163,7 +186,7 @@ class PC:
                                   for d in listed if self.admin and d.counters]), "", False
         old = []
         for d in listed:
-            v = d.windows_view(False)
+            v = d.windows_view()
             old.append({"DeviceId": v["id"], "FriendlyName": v["model"], "SerialNumber": v["serial"],
                         "HealthStatus": HEALTH.get(d.health), "Size": d.size,
                         "OperationalStatus": [OPS.get(o, "Unknown") for o in d.ops] if len(d.ops) > 1
@@ -171,14 +194,16 @@ class PC:
         return 0, json.dumps(old), "", False
 
     def _list(self):
+        if self.lists == "wont start":
+            raise OSError(1455, "The paging file is too small")
         if self.lists == "fails":
             return 1, "", "", True
         devs = []
-        for d in self.disks:
+        for d in self.disks if self.lists != "empty" else ():
             if d.path and not self.admin:
                 continue                                        # (a RAID member: only an administrator sees it)
             dev = {"name": d.name, "info_name": d.name, "type": "nvme" if d.kind == "nvme" else "sat"}
-            if not self.admin and d.kind != "nvme":
+            if not self.admin and d.kind != "nvme" and not d.limited:
                 dev["open_error"] = f"\\\\.\\PhysicalDrive{d.number}: Open failed, Error=5"
             devs.append(dev)
         return 0, json.dumps({"smartctl": {"exit_status": 0}, "devices": devs}), "", False
@@ -187,12 +212,14 @@ class PC:
         d = next(d for d in self.disks if d.name == name)
         if d.answer == "timeout":
             return 1, "", "", True
+        if d.answer == "wont start":
+            raise OSError(1455, "The paging file is too small")
         if d.answer == "garbage":
             return 0, "{\"smartctl\":", "", False
-        if d.answer == "denied" or (not self.admin and d.kind != "nvme"):
+        if d.answer == "denied" or (not self.admin and d.kind != "nvme" and not d.limited):
             return 2, json.dumps({"smartctl": {"exit_status": 2, "messages": [
                 {"string": f"Smartctl open device: {name} failed: Permission denied", "severity": "error"}]}}), "", False
-        j = d.smartctl_view()
+        j = d.limited_view() if d.limited and not self.admin else d.smartctl_view()
         return j["smartctl"].get("exit_status", 0), json.dumps(j), "", False
 
 
@@ -224,7 +251,7 @@ class DriveCase(unittest.TestCase):
     def row(self, disk):
         """The saved row for a made-up disk (by the serial smartctl or Windows shows)."""
         serial = disk.serial if isinstance(disk, Disk) else disk
-        shown = {serial} | ({disk.windows_view(False)["serial"].strip()} if isinstance(disk, Disk) else set())
+        shown = {serial} | ({disk.windows_view()["serial"].strip()} if isinstance(disk, Disk) else set())
         found = [r for r in self.rows() if (r["serial"] or "").strip() in shown]
         self.assertEqual(len(found), 1, [(r["disk"], r["serial"], r["status"]) for r in self.rows()])
         return found[0]

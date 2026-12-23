@@ -21,8 +21,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   it, and Sonarr/Radarr only delete a record whose file is already safe in quarantine. Restore it with
   one click; it isn't replaced again unless you mark it *Replace on next run*. A quarantined original is
   deleted only after its replacement arrived, passed a check made after it arrived, and the quarantine
-  period (14 days by default) has passed since then; never while the safety brake is on, and only while
-  the replacement is still there and good. It's deleted by the first
+  period (14 days by default) has passed since then; never while the safety brake is on or a drive is
+  failing, and only while the replacement is still there and good. It's deleted by the first
   Auto-replace scan after that (Report only and new-download checks never delete). The **Deleted** column on
   Replacements shows when, or why not. If Sonarr/Radarr ends up with a different file (one you picked, or an
   upgrade), that file is checked and the period starts again. A replacement that isn't getting on (Sonarr/Radarr
@@ -124,8 +124,9 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   library folders are on it. What SMART found stays until SMART reads that value again. For most drives that takes
   administrator rights: once a month, quit FrameMedic, start it with *Run as administrator* and press **Check now**.
   A drive without a recent SMART reading is *Basic check only*: Windows reports no problems, but it can miss a
-  failing drive. **I've seen this** hides a warning until it gets worse. **Forget this disk** stops counting a
-  drive you've removed.
+  failing drive. While a drive is failing, replacements and automatic deletions are paused. **I've seen this** hides
+  a warning until it gets worse. **Forget this disk** stops counting a drive you've removed, and **Forget this
+  finding** a failure that can't be read again.
 - **Run what you need.** Run now offers a full scan, new files only (new and changed files, then their
   replacements; the rest waits for a full scan), quick checks only, deep checks only, checksums only, or a sample of random
   files. New files are those changed, or found new or changed in their folder (copied or moved in), within

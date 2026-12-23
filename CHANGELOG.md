@@ -26,10 +26,11 @@
   read. A drive only Windows' basic check has looked at is grey (*Basic check only*) instead of green.
 - What SMART found stays until SMART reads that value again. Before, a check without administrator rights put a drive
   with a warning back to "healthy".
-- Failed self-tests, errors a drive couldn't correct, many unreadable sectors and values below the maker's limit now
-  count. An old count of cable errors doesn't any more, unless it's rising.
+- Failed self-tests, many unreadable sectors and values below the maker's limit now mark a drive as failing; errors it
+  couldn't correct are a warning. An old count of cable errors no longer counts, unless it rises.
 - Each drive is listed once, and what was found follows it when Windows gives it another number.
-- A failing drive that isn't connected any more keeps replacements paused until you choose **Forget this disk**.
+- A failing drive that isn't connected any more keeps replacements and automatic deletions paused until you choose
+  **Forget this disk**.
 - **I've seen this** hides a drive's warning until it gets worse.
 - **Stop** also ends the drive check at the start of a scan.
 

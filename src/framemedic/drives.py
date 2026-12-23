@@ -11,7 +11,6 @@ details."""
 from __future__ import annotations
 
 import copy
-import math
 import re
 from types import SimpleNamespace
 
@@ -31,9 +30,12 @@ VIRTUAL_MODEL = re.compile(r"covecube|virtual disk|storage space", re.I)
 
 def number(x):
     """x as a count, or None when it isn't one (a missing or odd value is never taken for 0)."""
-    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or x < 0:
-        return None
-    return x
+    return x if isinstance(x, (int, float)) and not isinstance(x, bool) and 0 <= x < 1e30 else None
+
+
+def _moment(x) -> bool:
+    """Is x a time, or none? (One after 2100 is damage, and Windows can't even write it out.)"""
+    return x is None or number(x) is not None and x < 4_102_444_800
 
 
 def as_dict(x) -> dict:
@@ -75,10 +77,11 @@ def device_number(name) -> int | None:
 # ---------------------------------------------------------------------------- judging one answer
 
 def _reading(source: str, **kw) -> dict:
-    """findings: {code: finding}. checked: the codes whose value was really read, so a finding that's gone is gone."""
+    """findings: {code: finding}. checked: the codes whose value was really read, so a finding that's gone is gone.
+    began: when the disk was asked."""
     r = {"source": source, "outcome": "read", "name": "", "number": None, "ids": {}, "model": "", "serial": "",
          "size": None, "ssd": None, "findings": {}, "checked": set(), "temp": None, "hours": None, "used": None,
-         "answered": False, "full": False, **kw}
+         "answered": False, "full": False, "began": None, **kw}
     r["name"] = words_of(r["name"])
     return r
 
@@ -102,8 +105,12 @@ def unread(name: str, outcome: str) -> dict:
     return _reading("smartctl", name=name, number=device_number(name), outcome=outcome)
 
 
-def judge_smart(name: str, j: dict) -> dict:
-    """smartctl's answer (-a --json=o) for one device."""
+_DAMAGED = "SMART (%s) Structure.* error: invalid SMART checksum"
+
+
+def judge_smart(name: str, j: dict, admin: bool = True, ssd: bool | None = None, began: float | None = None) -> dict:
+    """smartctl's answer (-a --json=o) for one device. admin: asked with administrator rights; ssd: whether Windows says
+    it is one, for when the drive's answer doesn't."""
     j = as_dict(j)
     tool = as_dict(j.get("smartctl"))
     said = " ".join(words_of(m.get("string")) for m in dicts(tool.get("messages")))
@@ -115,23 +122,31 @@ def judge_smart(name: str, j: dict) -> dict:
     hours = hours if hours is not None and hours < 300_000 else None      # (over 30 years: another unit, or nonsense)
     passed = as_dict(j.get("smart_status")).get("passed")
     attrs = dicts(as_dict(j.get("ata_smart_attributes")).get("table"))
+
+    def damaged(what: str) -> bool:                         # (smartctl says so in its text only, and shows the numbers)
+        return any(isinstance(ln, str) and re.search(_DAMAGED % what, ln, re.I) for ln in printed)
     f = SimpleNamespace(
-        nv=nv, attrs=attrs, hours=hours, scsi=protocol == "SCSI", ssd=bool(nv) or protocol == "NVME" or rotation == 0,
+        nv=nv, attrs=attrs, hours=hours, scsi=protocol == "SCSI",
+        ssd=True if nv or protocol == "NVME" else rotation == 0 if rotation is not None else ssd,
         # smartctl's own guess from the attributes, when the drive's verdict didn't come through
         guess="based on an attribute check" in said.lower(),
-        # smartctl reports a damaged attribute table in its text only, and shows its numbers all the same
-        whole=not any(isinstance(ln, str) and re.search(r"Attribute (Data|Thresholds) Structure error: invalid SMART "
-                                                        r"checksum", ln) for ln in printed))
-    r = _judge(_reading("smartctl", name=name, number=device_number(name), ids=_own_ids(j),
+        # What it finds counts, but it can't say that all is well: a SATA disk read without administrator rights (Windows'
+        # word as the verdict, and no limits or self-tests), or a USB enclosure that answers "OK" for itself
+        part=protocol == "ATA" and not admin or protocol == "SCSI" and hours is None
+        and not as_dict(j.get("scsi_error_counter_log")),
+        whole=not damaged("Attribute Data|Attribute Thresholds"),
+        tests_whole=not damaged("(Extended )?Self-test Log"))
+    r = _judge(_reading("smartctl", name=name, number=device_number(name), ids=_own_ids(j), began=began,
                         model=words_of(j.get("model_name")) or words_of(j.get("scsi_model_name"))
                         or words_of(j.get("model_family")), serial=words_of(j.get("serial_number")),
                         size=number(as_dict(j.get("user_capacity")).get("bytes")),
-                        ssd=f.ssd or (False if rotation else None), hours=hours, used=number(nv.get("percentage_used"))),
+                        ssd=f.ssd, hours=hours, used=number(nv.get("percentage_used"))),
                (_verdict, _critical, _counts, _cable, _self_test, _below_limit, _worn, _hot), j, f)
     temp = number(as_dict(j.get("temperature")).get("current"))
     r["temp"] = temp if temp and temp < 150 else None
-    r["answered"] = isinstance(passed, bool) or number(nv.get("critical_warning")) is not None
-    r["full"] = bool(r["checked"] & {"verdict", "critical"}) and (bool(nv) or f.scsi or bool(attrs) and f.whole)
+    r["answered"] = not f.part and (isinstance(passed, bool) or number(nv.get("critical_warning")) is not None)
+    r["full"] = not f.part and bool(r["checked"] & {"verdict", "critical"}) and (
+        bool(nv) or f.scsi or bool(attrs) and f.whole)
     if int(number(tool.get("exit_status")) or 0) & 3:       # it couldn't open or identify the device
         r.update(checked=set(), answered=False, full=False)
     return r
@@ -157,11 +172,15 @@ def _own_ids(j: dict) -> dict:
 
 def _verdict(j, f):
     passed = as_dict(j.get("smart_status")).get("passed")
-    if passed is False:
-        if not number(f.nv.get("critical_warning")):        # (NVMe: its critical warning says why)
-            yield "verdict", True, {"level": FAILING}
-    elif passed is True:
-        yield "verdict", not f.guess, None
+    if not isinstance(passed, bool):
+        return
+    if f.guess:                                             # (only another guess, or the drive itself, takes it back)
+        yield "guess", f.whole, None if passed else {"level": FAILING}
+    elif passed:
+        yield "verdict", not f.part, None
+        yield "guess", not f.part, None
+    elif not number(f.nv.get("critical_warning")):          # (NVMe: its critical warning says why)
+        yield "verdict", True, {"level": FAILING}
 
 
 def _critical(j, f):
@@ -171,25 +190,35 @@ def _critical(j, f):
 
 
 def _attr(f, i: int, word: str):
-    """(is it there, its count) of a SMART attribute, by number and by smartctl's name for it: some drives use the
-    number for something else."""
+    """(smartctl's name for it, its count) of a SMART attribute, by number and by that name: some drives use the number
+    for something else."""
     for a in f.attrs:
         name = words_of(a.get("name")).lower()
         if number(a.get("id")) == i and (not word or not name or word in name):
             raw = as_dict(a.get("raw"))
             # some drives pack several numbers into one value; smartctl's text starts with the count
-            m = re.match(r"\s*(\d{1,18})(?=\s|$)", raw["string"]) if isinstance(raw.get("string"), str) else None
-            return True, int(m.group(1)) if m else number(raw.get("value"))
-    return False, None
+            m = re.match(r"\s*(\d{1,18})(?=[\s/]|$)", raw["string"]) if isinstance(raw.get("string"), str) else None
+            return name, int(m.group(1)) if m else number(raw.get("value"))
+    return "", None
 
 
 def _counts(j, f):
     for i, word, code in ((5, "", "realloc"), (197, "pending", "pending"), (198, "uncor", "offline"),
                           (187, "uncor", "uncorrect"), (184, "end-to-end", "endtoend")):
-        n = _attr(f, i, word)[1]
-        if n is not None:
-            many = n > 100 and (code == "realloc" or code in ("pending", "offline") and not f.ssd)
-            yield code, f.whole, {"level": FAILING if many else WARNING, "n": n} if n else None
+        name, n = _attr(f, i, word)
+        if n is None:
+            continue
+        if code in ("uncorrect", "endtoend") and n > 0xFFFF:
+            n = int(n) & 0xFFFF                             # (several numbers in one, the count last)
+        now_unreadable = code in ("pending", "offline")
+        wrong = now_unreadable and (n >= 1 << 31 or 0xFFC0 <= n <= 0xFFFF)      # (a counter that went below zero)
+        # on an SSD, or in a count of all there ever were, a high number isn't that bad
+        many = n > 100 and (code == "realloc" or now_unreadable and not f.ssd and not wrong
+                            and not name.startswith("total"))
+        sure = code == "realloc" or f.ssd is not None       # (else what's known of the drive decides: _apply)
+        yield code, f.whole, {"level": FAILING if many and sure else WARNING, "n": n,
+                              **({"if_hdd": True} if many and not sure else {}),
+                              **({"wrong": True} if wrong else {})} if n else None
     n = number(f.nv.get("media_errors"))
     if n is not None:
         yield "media", True, {"level": WARNING, "n": n} if n else None
@@ -235,18 +264,20 @@ def _self_test(j, f):
     for whole, passed, at in _tests(j):
         if whole and passed:
             if not failed:
-                yield "selftest", True, None
+                yield "selftest", f.tests_whole, None
             break
         if passed is False:
             failed.append(at)
     if not failed:
         return
     # one from long ago only warns, when everything needed to say so was read
-    age = None
+    age = 0                                                 # (a log ahead of the drive's own hours can't say)
     if f.hours is not None and failed[0] is not None:
-        age = f.hours - failed[0] if f.nv else (f.hours - failed[0]) % 65536      # (a hard disk's log starts again)
+        age = f.hours - failed[0]
+        if not f.nv and f.hours > 0xFFFF:                   # (a hard disk's log starts again there)
+            age = age % 0x10000 if age % 0x10000 < 0x10000 - 1000 else 0
     waiting = any(_attr(f, i, w)[1] for i, w in ((197, "pending"), (198, "uncor")))
-    old = age is not None and age > 1000 and not waiting and (bool(f.nv) or bool(f.attrs) and f.whole)
+    old = age > 1000 and not waiting and (bool(f.nv) or bool(f.attrs) and f.whole)
     yield "selftest", True, {"level": WARNING if old else FAILING, "n": len(failed), "hours": failed[0]}
 
 
@@ -256,8 +287,11 @@ def _below_limit(j, f):
         # 0 and 255 are no real limits; 190 and 194 are temperatures
         if i is None or i in (190, 194) or limit is None or not 1 <= limit <= 253:
             continue
-        low = a.get("when_failed") == "now"
         level = FAILING if as_dict(a.get("flags")).get("prefailure") is True else WARNING
+        value = number(a.get("value"))
+        # (one that only counts age and is still where it started was never any better: its limit is the odd one)
+        fresh = level == WARNING and value in (100, 200, 253) and value == number(a.get("worst"))
+        low = a.get("when_failed") == "now" and not fresh
         said = words_of(a.get("name")) or f"attribute {int(i)}"
         yield f"attr{int(i)}", f.whole, {"level": level, "name": said} if low else None
 
@@ -284,7 +318,7 @@ _OTHER = {1, 2, 3, 4, 6, 8, 9, 10, 11, 14, 15, 16, 17, 18, 19, 53253, 53254, 532
           53274, 53276, 53277, 53285, 53286}
 
 
-def judge_windows(d: dict) -> dict:
+def judge_windows(d: dict, began: float | None = None) -> dict:
     """What Windows says about one disk (smart.py's script asks for these fields)."""
     d = as_dict(d)
     n = str(d.get("id"))
@@ -297,7 +331,7 @@ def judge_windows(d: dict) -> dict:
     letters = [c for c in letters if isinstance(c, str) and re.fullmatch(r"[A-Za-z]", c)] if isinstance(
         letters, (str, list)) else []
     r = _reading("windows", name=f"Disk {n}" if n is not None else "", number=n, model=model,
-                 serial=words_of(d.get("serial")), size=number(d.get("size")) or None,
+                 serial=words_of(d.get("serial")), size=number(d.get("size")) or None, began=began,
                  ssd={3: False, 4: True, 5: True}.get(media), hours=number(d.get("hours")) or None)
     temp = number(d.get("temp"))
     r["temp"] = temp if temp and temp < 150 else None
@@ -311,12 +345,12 @@ def _windows_health(d, f):
     lost = next((_LOST[o] for o in f.ops if o in _LOST), None)
     if f.health == 2:
         yield "health", True, {"level": FAILING}
-    elif f.health == 1 or lost:
-        yield "health", f.health is not None, {"level": WARNING, **({"why": lost} if lost else {})}
+    elif f.health == 1 or lost:                             # (what Windows can't reach, it hasn't read)
+        yield "health", f.health is not None and not lost, {"level": WARNING, **({"why": lost} if lost else {})}
     elif f.health == 0:
         yield "health", True, None
     broken = next((_BROKEN[o] for o in f.ops if o in _BROKEN), None)
-    known = bool(f.ops) and all(o in _OTHER or o in _LOST or o in _BROKEN for o in f.ops)
+    known = bool(f.ops) and all(o in _OTHER or o in _BROKEN for o in f.ops)
     yield "hardware", known, {"level": FAILING, "why": broken} if broken else None
 
 
@@ -351,10 +385,17 @@ def _same_number(w: dict, s: dict) -> bool:
 
 
 def _together(readings: list[dict]) -> dict:
-    """Several readings of one drive as one: the worst of what each found."""
-    one = {**readings[0], "findings": dict(readings[0]["findings"]), "checked": set(readings[0]["checked"])}
-    for r in readings[1:]:
-        one["checked"] |= r["checked"]
+    """Several readings of one drive as one: the worst of what each found, and each fact from the first that has it. One
+    that makes the drive younger than another does read nothing (a second path can answer all zeros)."""
+    age = max((r["hours"] for r in readings if r["hours"] is not None), default=None)
+    one = {**readings[0], "findings": {}, "checked": set(), "answered": False, "full": False, "hours": age,
+           "began": min((r["began"] for r in readings if r["began"] is not None), default=None)}
+    for r in readings:
+        one.update({k: r[k] for k in ("ids", "model", "serial", "size", "ssd", "temp", "used")
+                    if one[k] in (None, "", {}) and r[k] is not None})
+        if r["hours"] is None or r["hours"] >= age - 24:
+            one["checked"] |= r["checked"]
+            one.update({k: one[k] or r[k] for k in ("answered", "full")})
         for code, f in r["findings"].items():
             if code not in one["findings"] or RANK[f["level"]] > RANK[one["findings"][code]["level"]]:
                 one["findings"][code] = f
@@ -375,8 +416,8 @@ def _join(win: list[dict], smart: list[dict]) -> list[dict]:
         if s["outcome"] != "read":
             continue
         ids = set(s["ids"].values())
-        near = [d for d in disks if d["win"] and not d["smart"] and ids & set(d["win"]["win"].values())
-                and not _far(d["win"]["size"], s["size"])]
+        near = [d for d in disks if d["win"] and not any(o["ids"] for o in d["smart"])
+                and ids & set(d["win"]["win"].values()) and not _far(d["win"]["size"], s["size"])]
         again = [d for d in disks if any(o["ids"].get("sn") and o["ids"] == s["ids"] for o in d["smart"])]
         if len(near) == 1:
             near[0]["smart"].append(s)
@@ -390,16 +431,21 @@ def _join(win: list[dict], smart: list[dict]) -> list[dict]:
     return disks
 
 
+def _other_model(a, b) -> bool:
+    return bool(norm(a) and norm(b)) and norm(a) != norm(b)
+
+
 def _how_sure(d: dict, s: dict) -> int:
-    """How surely a disk of this check (d) is a saved one (s): 4 by what the drive itself says it is, 3 by a worldwide
-    id, 2 by a serial, 1 when neither has any id and they look the same; 0 not, or nothing says so."""
+    """How surely a disk of this check (d) is a saved one (s): 5 by what the drive itself says it is, 4 by a worldwide
+    id, 3 by a serial, 2 when they look the same and neither has any id (_NAMELESS), 1 when only one of them has
+    (_LIKE); 0 not, or nothing says so."""
     w, one = d["win"], d["one"] or {}
     own, was = one.get("ids") or {}, s["ids"]
     both = [k for k in ("sn", "wwn", "eui") if own.get(k) and was.get(k)]
     if any(own[k] != was[k] for k in both):
         return 0                                            # whatever else they share: a dock shows its own
     if both:
-        return 4
+        return 5
     size = one.get("size") or (w or {}).get("size")
     if _far(size, s.get("size")):
         return 0
@@ -410,14 +456,20 @@ def _how_sure(d: dict, s: dict) -> int:
         return 0
     world = {own.get("wwn"), own.get("eui"), shown.get("uid")} - {None, ""}
     then = {was.get("wwn"), was.get("eui"), showed.get("uid")} - {None, ""}
+    if w and not own and USB in (w.get("bus"), s.get("bus")) and _other_model(w["model"], s.get("win_model")):
+        return 0                                            # (a dock's own serial and id, with another disk in it)
     if world & then:
-        return 3
+        return 4
     if serials & before:
-        return 2
+        return 3
     if (world or serials) and (then or before):
         return 0
     names = {norm(one.get("model")), norm((w or {}).get("model"))} - {""}
-    return 1 if names & {norm(s["model"]), norm(s.get("win_model"))} else 0
+    alike = names & {norm(s["model"]), norm(s.get("win_model"))}
+    return 0 if not alike else _LIKE if world or serials or then or before else _NAMELESS
+
+
+_LIKE, _NAMELESS = 1, 2
 
 
 def _place(x: dict):
@@ -425,24 +477,36 @@ def _place(x: dict):
     return x["number"] if x.get("number") is not None else x.get("name") or None
 
 
-def _match(disks: list[dict], saved: list[dict]) -> dict[int, int]:
+def _match(disks: list[dict], saved: list[dict], other) -> dict[int, int]:
     """Which saved disk each disk is, one to one, the surest first. Between several that look the same, the one in
-    the same place; when that doesn't settle it either, none (the saved one then keeps a row of its own)."""
+    the same place (that was there last time); when that doesn't settle it either, none (the saved one then keeps a row
+    of its own). other(d, s): could one that only looks the same be another drive?"""
     here = [_place(d["win"] or d["one"]) for d in disks]
     sure = {(i, j): _how_sure(d, s) for i, d in enumerate(disks) for j, s in enumerate(saved)}
+    sure = {(i, j): 0 if other(disks[i], saved[j]) else n for (i, j), n in sure.items()}
     pairs: dict[int, int] = {}
-    for level in (4, 3, 2, 1):
+    for level in (5, 4, 3, _NAMELESS, _LIKE):
         edges = {e for e, n in sure.items() if n == level}
         while True:
             edges = {(i, j) for i, j in edges if i not in pairs and j not in pairs.values()}
             alone = [e for e in edges if not any((e[0] == o[0]) != (e[1] == o[1]) for o in edges)]
             same = [e for e in edges if here[e[0]] is not None and here[e[0]] == _place(saved[e[1]])]
-            same = [e for e in same if not any((e[0] == o[0]) != (e[1] == o[1]) for o in same)]
-            pick = next(iter(sorted(alone) or sorted(same)), None)
+            there = [e for e in same if not saved[e[1]].get("missing")]
+            same, there = ([e for e in x if not any((e[0] == o[0]) != (e[1] == o[1]) for o in x)] for x in (same, there))
+            pick = next(iter(sorted(alone) or sorted(same) or sorted(there)), None)
             if pick is None:
                 break
             pairs[pick[0]] = pick[1]
     return pairs
+
+
+def _same(disks: list[dict], s: dict) -> int | None:
+    """Which of these disks a saved one is, when that's clear: the surest, and between equals the one in its place."""
+    sure = [_how_sure(d, s) for d in disks]
+    best = [i for i, n in enumerate(sure) if n and n == max(sure)]
+    if len(best) > 1:
+        best = [i for i in best if _place(disks[i]["win"] or disks[i]["one"]) == _place(s)]
+    return best[0] if len(best) == 1 else None
 
 
 # ---------------------------------------------------------------------------- from one check to the next
@@ -454,18 +518,28 @@ def blank() -> dict:
 
 def valid(s) -> bool:
     """Can a saved state be used? (One that can't is read like a row from before there were any.)"""
-    return (isinstance(s, dict) and s.get("v") == VERSION
-            and all(isinstance(s.get(k), dict) for k in ("ids", "win", "findings", "seen"))
+    return (isinstance(s, dict) and s.get("v") == VERSION and all(k in s for k in blank())
+            and all(isinstance(s[k], dict) for k in ("ids", "win", "findings", "seen"))
             and all(":" in k and isinstance(f, dict) and f.get("level") in RANK and number(f.get("at")) is not None
-                    and all(f.get(x) is None or number(f[x]) is not None for x in ("n", "rose", "unread"))
+                    and all(_moment(f.get(x)) for x in ("at", "rose", "unread"))
+                    and all(f.get(x) is None or number(f[x]) is not None for x in ("n", "hours"))
                     for k, f in s["findings"].items())
             and all(isinstance(v, str) for k in ("ids", "win") for v in s[k].values())
             and all(number(v) is not None for v in s["seen"].values())
-            and all(isinstance(s.get(k), str) for k in ("by", "name", "model", "serial"))
-            and isinstance(s.get("letters", []), list)
+            and all(isinstance(s[k], str) for k in ("by", "name", "model", "serial"))
+            and all(isinstance(c, str) for c in s.get("letters") or [])
+            and all(_moment(s.get(k)) for k in ("smart_at", "tried", "missing", "unseen", "forgotten", "told", "asked"))
             and all(s.get(k) is None or number(s[k]) is not None for k in
-                    ("number", "size", "hours", "hours_max", "hours_low", "smart_at", "tried", "missing", "forgotten",
-                     "temp")))
+                    ("number", "size", "hours", "hours_max", "hours_low", "temp", "used")))
+
+
+def _as_disk(s: dict) -> dict:
+    return {"win": {**s, "model": s.get("win_model") or s["model"]}, "one": s}
+
+
+def find(saved: list[dict], s: dict) -> int | None:
+    """Which of these saved drives s is, when that's clear."""
+    return _same([_as_disk(x) for x in saved], s)
 
 
 def merge(saved: list[dict], win: list[dict] | None, smart: list[dict], t: float, admin: bool = False,
@@ -473,42 +547,69 @@ def merge(saved: list[dict], win: list[dict] | None, smart: list[dict], t: float
     """The drives after a check, from how they were saved and what was read. win: None when Windows' list couldn't be
     read; listed: whether smartctl's could; admin: with administrator rights."""
     disks = _join(win or [], smart)
+    saved = copy.deepcopy(saved)
+    # a device that gave no reading and whose name doesn't say which disk it is: it can be any that has none
+    lost = any(s["number"] is None and s["outcome"] not in ("read", "denied") for s in smart)
+
+    def here(s: dict, d: dict) -> dict:
+        return _here(s, d, t, admin, listed and not lost, win is not None)
+
+    def other(d: dict, s: dict) -> bool:
+        """A failure never goes, or moves to another place or a younger drive, because one only looks the same. When
+        neither shows an id, their place says which it is, or that all of it is read again in the new one."""
+        bad, sure = _failures(s), _how_sure(d, s)
+        if not bad or sure > _NAMELESS or not sure:
+            return False
+        after, moved = here(copy.deepcopy(s), d), _place(d["win"] or d["one"]) != _place(s)
+        kept = bad <= _failures(after)
+        if sure == _LIKE:
+            return moved or not kept or after.get("hours_low") is not None
+        return moved and not (kept and all(after["findings"][k]["at"] == t for k in bad)) or bool(after.get("hours_low"))
     mine = [s for s in saved if not s.get("old")]
-    old = [s for s in saved if s.get("old")]
-    pairs = _match(disks, mine)
-    before = [copy.deepcopy(mine[pairs[i]]) if i in pairs else blank() for i in range(len(disks))]
+    pairs = _match(disks, mine, other)
+    before = [mine[pairs[i]] if i in pairs else blank() for i in range(len(disks))]
     alone = [s for j, s in enumerate(mine) if j not in pairs.values()]
-    for s in old:                                           # rows from another version: several can be one disk
-        sure = [_how_sure(d, s) for d in disks]
-        best = [i for i, n in enumerate(sure) if n and n == max(sure)]
-        if len(best) > 1:
-            best = [i for i in best if _place(disks[i]["win"] or disks[i]["one"]) == _place(s)]
-        if len(best) == 1:
-            _add_old(before[best[0]], s)
-        else:
-            alone.append(s)
-    out = [_here(s, d, t, admin, listed) for s, d in zip(before, disks)]
+    for s in saved:
+        if s.get("old"):                                    # (rows from another version: several can be one disk)
+            i = _same(disks, s)
+            if i is not None and not other(disks[i], s):
+                _add_old(before[i], s)
+            elif not fold(alone, s):
+                alone.append(s)
+    out = [here(s, d) for s, d in zip(before, disks)]
     silent = {n for s in smart if s["outcome"] != "read" for n in (s["name"], f"Disk {s['number']}")}
-    out += [s for s in (_not_here(s, t, win is not None, admin and listed and s["name"] not in silent)
+    taken = {d["win"]["number"] for d in disks if d["win"]}
+    out += [s for s in (_not_here(s, t, win is not None, admin and listed and s["name"] not in silent, taken)
                         for s in alone) if s]
     return out
 
 
+def fold(saved: list[dict], old: dict) -> bool:
+    """Add what an older version's row says to the saved drive it's about; False when it isn't clear which that is."""
+    i = find(saved, old)
+    if i is None or (_failures(old) and _place(saved[i]) != _place(old)
+                     and _how_sure(_as_disk(saved[i]), old) <= _NAMELESS):
+        return False
+    _add_old(saved[i], old)
+    return True
+
+
 def _add_old(s: dict, old: dict) -> None:
+    if FAILING in _levels(old) and not old.get("unseen"):   # it was there when the older version checked
+        for k in ("missing", "unseen", "forgotten", "told"):
+            s.pop(k, None)
     for key, f in old["findings"].items():
-        source = key.split(":")[0]
-        if any(k.split(":")[0] == source and g["level"] == FAILING for k, g in s["findings"].items()):
-            continue                                        # (already known, with more to say about it)
         if key not in s["findings"] or RANK[f["level"]] > RANK[s["findings"][key]["level"]]:
             s["findings"][key] = dict(f)
     if old.get("smart_at") and not s.get("smart_at"):
         s["smart_at"] = old["smart_at"]
 
 
-def _here(s: dict, d: dict, t: float, admin: bool, listed: bool) -> dict:
-    """A saved disk (or a new one) that this check saw."""
+def _here(s: dict, d: dict, t: float, admin: bool, listed: bool, windows: bool) -> dict:
+    """A saved disk (or a new one) that this check saw. listed: whether smartctl would have shown it; windows: whether
+    Windows answered."""
     w, one = d["win"], d["one"]
-    for k in ("missing", "forgotten"):
+    for k in ("missing", "unseen", "forgotten", "told"):
         s.pop(k, None)
     s["findings"] = {k: f for k, f in s["findings"].items() if not k.endswith(":hot")}      # (only ever this moment's)
     s["temp"] = None
@@ -516,25 +617,24 @@ def _here(s: dict, d: dict, t: float, admin: bool, listed: bool) -> dict:
     smart = read and one["answered"]
     if w:
         s.update(by="windows", number=w["number"], name=w["name"], win=w["win"], health=w["health"], bus=w["bus"],
-                 letters=w["letters"], virtual=w["virtual"], ssd=w["ssd"], temp=w["temp"], win_model=w["model"])
+                 letters=w["letters"], virtual=w["virtual"], temp=w["temp"], win_model=w["model"],
+                 ssd=w["ssd"] if w["ssd"] is not None else s.get("ssd"))
         for k in ("model", "serial", "size"):
             if w[k] and not (s["ids"] and s[k]):            # (what the drive itself said stays)
                 s[k] = w[k]
         _apply(s, "windows", w, t, lambda code: code not in COUNTERS or admin, skip=COUNTERS if smart else ())
-    else:
-        s["by"] = s["by"] or "smartctl"
-        s["number"] = one["number"]
-        s["name"] = f"Disk {one['number']}" if one["number"] is not None else one["name"]
-        s["health"] = None                                  # (Windows wasn't asked)
+    else:                                                   # (Windows didn't say, or doesn't list it any more)
+        s.update(by="smartctl" if windows else s["by"] or "smartctl", number=one["number"], name=one["name"], health=None)
     if read:
         s["ids"] = {**s["ids"], **one["ids"]}
         s.update({k: one[k] for k in ("model", "serial", "size") if one[k]})
         if one["ssd"] is not None:
             s["ssd"] = one["ssd"]
-        # Power-on hours never go back: an answer that says so (all zeros, say) clears nothing, unless the counter
-        # really started again, which shows when it moves on from there
-        h, low = one["hours"], s.pop("hours_low", None)
-        sound = h is None or h >= (s.get("hours_max") or 0) - 24 or bool(low) and h > low
+        # Power-on hours never go back: an answer that says so (all zeros, say) or leaves them out clears nothing,
+        # unless the counter really started again, which shows when it moves on from there
+        h, low, most = one["hours"], s.pop("hours_low", None), s.get("hours_max") or 0
+        sound = not most if h is None else h >= max(most - 24, 1) or bool(low) and h > low
+        sound = sound or not most and not any(k.startswith("smartctl:") for k in _failures(s))
         _apply(s, "smartctl", one, t, lambda code: admin, sound=sound)
         if sound:
             if smart:
@@ -544,7 +644,7 @@ def _here(s: dict, d: dict, t: float, admin: bool, listed: bool) -> dict:
                     s["seen"].pop(f"windows:{code}", None)
             s.update({k: one[k] for k in ("temp", "hours", "used") if one[k] is not None})
             if h is not None:
-                s["hours_max"] = max(s.get("hours_max") or 0, h) if not low else h
+                s["hours_max"] = max(most, h) if not low else h
         else:
             s["hours_low"] = h
     elif w and w["hours"]:
@@ -559,24 +659,29 @@ def _here(s: dict, d: dict, t: float, admin: bool, listed: bool) -> dict:
 def _apply(s: dict, source: str, r: dict, t: float, asked, sound: bool = True, skip=()) -> None:
     """What one source found and read again. asked(code): was it asked for the value, with the rights that needs?
     A finding that stays unread although it was gets the time of that (`unread`): the user may then forget it."""
+    def newer(f: dict) -> bool:                             # another check read it after this one asked
+        return r["began"] is not None and r["began"] < f["at"] <= t
     for code, f in r["findings"].items():
         if code in skip:
             continue
         key = f"{source}:{code}"
         was = s["findings"].get(key)
         new = {**f, "at": t}
+        if new.pop("if_hdd", False) and s.get("ssd") is False:
+            new["level"] = FAILING
         if code == "crc":
             _rising(new, was, t)
-        if was and not sound and RANK[new["level"]] < RANK[was["level"]]:
+        if was and (not sound or code not in r["checked"] or newer(was)) and RANK[new["level"]] < RANK[was["level"]]:
             continue
         s["findings"][key] = new
     if sound:
         gone = {f"{source}:{c}" for c in r["checked"] - set(r["findings"]) if c not in skip}
-        if r["full"] or source == "windows" and "health" in r["checked"]:
+        if r["full"] or source == "windows" and {"health", "hardware"} <= r["checked"]:
             gone.add(f"{source}:legacy")
         for key in gone:
-            s["findings"].pop(key, None)
-            s["seen"].pop(key, None)
+            if key not in s["findings"] or not newer(s["findings"][key]):
+                s["findings"].pop(key, None)
+                s["seen"].pop(key, None)
     for key, f in s["findings"].items():
         src, code = key.split(":", 1)
         if src == source and f["at"] != t and asked(code):
@@ -592,23 +697,40 @@ def _rising(new: dict, was: dict | None, t: float) -> None:
         new.update(level=WARNING, rose=rose)
 
 
-def _not_here(s: dict, t: float, windows_listed: bool, smart_listed: bool) -> dict | None:
-    """A saved disk this check didn't see: what's kept of it, or None. It's only gone when whatever listed it before
-    could be asked again and doesn't list it."""
-    s = copy.deepcopy(s)
+def _failures(s: dict) -> set[str]:
+    return {k for k, f in s["findings"].items() if f["level"] == FAILING}
+
+
+def _levels(s: dict) -> set[str]:
+    return {f["level"] for f in s["findings"].values()}
+
+
+def _not_here(s: dict, t: float, windows_listed: bool, smart_listed: bool, taken: set) -> dict | None:
+    """A saved disk this check didn't see: what's kept of it, or None. It's only gone (missing) when whatever listed it
+    before could be asked again and doesn't list it. One that only smartctl ever showed may need an administrator's
+    check to be seen again: until then it's just unseen. taken: the numbers of the disks Windows lists."""
     s["findings"] = {k: f for k, f in s["findings"].items() if not k.endswith(":hot")}
     s.update(temp=None, health=None)
-    levels = {f["level"] for f in s["findings"].values()}
-    if s.get("forgotten"):
-        return s if FAILING in levels else None
-    if not s.get("missing"):
-        if not (windows_listed if s["by"] == "windows" else smart_listed):
-            return s
-        s["missing"] = t
-        s["letters"] = []
-    if FAILING in levels:
+    if not s.get("missing") and (windows_listed if s["by"] == "windows" else smart_listed):
+        s.update(missing=t, letters=[])
+    elif not s.get("missing") and windows_listed:
+        s.setdefault("unseen", t)
+        s["number"] = None if s["number"] in taken else s["number"]                # (that's another disk now)
+    if not (s.get("forgotten") or away(s)) or _levels(s) & {FAILING, WARNING}:
         return s
-    return s if WARNING in levels and abs(t - s["missing"]) < FRESH else None
+    return s if abs(t - (s.get("smart_at") or 0)) <= FRESH else None
+
+
+def away(s: dict) -> float | None:
+    """Since when a disk has been gone, as far as can be told: an unseen one when another disk has its number now."""
+    return s.get("missing") or (s.get("unseen") if s["number"] is None and device_number(s["name"]) is not None else None)
+
+
+def listed(s: dict, t: float) -> bool:
+    """Is a disk shown? One that's gone is while it was failing, or for a month with a warning. What else is known about
+    it is only kept for when it's back."""
+    gone, levels = away(s), _levels(s)
+    return not s.get("forgotten") and (not gone or FAILING in levels or WARNING in levels and abs(t - gone) < FRESH)
 
 
 # ---------------------------------------------------------------------------- what the user can do
@@ -618,22 +740,27 @@ def _lost(s: dict) -> list[str]:
     return [k for k, f in s["findings"].items() if f["level"] == FAILING and f.get("unread")]
 
 
+def not_seen(s: dict) -> bool:
+    """Didn't the last check see this disk, although Windows listed the others?"""
+    return bool(s.get("missing") or s.get("unseen"))
+
+
 def can_forget(s: dict | None) -> bool:
-    """A disk that's gone, or a failing finding that can't be read any more."""
-    return bool(s) and not s.get("forgotten") and bool(s.get("missing") or _lost(s))
+    """A disk the last check didn't see with something found on it, or a failing finding that can't be read any more."""
+    return bool(s) and not s.get("forgotten") and bool(not_seen(s) and _levels(s) & {FAILING, WARNING} or _lost(s))
 
 
 def to_forget(r: dict) -> str:
-    """What would stop counting, in words ("" when only a disk that's gone would leave the list)."""
+    """What would stop counting, in words."""
     s = r["state"]
-    keys = [k for k, f in s["findings"].items() if f["level"] != NOTE] if s.get("missing") else _lost(s)
+    keys = [k for k, f in s["findings"].items() if f["level"] != NOTE] if not_seen(s) else _lost(s)
     return "; ".join(_dated(k, s["findings"][k], r["at"]) for k in keys)
 
 
 def forget(s: dict, t: float) -> None:
     """A disk that's gone stops counting (what's known of it counts again if it comes back); on one that's there,
     the failing findings nothing can read any more go."""
-    if s.get("missing"):
+    if not_seen(s):
         s["forgotten"] = t
         return
     for key in _lost(s):
@@ -646,6 +773,13 @@ def forget(s: dict, t: float) -> None:
 def _hidden(s: dict, key: str) -> bool:
     f = s["findings"][key]
     return f["level"] == WARNING and s["seen"].get(key, -1) >= (f.get("n") or 1)
+
+
+def _said_again(s: dict, key: str) -> bool:
+    """What an earlier version's row said isn't repeated beside what this one found itself in the same source."""
+    source, code = key.split(":", 1)
+    return code == "legacy" and any(k != key and k.startswith(source + ":") and RANK[f["level"]] >= RANK[
+        s["findings"][key]["level"]] for k, f in s["findings"].items())
 
 
 def warnings(s: dict | None) -> list[str]:
@@ -672,6 +806,8 @@ _SAVED = {"failing": "failing", "warning": "warning", "ok": "healthy", "basic": 
 
 def look(r: dict) -> tuple[str, str]:
     """(words, colour) for a drive's status, the same everywhere. What pauses replacements is always red."""
+    if r["status"] == FAILING and r.get("kind") == "missing":
+        return "Failing, not connected", "corrupt"
     said, colour = LOOK.get(r.get("kind"), LOOK["unknown"])
     return said, "corrupt" if r["status"] == FAILING else colour
 
@@ -699,7 +835,7 @@ def kind(s: dict, t: float) -> str:
         return level(s)
     if s.get("smart_at") and abs(t - s["smart_at"]) <= FRESH:
         return "ok"
-    if s.get("health") == 0:
+    if s.get("health") is not None:                         # (a warning from Windows only gets here once it was seen)
         return "ok" if s.get("virtual") else "basic"
     return "unknown"
 
@@ -729,11 +865,14 @@ def text(key: str, f: dict) -> str:
     """A finding in a few words."""
     code, n, bad = key.split(":", 1)[1], f.get("n"), f["level"] == FAILING
     if code in _TEXT and n is not None:
-        return _TEXT[code][n != 1].format(n=n)
+        said = _TEXT[code][n != 1].format(n=n)
+        return f"a count that can't be right: {said}" if f.get("wrong") else said
     if code == "crc" and n is not None:
         return f"{n:,} cable (interface CRC) error{'' if n == 1 else 's'}" + ("" if f["level"] == NOTE else ", rising")
     if code == "verdict":
         return "SMART says it's failing (its own health check failed)"
+    if code == "guess":
+        return "its SMART values say it's failing"
     if code == "critical":
         why = [w for bit, w in _BITS if int(n or 0) & bit]
         return "NVMe critical warning: " + (", ".join(why) or f"code {n}")
@@ -752,23 +891,29 @@ def text(key: str, f: dict) -> str:
         return f"Windows reports '{f.get('why')}'"
     if code == "legacy":
         return str(f.get("text") or "found by an earlier version")
-    return f"{f.get('name') or code} is below the maker's limit"
+    return f"{f.get('name') or code} has reached the maker's failure limit"
 
 
 REPLACE = "Copy what's on it to another drive, then replace it."
+POOL = "Back up what's on it, then find out which of its drives needs replacing (Windows' Storage Spaces settings say so)."
+AS_ADMIN = ("quit FrameMedic (right-click its icon near the clock), start it again with Run as administrator, "
+            "and choose Check now")
 
 
-def advice(key: str, f: dict) -> str:
-    """What to do about a finding."""
+def advice(key: str, f: dict, pool: bool = False) -> str:
+    """What to do about a finding on a drive, or on a pool of them."""
     code, n, bad = key.split(":", 1)[1], f.get("n"), f["level"] == FAILING
     if code == "critical" and n == 2:
         return ("It's far too hot, or its sensor is wrong. Improve its cooling: this ends when the drive says it's back "
                 "to normal.")
     if code == "selftest":
-        return ("A full (extended) self-test that passes ends this. " + (
-            "Until then, copy what's on it to another drive." if bad else "It failed long ago: keep a backup."))
+        return ("Copy what's on it to another drive first." if bad else "It failed long ago: keep a backup.") + (
+            " A full (extended) self-test that passes ends this: run one with the drive maker's tool, or with smartctl "
+            "-t long.")
     if bad:
-        return REPLACE
+        return POOL if pool else REPLACE
+    if f.get("wrong"):
+        return "Some drives' counters go below zero and then show this. Keep a backup, and watch its other values."
     if code == "crc" and f["level"] == WARNING:
         return "Errors between the drive and the PC are going up. Reseat or replace its cable."
     if code == "crc":
@@ -778,7 +923,8 @@ def advice(key: str, f: dict) -> str:
     if code in ("pending", "offline"):
         return "It can't read these spots now, so files on them may be damaged. Keep a backup and watch the number."
     if code in ("worn", "wear"):
-        return "Little of its rated life is left. Plan to replace it, and keep a backup."
+        return ("It's past its rated life." if (n or 0) >= 100 else "Little of its rated life is left.") + (
+            " Plan to replace it, and keep a backup.")
     if code == "hot":
         return "Give it more air. Heat shortens a drive's life."
     return "Keep a backup of what's on it, and watch whether this gets worse."
@@ -803,8 +949,8 @@ def _dated(key: str, f: dict, at: float) -> str:
 
 
 # the most serious first (a maker's limit comes between these: see _serious)
-_ORDER = ("verdict", "critical", "health", "hardware", "selftest", "pending", "offline", "uncorrect", "endtoend",
-          "media", "unfixed", "grown", "realloc", "errors", "", "legacy", "worn", "wear", "hot", "crc")
+_ORDER = ("verdict", "critical", "health", "hardware", "guess", "selftest", "pending", "offline", "uncorrect",
+          "endtoend", "media", "unfixed", "grown", "realloc", "errors", "", "legacy", "worn", "wear", "hot", "crc")
 
 
 def _serious(key: str) -> tuple:
@@ -814,8 +960,8 @@ def _serious(key: str) -> tuple:
 
 def _counting(s: dict) -> list[str]:
     """The findings that count for a disk, the worst first."""
-    return sorted((k for k, f in s["findings"].items() if f["level"] == FAILING), key=_serious) + sorted(
-        warnings(s), key=_serious)
+    bad = [k for k, f in s["findings"].items() if f["level"] == FAILING]
+    return [k for keys in (bad, warnings(s)) for k in sorted(keys, key=_serious) if not _said_again(s, k)]
 
 
 def what_found(s: dict, at: float) -> str:
@@ -823,17 +969,23 @@ def what_found(s: dict, at: float) -> str:
     return "; ".join(_dated(k, s["findings"][k], at) for k in _counting(s))
 
 
+def _seen_before(s: dict, at: float) -> str:
+    """The warnings the user has seen, in words."""
+    return "; ".join(_dated(k, s["findings"][k], at) for k in sorted(s["findings"], key=_serious)
+                     if _hidden(s, k) and not _said_again(s, k))
+
+
 def findings(r: dict) -> list[tuple[str, str, str]]:
     """Everything known about a drive as (what, what to do, level), the worst first: also what doesn't count, which
     is a note or a warning the user has seen."""
     s, out = r["state"], []
     first = _counting(s)
-    rest = sorted((k for k in s["findings"] if k not in first),
+    rest = sorted((k for k in s["findings"] if k not in first and not _said_again(s, k)),
                   key=lambda k: (-RANK[s["findings"][k]["level"]], _serious(k)))
     for k in first + rest:
         f = s["findings"][k]
         seen_it = " (you've seen this)" if k in rest and f["level"] == WARNING else ""
-        out.append((_dated(k, f, r["at"]) + seen_it, "" if s.get("missing") else advice(k, f),
+        out.append((_dated(k, f, r["at"]) + seen_it, "" if s.get("missing") else advice(k, f, bool(s.get("virtual"))),
                     NOTE if k in rest else f["level"]))
     return out
 
@@ -842,16 +994,18 @@ def warning_advice(r: dict) -> str:
     """What to do about a drive that needs watching, for a short notice."""
     keys = _counting(r["state"]) if r.get("state") else []
     if len(keys) == 1:
-        return advice(keys[0], r["state"]["findings"][keys[0]])
+        return advice(keys[0], r["state"]["findings"][keys[0]], bool(r["state"].get("virtual")))
     return "Drives says what to do about each." if keys else "Back up what's on it."
 
 
 def summary(r: dict) -> str:
     """What was found on a drive, in one line, or how much was checked."""
-    found = what_found(r["state"], r["at"])
-    return found[:1].upper() + found[1:] if found else {
-        "ok": "No problems", "basic": "No problems in Windows' basic check", "missing": "You've seen this warning"}.get(
-            r["kind"], "Windows doesn't say how it is")
+    found, seen_it = what_found(r["state"], r["at"]), _seen_before(r["state"], r["at"])
+    return found[:1].upper() + found[1:] or (f"Nothing new. You've seen: {seen_it}" if seen_it else {
+        "ok": "No problems", "basic": "No problems in Windows' basic check"}.get(r["kind"], NOT_SAID))
+
+
+NOT_SAID = "Windows doesn't say how it is"
 
 
 def smart_read(r: dict) -> str:
@@ -867,7 +1021,23 @@ def needs_admin(r: dict) -> bool:
     such a check already couldn't read it."""
     s = r.get("state") or {}
     read, tried = s.get("smart_at") or 0, s.get("tried") or 0
-    return bool(s) and not s.get("virtual") and not s.get("missing") and abs(r["at"] - read) > FRESH and tried <= read
+    return bool(s) and not s.get("virtual") and not away(s) and abs(r["at"] - read) > FRESH and tried <= read
+
+
+def pausing(sm: dict) -> tuple[bool, str]:
+    """(does a failing drive pause replacements with these settings, that in words)."""
+    if not sm.get("enabled", True):
+        return False, "replacements carry on (drive checks are switched off in Settings > Integrity)"
+    if not sm.get("pause_replacements_if_failing", True):
+        return False, "replacements carry on (pausing them is switched off in Settings > Replacement)"
+    return True, "replacements and automatic deletions are paused"
+
+
+def how_bad(r: dict) -> str:
+    """The rest of a sentence about a failing drive."""
+    s = r.get("state") or {}
+    return ("was failing and isn't connected any more" if s.get("missing") else
+            "was failing and wasn't seen by the last check" if s.get("unseen") else "is failing")
 
 
 def _failing(r: dict) -> list[tuple[str, dict]]:
@@ -875,37 +1045,52 @@ def _failing(r: dict) -> list[tuple[str, dict]]:
     return [(k, f) for k, f in found.items() if f["level"] == FAILING] if r["status"] == FAILING else []
 
 
-def what_clears_it(r: dict, smartctl: bool = True) -> str:
+def what_clears_it(r: dict, smartctl: bool = True, admin: bool = False) -> str:
     """How a failing drive stops counting when the next check alone can't do that; "" otherwise. smartctl: is it there
-    to use?"""
-    bad = _failing(r)
+    to use? admin: does FrameMedic run as administrator?"""
+    bad, check = _failing(r), "choose Check now" if admin else AS_ADMIN
     if not bad:
         return ""
+    if r.get("id", 0) is None:                              # (nothing can be forgotten before this version's own check)
+        return "An earlier version found this: choose Check now."
     if r["state"].get("missing"):
         return "If it's gone for good, choose Forget this disk."
-    if all(f.get("unread") for _k, f in bad):
-        return "This can't be read again: if you know the drive is fine, choose Forget this finding."
-    if any(k.startswith("smartctl:") and f["at"] != r["at"] for k, f in bad):
-        return "Only a new SMART reading can clear this: " + (
-            "" if smartctl else "choose smartctl.exe in Settings > App > Tools, then ") + (
-            "run FrameMedic as administrator and choose Check now.")
+    if r["state"].get("unseen"):
+        return ("This check couldn't see it. If it's gone for good, choose Forget this disk. If it's still in this PC, "
+                f"{check}.")
+    lost = [k for k, f in bad if f.get("unread")]
+    if lost:
+        rest = [k for k, _f in bad if k not in lost]
+        return ("This can't be read again: if you know the drive is fine, choose Forget this finding." if not rest else
+                "Part of this can't be read again: if you know that's fixed, choose Forget this finding. The drive counts "
+                "as failing until " + ("Windows calls it healthy." if all(k.startswith("windows:") for k in rest) else
+                                       "the rest is read as fine."))
+    old = [k for k, f in bad if k.startswith("smartctl:") and f["at"] != r["at"]]
+    if old and not any(k == "smartctl:realloc" for k, _f in bad):      # (that count never goes down)
+        return ("It counts as failing until Windows calls it healthy and a new SMART reading is fine: " if any(
+            k.startswith("windows:") for k, _f in bad) else "Only a new SMART reading can clear this: ") + (
+            "" if smartctl else "choose smartctl.exe in Settings > App > Tools, ") + check + "."
     return ""
 
 
-def what_ends_it(r: dict, smartctl: bool = True) -> str:
+def what_ends_it(r: dict, smartctl: bool = True, admin: bool = False) -> str:
     """What to do about a failing drive, which ends the pause it causes; "" for one that isn't failing."""
-    do = [] if (r.get("state") or {}).get("missing") else [advice(k, f) for k, f in _failing(r)]
-    return " ".join(x for x in (REPLACE if REPLACE in do else do[0] if do else "", what_clears_it(r, smartctl)) if x)
+    s = r.get("state") or {}
+    do = [] if s.get("missing") else [advice(k, f, bool(s.get("virtual"))) for k, f in _failing(r)]
+    return " ".join(x for x in (REPLACE if REPLACE in do else do[0] if do else "",
+                                what_clears_it(r, smartctl, admin)) if x)
 
 
 def name(s: dict) -> str:
-    n = f"Disk {s['number']}" if s.get("number") is not None else s.get("name") or "Disk"
+    """What a drive is called: by Windows' number, or as whatever listed it called it."""
+    n = f"Disk {s['number']}" if s.get("number") is not None and not s.get("old") else s.get("name") or "Disk"
     return n + (" (not connected)" if s.get("missing") else "")
 
 
 def model_name(s: dict) -> str:
-    """A drive's model without what Windows puts around it."""
-    return re.sub(r"^ATA\s+|[\s_]+$", "", s.get("model") or "")
+    """A drive's model without what Windows puts around it, and not longer than real ones are."""
+    m = re.sub(r"^ATA\s+|[\s_]+$", "", s.get("model") or "")
+    return m if len(m) <= 60 else m[:59] + "\u2026"
 
 
 def title(r: dict) -> str:
@@ -915,7 +1100,7 @@ def title(r: dict) -> str:
     if not s:
         return f"Drive {r.get('model') or r.get('disk')}"
     model = model_name(s)
-    if s.get("missing"):
+    if away(s):
         serial = re.sub(r"[^0-9A-Za-z]", "", s["serial"])[-4:]
         return (model or name({**s, "missing": None})) + (f" (serial ending {serial})" if serial else "")
     more = [f"{c}:" for c in s.get("letters") or [] if isinstance(c, str)] + ([model] if model else [])
@@ -925,7 +1110,7 @@ def title(r: dict) -> str:
 def label(r: dict) -> str:
     """What a drive is called in a list."""
     model = model_name(r["state"])
-    return title(r) if r["state"].get("missing") else r["disk"] + (f" \u00b7 {model}" if model else "")
+    return title(r) if away(r["state"]) else r["disk"] + (f" \u00b7 {model}" if model else "")
 
 
 def how_many(rows: list[dict]) -> str:
@@ -943,7 +1128,9 @@ def row(s: dict, at: float, t: float) -> dict:
         by_smart = s.get("smart_at") == at
     facts = [size_words(s.get("size")), f"{s['temp']} C" if s.get("temp") else "",
              f"{s['hours']:,} h on" if s.get("hours") else ""]
-    detail = what_found(s, at) or "no problems reported"
+    seen_it = _seen_before(s, at)
+    detail = what_found(s, at) or (f"nothing new; you've seen: {seen_it}" if seen_it else
+                                   NOT_SAID if kind(s, t) == "unknown" else "no problems reported")
     if s.get("forgotten"):
         detail = "forgotten: it doesn't count while it's gone"
     elif s.get("missing"):
@@ -969,7 +1156,7 @@ def why_paused(rows: list[dict]) -> str:
             s = r.get("state") or {}
             out.append(f"a failing drive isn't connected any more (it was {name({**s, 'missing': None})}); if it's gone "
                        "for good, choose Forget this disk on the Drives page"
-                       if s.get("missing") else f"{r.get('disk')} is failing (see Drives)")
+                       if s.get("missing") else f"{r.get('disk')} {how_bad(r)} (see Drives)")
     return "; ".join(dict.fromkeys(out))
 
 
@@ -982,6 +1169,7 @@ _MERGED = "Windows reports this disk failing; SMART: "
 _MOMENT = re.compile(r"running hot \(.*\)|detailed counters need administrator rights|not connected since \S+|"
                      r"no problems reported")
 _CABLE = re.compile(r"(\d{1,15}) interface CRC errors \(often a cable\)")
+_COUNTED = re.compile(r"(\d{1,15}) uncorrected read errors")           # (Windows' counters: for administrators only)
 
 
 def from_row(r: dict) -> dict:
@@ -990,31 +1178,41 @@ def from_row(r: dict) -> dict:
     s = blank()
     detail = words_of(r.get("detail"))
     m = re.search(r"\s*\[([^\[\]]*)\]$", detail)
-    by_smart = bool(m) and m.group(1).strip().endswith("smartctl")
+    facts = m.group(1) if m else ""
+    by_smart = facts.strip().endswith("smartctl")
     said = detail[:m.start()] if m else detail
-    said = said.removeprefix(_UNSEEN)
+    at = (number(r.get("at")) if _moment(r.get("at")) else None) or 0.0
+    if said.startswith(_UNSEEN):
+        s["unseen"], said = at, said.removeprefix(_UNSEEN)
     also = said.startswith(_ALSO)
     said, kept = _KEPT.subn("", said.removeprefix(_ALSO))
-    at = number(r.get("at")) or 0.0
-    disk, bad = words_of(r.get("disk")), r.get("status")
+    disk, bad = words_of(r.get("disk")).removesuffix(" (not connected)"), r.get("status")
     m = re.match(r"Disk (\d{1,4})\b", disk)
     s.update(old=True, name=disk, by="windows" if m else "smartctl", model=words_of(r.get("model")),
-             number=int(m.group(1)) if m else device_number(disk), serial=words_of(r.get("serial")),
-             health=0 if bad == "healthy" else None)
+             number=int(m.group(1)) if m else device_number(disk), serial=words_of(r.get("serial")))
+    s["virtual"] = bool(VIRTUAL_MODEL.search(s["model"]))
     s["win"] = {"uid": "", "sn": norm(s["serial"])}
     if by_smart and not kept and bad in ("healthy", WARNING, FAILING):
         s["smart_at"] = at
+    age = re.search(r"([\d,]{1,9}) h on\b", facts)
+    if by_smart and age:                                    # (so an answer of zeros is known for one)
+        s["hours_max"] = number(int(age.group(1).replace(",", "") or 0))
     if bad == FAILING and (also or said.startswith(_MERGED)):       # (Windows' finding, in a row marked as SMART's)
         s["findings"]["windows:legacy"] = {"level": FAILING, "text": "Windows reports this disk failing", "at": at}
-        if not also:
+        if said.startswith(_MERGED):                        # (SMART itself found nothing that bad)
             bad, said = WARNING, said.removeprefix(_MERGED)
     parts = [p for p in said.split("; ") if p and not _MOMENT.fullmatch(p)]
     cable = next(filter(None, map(_CABLE.fullmatch, parts)), None)
     if cable and by_smart:                                  # (only a note now, unless it has risen since)
         s["findings"]["smartctl:crc"] = {"level": NOTE, "n": int(cable.group(1)), "at": at}
         parts.remove(cable.group(0))
-    said = "; ".join(parts) or (said if bad == FAILING else "")
+    counted = next(filter(None, map(_COUNTED.fullmatch, parts)), None)
+    if counted and not by_smart:
+        s["findings"]["windows:errors"] = {"level": WARNING, "n": int(counted.group(1)), "at": at}
+        parts.remove(counted.group(0))
+    said = "; ".join(parts) or (said or "found by an earlier version" if bad == FAILING else "")
     if bad in (FAILING, WARNING) and said:
         s["findings"]["smartctl:legacy" if by_smart else "windows:legacy"] = {
             "level": bad, "text": said, "at": at, **({"undated": True} if kept else {})}
+    s["health"] = 0 if bad == "healthy" or bad == WARNING and not said else None       # (only hot: well otherwise)
     return s
