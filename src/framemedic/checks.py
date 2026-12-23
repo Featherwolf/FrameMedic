@@ -282,7 +282,7 @@ def _probe(cfg: dict, path: str) -> dict:
                           "be checked. This isn't damage"}
     if not video:
         return {**res, "status": "corrupt", "detail": "no video stream"}
-    cut = cut_short(cfg, path, 0.0 if no_length is not None else duration)
+    cut = cut_short(cfg, path, 0.0 if no_length is not None else duration, info)
     if cut and cut["status"] != "suspect":
         return {**res, **cut}
     if no_length is False:
@@ -315,10 +315,10 @@ def uncompressed(info: dict | None) -> bool:
                for s in (info or {}).get(k) or [])
 
 
-def cut_short(cfg: dict, path: str, duration: float) -> dict | None:
+def cut_short(cfg: dict, path: str, duration: float, info: dict | None = None) -> dict | None:
     """A result for a file that's shorter than it says itself (its end was never written), or None. Players and
     ffprobe go by the stated length, so nothing else shows a missing minute. Corrupt only when a clear part is
-    missing and picture and sound stop before the stated length as well."""
+    missing and the picture stops before its own stated end as well."""
     try:
         missing, whole = layout.missing_bytes(path)
     except OSError:
@@ -330,10 +330,17 @@ def cut_short(cfg: dict, path: str, duration: float) -> dict | None:
         last = _last_packets(cfg, path, duration)
         if last is None:
             return {"status": "error", "detail": END_UNREAD, "errors": 0}
-        end = max(last.values(), default=None)
-        if missing >= 1 << 20 and (end is None or end < duration - 2):
-            where = f"{end / 60:.1f} of {duration / 60:.1f} min" if end else "well before its stated length"
-            return {"status": "corrupt", "detail": f"{detail} (it stops at {where})", "errors": 0}
+        info = info or {}
+        # (the file's length can be that of its last subtitle: with only that to go by, a clearer difference)
+        own = info.get("video_duration")
+        stated = own if own and own <= duration + 1 else duration
+        vidx = info.get("video_index")
+        end = max(last.values(), default=None) if vidx is None else last.get(vidx)
+        early = stated - end if end else stated
+        if missing >= 1 << 20 and early > (2 if own else 10):
+            where = f"about {early:.0f} seconds" if early < 120 else f"about {early / 60:.0f} minutes"
+            return {"status": "corrupt", "errors": 0, "detail": detail + (
+                f" (the picture stops {where} early)" if end else " (the picture stops well before its stated end)")}
     return {"status": "suspect", "detail": detail, "errors": 0}
 
 
@@ -510,7 +517,7 @@ def full_read(cfg: dict, path: str, duration: float, info: dict | None, backgrou
             r.update(status="suspect", detail=f"about {total >> 10:,} KiB of the file are zero bytes ({where}): a small "
                                               "part may be missing")
     if r["status"] != "corrupt":
-        cut = cut_short(cfg, path, duration)
+        cut = cut_short(cfg, path, duration, info)
         if cut and cut["status"] != "error":
             r.update(status=cut["status"], detail="; ".join(filter(None, (r["detail"], cut["detail"]))))
     return r
@@ -1072,7 +1079,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
         return {"status": "suspect", "errors": 0,
                 "detail": "DRM-protected, so it can't be checked" if info.get("drm") else
                           "its video format isn't one this ffmpeg can decode, so it can't be checked"}
-    cut = cut_short(cfg, path, container_duration)
+    cut = cut_short(cfg, path, container_duration, info)
     if cut and cut["status"] == "corrupt":
         return _damage(path, cut)
     opened = open_report(cfg, path, vidx)

@@ -169,13 +169,25 @@ class TestMissingEnding(_Files):
                 r = self.quick(data[:-2 * MB], {0: 1170.0, 1: 1171.0})
                 self.assertEqual(r["status"], "corrupt", r)
                 self.assertIn("2.0 MB", r["detail"])
-                self.assertIn("19.5 of 20.0 min", r["detail"])
+                self.assertIn("the picture stops about 30 seconds early", r["detail"])
                 self.assertEqual(self.quick(data[:-200 * KB], {0: 1190.0, 1: 1190.0})["status"], "suspect")
 
     def test_only_an_index_missing_is_not_corrupt(self):
         data = mkv(cluster(media(6 * MB)), el("1C53BB6B", media(2 * MB)))
         r = self.quick(data[:-2 * MB], {0: 1199.5, 1: 1199.9})
         self.assertEqual(r["status"], "suspect")
+
+    def test_a_last_subtitle_that_stays_up_longer(self):
+        """The file's length is then the subtitle's, not the picture's."""
+        path = self.write(mkv(cluster(media(6 * MB)), el("1941A469", media(2 * MB)))[:-2 * MB])
+        with mock.patch.object(checks, "_last_packets", return_value={0: 1199.9, 1: 1199.9, 2: 1198.0}):
+            own = {**INFO, "video_duration": 1200.0}
+            self.assertEqual(checks.cut_short(self.cfg, path, 1206.0, own)["status"], "suspect")
+            self.assertEqual(checks.cut_short(self.cfg, path, 1206.0, INFO)["status"], "suspect")
+        with mock.patch.object(checks, "_last_packets", return_value={0: 1196.0, 1: 1199.9}):
+            r = checks.cut_short(self.cfg, path, 1206.0, own)
+        self.assertEqual(r["status"], "corrupt")
+        self.assertIn("about 4 seconds early", r["detail"])
 
     def test_an_end_that_cant_be_read_is_tried_again(self):
         self.assertEqual(self.quick(mkv(cluster(media(4 * MB)))[:-2 * MB], None)["status"], "error")
