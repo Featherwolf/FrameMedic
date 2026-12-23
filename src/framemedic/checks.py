@@ -179,6 +179,7 @@ def read_fault(path: str, chunk: int = 4 * 1024 * 1024) -> str | None:
         _thread_background(False)
 
 
+MAX_BAD_AT = 4                       # places where damage was found that later checks look at again
 TRY_AGAIN = "; will try again"       # (left out for a check that's made once)
 END_UNREAD = "couldn't read the end of the file this time" + TRY_AGAIN
 
@@ -1049,7 +1050,9 @@ def content_problems(cfg: dict, results) -> list[str]:
     return out
 
 
-def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) -> dict:
+def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, at=()) -> dict:
+    """Decode samples spread through the file. at: times to look at as well (where an earlier check found damage).
+    "bad_at" in the result: where this one found any."""
     c, th = cfg["checks"], cfg["thresholds"]
     seg = float(c["segment_seconds"])
     n = int(c["deep_segments_new"] if is_new else c["deep_segments"])
@@ -1081,6 +1084,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
         for i in range(n):
             lo, hi = tail * i / n, tail * (i + 1) / n - seg
             segs.append((random.uniform(lo, max(lo, hi)), seg, False))
+        segs += [(float(s), seg, False) for s in list(at)[:MAX_BAD_AT] if 0 <= s < tail]
         segs.append((tail, seg, True))
     height = max([int(m.group(1)) for v in info.get("video", []) for m in [re.search(r"x(\d+)", v)] if m] or [0])
     hw = height >= int(c.get("hwaccel_min_height", 1080))
@@ -1189,6 +1193,10 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
     aud_err = len(once["audio"]) + sum(r.get("audio", 0) for r, _, _ in results)
     samples = once["kept"] + [s for r, _, _ in results for s in r["sample"]]
     problems, hard = ([cut["detail"]] if cut and cut["status"] == "suspect" else []), []
+    bad = [(r["errors"], round(r["start"], 2)) for r, length, is_tail in results if not whole and not is_tail and (
+        r["errors"] or r["timeout"] or r.get("flooded") or
+        r["frames"] < expected_frames(r["start"], length) * th["min_frame_ratio"])]
+    bad_at = [s for _n, s in sorted(bad, key=lambda b: -b[0])[:MAX_BAD_AT]]
     for r, length, is_tail in results:
         where = f"{r['start'] / 60:.1f}min"
         if r["timeout"]:
@@ -1249,12 +1257,13 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
     notes = opened["notes"]
     if hard:
         return _damage(path, {"status": "corrupt", "detail": "; ".join(hard + ([detail_err] if total_err else [])),
-                              "errors": total_err})
+                              "errors": total_err, "bad_at": bad_at})
     # judged on the number of error messages alone (no sample failed outright): the picture's own errors must be
     # enough to say so. Audio errors alone (a damaged or unusual sound track) make a file suspect, never corrupt.
     if vid_err >= th["deep_errors_corrupt"] or (vid_err >= th["deep_errors_suspect"] and
                                                  total_err >= th["deep_errors_corrupt"]):
-        return _damage(path, {"status": "corrupt", "detail": detail_err, "errors": total_err, "basis": "errors"})
+        return _damage(path, {"status": "corrupt", "detail": detail_err, "errors": total_err, "basis": "errors",
+                              "bad_at": bad_at})
     if total_err >= th["deep_errors_suspect"]:
         problems.insert(0, detail_err)
     if problems == [END_UNREAD]:
@@ -1265,14 +1274,15 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
         # deleted), but not damage either
         problems += notes + ["this isn't damage"] if not problems else notes
     if problems:
-        return {"status": "suspect", "detail": "; ".join(problems), "errors": total_err}
-    return {"status": "ok", "detail": f"{len(results)} segments clean", "errors": total_err}
+        return {"status": "suspect", "detail": "; ".join(problems), "errors": total_err, "bad_at": bad_at}
+    return {"status": "ok", "detail": f"{len(results)} segments clean", "errors": total_err, "bad_at": bad_at}
 
 
 def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: int = 4,
-                   deadline_s: float = 240.0, info: dict | None = None) -> int | None:
+                   deadline_s: float = 240.0, info: dict | None = None, at=()) -> int | None:
     """A second, independent count for a file judged on error messages alone: CPU decoding (no GPU),
-    plain error output (no level tags), at distinct fixed points, within an overall time limit.
+    plain error output (no level tags), where the damage was found (at) and at distinct fixed points, within an
+    overall time limit.
     Counts the picture's errors (audio errors alone never make a file corrupt), leaving out what ffmpeg says
     while opening the file (once per sample otherwise). A sample whose decoder lacked its setup is decoded again
     with the start of the file first. Returns the number of error lines, or None when it couldn't tell (a read
@@ -1281,11 +1291,15 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
     c, seg = cfg["checks"], float(cfg["checks"]["segment_seconds"])
     vcodec = (((info or {}).get("video") or [""])[0].split() or [""])[0].lower()
     starts = sorted({round(max(0.0, (duration - seg) * (i + 1) / (samples + 1)), 1) for i in range(samples)})
+    found = [round(float(s), 2) for s in list(at)[:MAX_BAD_AT] if 0 <= s < duration]
+    starts = found + [s for s in starts if s not in found]
+    deadline_s += deadline_s / samples * len(found)
     t0, total = _time.monotonic(), 0
     opened = open_report(cfg, path, vidx)
     streams = stream_view(opened.get("streams"), vcodec, ((info or {}).get("container") or ""))
     known = _counts(error_lines(opened["err"]))
-    pre = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-v", "error", "-threads", str(c["decode_threads"])]
+    pre = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-v", "repeat+error", "-threads",
+           str(c["decode_threads"])]                 # (repeat: a message said again counts again)
     outs = ["-map", f"0:{vidx}", *_audio_maps(opened["audio"]), "-f", "null", "-"]
     for start in starts:
         left = deadline_s - (_time.monotonic() - t0)

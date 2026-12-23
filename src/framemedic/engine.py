@@ -1051,11 +1051,12 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     else:
                         t_here = now()
                         seq = store.next_seq(con)
-                        con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, "
+                        con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, deep_bad=?, "
                                     "imported=NULL, "
                                     "local_deep_at=?, local_deep_qid=?, local_deep_seq=?, local_deep_proof=?, "
                                     "local_deep_fid=? WHERE pkey=?",
-                                    (t_here, res["status"], res["detail"], res.get("errors"), t_here, res.get("qid"),
+                                    (t_here, res["status"], res["detail"], res.get("errors"),
+                                     json.dumps(res.get("bad_at") or []), t_here, res.get("qid"),
                                      seq, store.check_proof(seq, res.get("qid"), res["status"]) if res.get("qid")
                                      else None, _file_id(r["path"]) if res.get("qid") else None, k))
                         stats["deep_checked"] += 1
@@ -2975,14 +2976,16 @@ def _fresh_check(con, ctx, f, o, outcomes):
     p = checks.probe(ctx.cfg, f["path"])
     fresh = p
     keys = f.keys() if hasattr(f, "keys") else f
+    bad_at = json.loads((f["deep_bad"] if "deep_bad" in keys else None) or "[]")     # where the damage was found
     full = "hash_status" in keys and f["hash_status"] == "corrupt"
     if p["status"] in ("ok", "suspect"):
         if full and "corrupt" not in (f["probe_status"], f["deep_status"]):
             # only reading the whole file showed it: samples would most likely miss it, so it's read again
             return _full_read_again(con, ctx, f, p, qid, o, outcomes)
-        fresh = checks.deep_check(ctx.cfg, f["path"], p["duration"], p["info"], True)
+        fresh = checks.deep_check(ctx.cfg, f["path"], p["duration"], p["info"], True, *([bad_at] if bad_at else []))
     if fresh["status"] == "corrupt" and fresh.get("basis") == "errors":
-        n = checks.confirm_errors(ctx.cfg, f["path"], p["duration"], p["info"]["video_index"], info=p["info"])
+        n = checks.confirm_errors(ctx.cfg, f["path"], p["duration"], p["info"]["video_index"], info=p["info"],
+                                  at=bad_at)
         if n is not None and n >= ctx.cfg["thresholds"]["deep_errors_suspect"]:
             log.info("fresh check and a plain CPU decode (%d errors) confirm the damage: %s", n, f["path"])
             return _same_after_check(f, qid, o, outcomes)

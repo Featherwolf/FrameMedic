@@ -18,7 +18,8 @@
 - A good `.ts` or `.m2ts` recording with keyframes far apart is no longer called corrupt.
 - Room a program left free inside a good file is no longer taken for missing data. Files called damaged for zero
   bytes are checked again at the next full scan.
-- Damage only reading the whole file showed is confirmed by reading it all again before a file is replaced. Before, such a file could be checked again every scan and never replaced.
+- Damage is checked again where it was found before a file is replaced. If only reading the whole file showed it, the
+  whole file is read again. Before, such a file could be checked again every scan and never replaced.
 
 **More thorough**
 - A missing ending is found even when only a few seconds are gone, in MKV and MP4 files that record their size.

@@ -192,6 +192,45 @@ class TestMissingEnding(_Files):
             self.assertEqual(checks.full_read(self.cfg, path, 1200.0, INFO)["status"], "corrupt")
 
 
+class TestConfirmingWhereItWasFound(_Files):
+    def deep(self, errors_at, **kw):
+        """A deep check of a file whose picture has errors only around one time."""
+        opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
+        self.asked = []
+
+        def decode(cfg, p, start, length, vidx, **k):
+            self.asked.append(start)
+            n = 40 if start <= errors_at < start + length else 0
+            return {"start": start, "frames": int(24 * length), "errors": n, "video": n, "audio": 0, "resync": 0,
+                    "sample": ["[h264] error while decoding MB 1 1"] * min(n, 3), "rc": 0, "timeout": False,
+                    "flooded": False, "primed": False, "setup_missing": False, "setup_lines": 0, "open": "",
+                    "detect": None}
+        with mock.patch.object(checks, "open_report", return_value=opened), \
+                mock.patch.object(checks, "decode_segment", decode):
+            return checks.deep_check(self.cfg, self.write(media(MB)), 3600.0, dict(INFO), True, **kw)
+
+    def test_the_place_is_kept_and_looked_at_again(self):
+        with mock.patch.object(checks.random, "uniform", lambda a, b: a):
+            first = self.deep(0.5)
+            self.assertEqual((first["status"], first["bad_at"]), ("corrupt", [0.0]))
+            self.assertEqual(self.deep(1000.5)["bad_at"], [])
+            again = self.deep(1000.5, at=[1000.0])
+        self.assertEqual((again["status"], again["bad_at"]), ("corrupt", [1000.0]))
+
+    def test_the_second_decode_looks_there_as_well(self):
+        cmds = []
+
+        def tool(cmd, *a, **k):
+            cmds.append(cmd)
+            return 0, "", ("[h264 @ 0] error while decoding MB 1 1\n" * 40 if "1000.00" in cmd else ""), False
+        opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
+        with mock.patch.object(checks, "run_tool", tool), mock.patch.object(checks, "open_report", return_value=opened):
+            self.assertEqual(checks.confirm_errors(self.cfg, "x.mkv", 3600.0, 0, info=INFO), 0)
+            self.assertEqual(checks.confirm_errors(self.cfg, "x.mkv", 3600.0, 0, info=INFO, at=[1000.0]), 40)
+            self.assertEqual(checks.confirm_errors(self.cfg, "x.mkv", 3600.0, 0, info=INFO, at=[2000.0]), 0)
+        self.assertTrue(all("repeat+error" in c for c in cmds))     # (a repeated message counts each time)
+
+
 class TestJumpsBetweenKeyframes(_Files):
     """A recording (.ts) has no index: a jump can land between two keyframes, and nothing decodes until the next."""
 

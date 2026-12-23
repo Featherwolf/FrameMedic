@@ -71,6 +71,7 @@ _MIGRATIONS = {
               ("local_deep_proof", "TEXT"),      # written by the check itself (0.3.0-beta.15 on)
               ("tdarr_note", "TEXT"),            # which Tdarr flow transcoded a broken file, and when (0.4.0)
               ("changed_at", "REAL"),            # when a listing found it new or changed at its path (0.4.1)
+              ("deep_bad", "TEXT"),              # where in the file the deep check found damage: [seconds] (0.4.2)
               ("hash_seen", "TEXT"),             # the other checksum found, when it changed (0.4.2)
               # why the whole file couldn't be read for its checksum, and when: tried again later (0.4.2)
               ("hash_error", "TEXT"), ("hash_error_at", "REAL"),
