@@ -187,5 +187,100 @@ class TestNothingMovesOnAReadError(_Rules):
         self.assertEqual(self.arr.writes, [])
 
 
+class TestRestoredFilesStay(_Rules):
+    def setUp(self):
+        super().setUp()
+        self.ctx.arrs["c1"].rescan = lambda parent_id: None
+        self.confirm(CORRUPT)
+
+    def replace_and_restore(self):
+        out = self.plan()
+        self.assertIn(out[0]["outcome"], ("replaced", "held"), out[0])
+        self.assertFalse(os.path.exists(out[0]["path"]))
+        engine.restore_action(self.con, self.ctx,
+                              self.con.execute("SELECT id FROM actions WHERE pkey=? AND status != 'restored'",
+                                               (key_of(out[0]["path"]),)).fetchone()[0])
+        return out[0]["path"]
+
+    def found_corrupt_again(self, path):
+        """The next listing and check of the restored file, long enough ago to be replaced."""
+        engine.sync_inventory(self.con, self.ctx)
+        self.con.execute("UPDATE files SET probe_status='ok', probe_at=?, deep_status='corrupt', deep_at=?, "
+                         "deep_detail='decode errors', changed_at=NULL WHERE pkey=?", (now(), now(), key_of(path)))
+        self.con.execute("DELETE FROM files WHERE pkey != ?", (key_of(path),))
+        store.refresh_verdict(self.con, key_of(path))
+        self.con.commit()
+
+    def test_not_replaced_again_until_you_mark_it(self):
+        path = self.replace_and_restore()
+        self.found_corrupt_again(path)
+        self.arr.writes.clear()
+        for act in (True, False):
+            out = engine.plan_replacements(self.con, self.ctx, act=act, limit=5)
+            self.assertEqual([o["outcome"] for o in out], ["skipped"], out)
+            self.assertIn("restored", out[0]["note"])
+        self.assertTrue(os.path.exists(path))
+        self.assertEqual(self.arr.writes, [])
+        store.set_override(self.con, key_of(path), "replace")
+        self.assertEqual(self.plan()[0]["outcome"], "replaced")
+
+    def test_a_renamed_restored_file_is_still_left_alone(self):
+        path = self.replace_and_restore()
+        new = path[:-4] + ".renamed.mkv"
+        os.rename(path, new)
+        self.files[self.files.index(path)] = new
+        self.found_corrupt_again(new)
+        self.assertEqual([o["outcome"] for o in self.plan(5)], ["skipped"])
+        self.assertTrue(os.path.exists(new))
+
+    def test_another_file_at_that_path_is_replaced_as_usual(self):
+        path = self.replace_and_restore()
+        old = time.time() - 60 * 86400
+        with open(path, "wb") as f:
+            f.write(os.urandom(5000))
+        os.utime(path, (old, old))
+        self.found_corrupt_again(path)
+        self.assertEqual(self.plan(5)[0]["outcome"], "replaced")
+
+    def test_an_imported_restore_protects_nothing(self):
+        path = self.files[0]
+        self.con.execute("INSERT INTO actions(pkey,path,status,quarantine_qid,imported,created,updated) "
+                         "VALUES(?,?,'restored',?,1,1,1)", (key_of(path), path, quick_id(path)))
+        self.found_corrupt_again(path)
+        self.assertEqual(self.plan(5)[0]["outcome"], "replaced")
+
+    def test_restoring_withdraws_an_older_replace_mark(self):
+        """After a delete Sonarr/Radarr never confirmed, the file's row (and your mark) is still there."""
+        path = self.files[0]
+        store.set_override(self.con, key_of(path), "replace")
+        self.con.execute("DELETE FROM files WHERE pkey != ?", (key_of(path),))
+        self.con.commit()
+        self.arr.delete_file = mock.Mock(side_effect=engine.ApiError("timed out"))
+        with mock.patch.object(engine, "_record_still_there", return_value=True):
+            self.plan(5)
+        a = self.con.execute("SELECT * FROM actions").fetchone()
+        self.assertEqual(a["status"], "needs_attention")
+        engine.restore_action(self.con, self.ctx, a["id"])
+        self.assertEqual([r[0] for r in self.con.execute("SELECT user_override FROM files")], [None])
+
+    def test_held_files_too(self):
+        """Folders without Sonarr/Radarr, with "quarantine it" chosen."""
+        self.ctx.cfg["replace"]["without_arr"] = "quarantine"
+        with mock.patch.object(settings, "connected", return_value=False):
+            path = self.replace_and_restore()
+            self.found_corrupt_again(path)
+            self.assertEqual([o["outcome"] for o in self.plan(5)], ["skipped"])
+        self.assertTrue(os.path.exists(path))
+
+
+class TestRestoreSaysSo(unittest.TestCase):
+    def test_the_confirmation_mentions_it(self):
+        from framemedic.gui import page_replacements
+        page = types.SimpleNamespace(_q_ids=lambda: [1])
+        with mock.patch.object(page_replacements, "confirm", return_value=False) as c:
+            page_replacements.ReplacementsPage.restore(page)
+        self.assertIn("won't be replaced again", c.call_args[0][2])
+
+
 if __name__ == "__main__":
     unittest.main()

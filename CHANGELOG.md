@@ -11,6 +11,7 @@
   next run* and the other actions could go to a different file.
 - A drive or network error while a file is checked no longer counts as damage: before a file is called corrupt
   because it won't decode, FrameMedic makes sure all of it can be read.
+- A file you restore from quarantine isn't replaced again unless you mark it *Replace on next run*.
 
 **Fixed**
 - A replacement you picked yourself is followed. If a download times out and you grab one later, or you swap the

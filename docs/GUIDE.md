@@ -18,7 +18,7 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   reported, never a reason to replace.
 - **Quarantine, not delete.** A bad file is moved to quarantine before Sonarr/Radarr are asked to drop
   it, and Sonarr/Radarr only delete a record whose file is already safe in quarantine. Restore it with
-  one click. A quarantined original is deleted only after its replacement arrived, passed a check made
+  one click; it isn't replaced again unless you mark it *Replace on next run*. A quarantined original is deleted only after its replacement arrived, passed a check made
   after it arrived, and the quarantine period (14 days by default) has passed since then; never while
   the safety brake is on, and only while the replacement is still there and good. It's deleted by the first
   Auto-replace scan after that (Report only and new-download checks never delete). The **Deleted** column on

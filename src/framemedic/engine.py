@@ -2665,6 +2665,9 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     awaiting = {key_of(r[0]) for r in con.execute("SELECT new_path FROM actions WHERE status='replaced' "
                                                    "AND new_path IS NOT NULL")}
     cands = [r for r in cands if r["pkey"] not in awaiting or r["user_override"] == "replace"]
+    # files you restored from quarantine, by content (so also after a rename): only your own mark replaces them again
+    restored = {r[0] for r in con.execute("SELECT quarantine_qid FROM actions WHERE status='restored' AND "
+                                          "imported IS NULL AND quarantine_qid IS NOT NULL")}
     stamp = dt.date.today().isoformat()
     outcomes: list[dict] = []
     done = 0
@@ -2699,6 +2702,10 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             outcomes.append({**o, "outcome": "skipped", "note": "Tdarr is working on it; replaced once it's done"})
             continue
         if not _unchanged(f, o, outcomes):
+            continue
+        if restored and f["user_override"] != "replace" and quick_id(f["path"]) in restored:
+            outcomes.append({**o, "outcome": "skipped", "note": "you restored this file from quarantine, so it's "
+                                                                "replaced only if you mark it: Replace on next run"})
             continue
         if not settings_mod.connected(conn):
             if act and rc.get("without_arr") == "quarantine":
@@ -3876,6 +3883,12 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
         _remove_sidecar(q, a)
         con.execute("UPDATE actions SET status='restored', delete_requested=NULL, updated=?, "
                     "note=COALESCE(note,'')||'; restored by user' WHERE id=?", (now(), a["id"]))
+        # an earlier "Replace on next run" for this file is withdrawn (its row can still be there when the delete
+        # was never confirmed; a renamed file's row carries its mark along). Not one for another file now there
+        if dest == orig or not os.path.exists(orig):
+            r = con.execute("SELECT user_override FROM files WHERE pkey=?", (a["pkey"],)).fetchone()
+            if r and r["user_override"] == "replace":
+                store.set_override(con, a["pkey"], None)
         con.commit()
         log.info("RESTORED %s -> %s", q, dest)
     finally:

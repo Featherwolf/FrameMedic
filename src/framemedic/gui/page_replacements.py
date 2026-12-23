@@ -471,7 +471,8 @@ class ReplacementsPage(QWidget):
             return
         if not confirm(self, "Restore from quarantine",
                        f"Move {len(ids)} quarantined file(s) back to their original folder? If a replacement already "
-                       "arrived, the restored copy is saved next to it with '.restored' in its name."):
+                       "arrived, the restored copy is saved next to it with '.restored' in its name.\n\nRestored "
+                       "files won't be replaced again unless you mark them: Files > Replace on next run."):
             return
         con, ctx = self.get_con(), self.get_ctx()
         msgs = []
