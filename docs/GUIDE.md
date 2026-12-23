@@ -38,7 +38,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   - Nothing that's already downloading is touched.
   - A safety brake pauses replacements and automatic deletions if one scan suddenly finds lots of new problems
     (usually a drive issue), or many files fail the same way (a damaged batch of files, or a checking problem:
-    look at a few), and replacements pause while a disk reports it's failing. What scans cut short or run in
+    look at a few), and replacements pause while a disk reports it's failing (also one that isn't connected any
+    more, until you choose *Forget this disk*). What scans cut short or run in
     Report only found is counted too, before Auto-replace acts on it. Both thresholds are in Settings >
     Replacement > Safety brake (the brake's notice on the Dashboard has a **Brake settings** button that goes
     there), where you can also switch the brake off (not recommended; the dashboard says so while it's off).

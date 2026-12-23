@@ -30,8 +30,8 @@
 **Drive health**
 - **Drives** lists the worst drive first, with what to do about it, which library folders are on it and when SMART was
   last read. A drive only Windows' basic check has looked at is grey (*Basic check only*) instead of green.
-- What SMART found stays until SMART reads that value again. Before, a check without administrator rights put a
-  failing or worn drive back to "healthy".
+- What SMART found stays until SMART reads that value again. Before, a check without administrator rights put a drive
+  with a warning back to "healthy".
 - Failed self-tests, errors a drive couldn't correct, many unreadable sectors and values below the maker's limit now
   count. An old count of cable errors doesn't any more: only one that's rising does.
 - Each drive is listed once, by its own serial, and what was found follows it when Windows gives it another number.
