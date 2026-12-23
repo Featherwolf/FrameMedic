@@ -35,7 +35,7 @@ class TestFingerprint(unittest.TestCase):
         _write(p, data)
         r = checks.fingerprint(p, chunk=1024 * 1024)
         self.assertEqual(r["hash"], hashlib.sha256(data).hexdigest())
-        self.assertEqual(r["zero_mib"], 2)
+        self.assertEqual(r["zeros"], [(3 * 1024 * 1024, 2 * 1024 * 1024)])
         self.assertEqual(r["size"], len(data))
 
     def test_abort(self):

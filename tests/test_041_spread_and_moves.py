@@ -60,7 +60,7 @@ class TestInAScan(_HomeCase):
         self.read = []
         self._fp = checks.fingerprint
         checks.fingerprint = lambda path, chunk=0, background=True: (
-            self.read.append(path), {"hash": "ab" * 32, "zero_mib": 0, "size": os.path.getsize(path)})[1]
+            self.read.append(path), {"hash": "ab" * 32, "zeros": [], "size": os.path.getsize(path)})[1]
         self.addCleanup(setattr, checks, "fingerprint", self._fp)
         checks.probe = fake_probe
 

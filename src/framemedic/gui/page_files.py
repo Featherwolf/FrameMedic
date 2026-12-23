@@ -292,8 +292,8 @@ class FilesPage(QWidget):
         q = self.search.text().strip()
         if q:
             where.append("(path LIKE ? OR probe_detail LIKE ? OR deep_detail LIKE ? OR plex_flag LIKE ? "
-                         "OR hash_detail LIKE ?)")
-            params += [f"%{q}%"] * 5
+                         "OR hash_detail LIKE ? OR hash_error LIKE ?)")
+            params += [f"%{q}%"] * 6
         sql = f"SELECT *, {store.RESTORED_SQL} AS restored FROM files" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY mtime DESC LIMIT 50000"
         open_acts = {a["pkey"]: ("imported_pause" if a["imported"] and a["status"] == "needs_attention"
                                  else a["status"]) for a in con.execute(

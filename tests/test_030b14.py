@@ -88,7 +88,7 @@ class TestTheCheckIsOfTheWholeFileAfterItArrived(_Home):
 
     def test_arrival_starts_a_new_checksum_baseline(self):
         src = open(engine.__file__, encoding="utf-8").read()
-        self.assertIn("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL WHERE pkey=?", src)
+        self.assertIn("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL, ", src)
 
 
 class TestOneStepOrNothing(_Home):

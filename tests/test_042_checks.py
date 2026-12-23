@@ -1,9 +1,14 @@
-"""0.4.2: which files are checked, and what the checks make of them."""
+"""0.4.2: zeros that belong to a file's layout aren't damage, smaller gaps and missing endings are found, damage is
+confirmed where it was found, and a checksum that couldn't be read isn't passed over in silence."""
+import json
 import os
 import random
+import struct
 import sys
+import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
@@ -11,15 +16,180 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
 
-from framemedic import engine  # noqa: E402
-from framemedic.util import now  # noqa: E402
+from framemedic import checks, engine, reports, settings, store  # noqa: E402
+from framemedic.util import key_of, now  # noqa: E402
 from test_replace_rules import _Rules  # noqa: E402
 
-MB = 1 << 20
+KB, MB = 1 << 10, 1 << 20
 OK = {"status": "ok", "detail": "", "errors": 0}
+INFO = {"video_index": 0, "fps": 24.0, "video": ["h264 1280x720"], "audio": ["aac 2ch"], "container": "matroska,webm"}
+
 
 def media(n, seed=1):
     return random.Random(seed).randbytes(n).replace(b"\0", b"\1")
+
+
+def el(ident: str, body: bytes, unknown=False) -> bytes:
+    """A Matroska element (its size in 8 bytes, as muxers write big ones)."""
+    size = b"\x01" + (b"\xff" * 7 if unknown else len(body).to_bytes(7, "big"))
+    return bytes.fromhex(ident) + size + body
+
+
+def mkv(*parts, unknown=False) -> bytes:
+    return el("1A45DFA3", b"\x42\x82\x88matroska") + el("18538067", b"".join(parts), unknown)
+
+
+def cluster(body):
+    return el("1F43B675", body)
+
+
+def void(n):
+    return el("EC", bytes(n))
+
+
+def box(kind: bytes, body: bytes, large=False) -> bytes:
+    if large:
+        return struct.pack(">I4sQ", 1, kind, len(body) + 16) + body
+    return struct.pack(">I4s", len(body) + 8, kind) + body
+
+
+FTYP = box(b"ftyp", b"isom\0\0\2\0isomiso2")
+
+
+class _Files(unittest.TestCase):
+    def setUp(self):
+        self.cfg = engine.Context(settings.load()).cfg
+        self.dir = tempfile.mkdtemp()
+
+    def write(self, data, name="film.mkv"):
+        p = os.path.join(self.dir, name)
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
+
+    def read(self, data, info=None, name="film.mkv"):
+        return checks.full_read(self.cfg, self.write(data, name), 1200.0, info or INFO)
+
+
+class TestZerosInTheWholeFile(_Files):
+    def test_room_a_program_left_free_is_not_damage(self):
+        good = {"a mkv void": mkv(void(5 * MB + 500), cluster(media(MB)), cluster(media(MB, 2))),
+                "a void at the end": mkv(cluster(media(MB)), void(3 * MB)),
+                "a mp4 free box": FTYP + box(b"free", bytes(5 * MB)) + box(b"mdat", media(MB)),
+                "a mp4 skip box": FTYP + box(b"moov", media(5000)) + box(b"mdat", media(MB)) +
+                box(b"skip", bytes(3 * MB)),
+                "tables of zeros in the header": FTYP + box(b"moov", box(b"sdtp", bytes(300 * KB))) +
+                box(b"mdat", media(MB), large=True)}
+        for what, data in good.items():
+            with self.subTest(what):
+                r = self.read(data)
+                self.assertEqual((r["status"], r["detail"]), ("ok", ""))
+                self.assertEqual(checks.zero_blocks_sampled(self.write(data))["zero"], 0)
+
+    def test_missing_data_is_still_found(self):
+        hole = media(MB) + bytes(3 * MB) + media(MB, 2)
+        bad = {"in a cluster": mkv(void(5 * MB), cluster(hole)),
+               "over the start of a cluster": mkv(cluster(media(MB)), bytes(3 * MB), cluster(media(MB))),
+               "after a cluster of unknown size": mkv(el("1F43B675", hole, unknown=True), unknown=True),
+               "in mdat": FTYP + box(b"free", bytes(MB)) + box(b"mdat", hole),
+               "in a file of another kind": b"RIFF" + hole}
+        for what, data in bad.items():
+            with self.subTest(what):
+                r = self.read(data)
+                self.assertEqual(r["status"], "corrupt", r)
+                self.assertIn("3 MiB of the file are zero bytes", r["detail"])
+                self.assertGreaterEqual(checks.zero_blocks_sampled(self.write(data))["zero"], 2)
+
+    def test_a_gap_of_one_missing_article_makes_a_file_suspect(self):
+        for size in (200 * KB, 700 * KB, 1900 * KB):
+            for at in (MB, MB + 12345, 3 * MB + 777):          # wherever it starts
+                with self.subTest(size=size, at=at):
+                    r = self.read(mkv(cluster(media(at) + bytes(size) + media(3 * MB, 2))))
+                    self.assertEqual(r["status"], "suspect", r)
+                    self.assertIn("zero bytes", r["detail"])
+
+    def test_several_gaps_add_up(self):
+        r = self.read(mkv(cluster(b"".join(media(MB, i) + bytes(700 * KB) for i in range(4)) + media(MB))))
+        self.assertEqual(r["status"], "corrupt")
+        self.assertIn("in 4 places", r["detail"])
+
+    def test_a_few_zeros_are_nothing(self):
+        self.assertEqual(self.read(mkv(cluster(media(MB) + bytes(60 * KB) + media(MB))))["status"], "ok")
+
+    def test_silence_in_uncompressed_sound(self):
+        data = FTYP + box(b"mdat", b"".join(media(300 * KB, i) + bytes(700 * KB) for i in range(8)))
+        pcm = {**INFO, "audio": ["pcm_s24le 6ch"], "container": "mov,mp4,m4a,3gp,3g2,mj2"}
+        self.assertEqual(self.read(data, pcm)["status"], "ok")
+        self.assertEqual(self.read(data)["status"], "corrupt")
+        whole = FTYP + box(b"mdat", media(MB) + bytes(4 * MB) + media(MB))
+        self.assertEqual(self.read(whole, pcm)["status"], "corrupt")
+
+    def test_a_read_error_says_where_and_is_never_damage(self):
+        class Fails:
+            def __init__(self, f):
+                self.f, self.n = f, 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self.f.close()
+
+            def read(self, n):
+                self.n += 1
+                if self.n > 2:
+                    raise OSError(23, "Data error (cyclic redundancy check)")
+                return self.f.read(n)
+        path = self.write(media(12 * MB))
+        with mock.patch.object(checks, "open", lambda p, *a, **k: Fails(open(p, *a, **k)), create=True):
+            r = checks.full_read(self.cfg, path, 1200.0, INFO)
+        self.assertEqual(r["status"], "error")
+        self.assertNotIn("hash", r)
+        self.assertIn("cyclic redundancy check", r["detail"])
+        self.assertIn("near 8 MB", r["detail"])
+
+
+class TestMissingEnding(_Files):
+    def quick(self, data, last, name="film.mkv", duration=1200.0):
+        path = self.write(data, name)
+        out = json.dumps({"format": {"format_name": "matroska,webm", "duration": str(duration), "size": str(len(data))},
+                          "streams": [{"index": 0, "codec_type": "video", "codec_name": "h264", "width": 1280,
+                                       "height": 720, "avg_frame_rate": "24/1"},
+                                      {"index": 1, "codec_type": "audio", "codec_name": "aac", "channels": 2}]})
+        with mock.patch.object(checks, "run_tool", return_value=(0, out, "", False)), \
+                mock.patch.object(checks, "_last_packets", return_value=last):
+            return checks.probe(self.cfg, path)
+
+    def test_a_file_shorter_than_it_says(self):
+        whole = {"mkv": mkv(cluster(media(4 * MB)), cluster(media(4 * MB, 2))),
+                 "mp4": FTYP + box(b"moov", media(9000)) + box(b"mdat", media(8 * MB))}
+        for what, data in whole.items():
+            with self.subTest(what):
+                self.assertEqual(self.quick(data, None)["status"], "ok")            # (nothing missing: not even asked)
+                r = self.quick(data[:-2 * MB], {0: 1170.0, 1: 1171.0})
+                self.assertEqual(r["status"], "corrupt", r)
+                self.assertIn("2.0 MB", r["detail"])
+                self.assertIn("19.5 of 20.0 min", r["detail"])
+                self.assertEqual(self.quick(data[:-200 * KB], {0: 1190.0, 1: 1190.0})["status"], "suspect")
+
+    def test_only_an_index_missing_is_not_corrupt(self):
+        data = mkv(cluster(media(6 * MB)), el("1C53BB6B", media(2 * MB)))
+        r = self.quick(data[:-2 * MB], {0: 1199.5, 1: 1199.9})
+        self.assertEqual(r["status"], "suspect")
+
+    def test_an_end_that_cant_be_read_is_tried_again(self):
+        self.assertEqual(self.quick(mkv(cluster(media(4 * MB)))[:-2 * MB], None)["status"], "error")
+
+    def test_files_that_dont_say_their_size(self):
+        for data in (mkv(cluster(media(MB)), unknown=True), FTYP + struct.pack(">I4s", 0, b"mdat") + media(MB),
+                     FTYP + box(b"mdat", media(MB)) + media(5000), b"RIFF" + media(MB)):
+            self.assertEqual(self.quick(data, {0: 1.0})["status"], "ok")
+
+    def test_the_deep_check_and_the_checksum_see_it_too(self):
+        path = self.write(mkv(cluster(media(6 * MB)))[:-2 * MB])
+        with mock.patch.object(checks, "_last_packets", return_value={0: 1170.0}):
+            self.assertEqual(checks.deep_check(self.cfg, path, 1200.0, dict(INFO), True)["status"], "corrupt")
+            self.assertEqual(checks.full_read(self.cfg, path, 1200.0, INFO)["status"], "corrupt")
 
 
 class _Scan(_Rules):
@@ -47,6 +217,119 @@ class _Scan(_Rules):
 
     def row(self):
         return self.con.execute("SELECT * FROM files").fetchone()
+
+
+class TestDamageOnlyTheFullReadFinds(_Scan):
+    HOLE = media(6 * MB) + bytes(3 * MB) + media(3 * MB)
+
+    def test_it_is_confirmed_by_reading_it_again(self):
+        self.put(self.HOLE)
+        self.scan()
+        self.assertEqual((self.row()["verdict"], self.row()["hash_status"]), ("corrupt", "corrupt"))
+        self.arr.files = self.files
+        out = self.plan()
+        self.assertEqual(out[0]["outcome"], "replaced", out)
+
+    def test_it_is_not_replaced_when_the_second_read_is_fine(self):
+        self.put(media(12 * MB))
+        self.con.execute("UPDATE files SET probe_status='ok', deep_status='ok', hash_status='corrupt', "
+                         "hash_detail='3 MiB of the file are zero bytes', verdict='corrupt'")
+        self.con.commit()
+        self.assertEqual(self.plan()[0]["outcome"], "skipped")
+        self.assertEqual(self.arr.writes, [])
+        self.assertTrue(os.path.exists(self.path))
+
+    def test_a_changed_checksum_has_to_be_the_same_again(self):
+        self.put(media(3 * MB))
+        self.scan()
+        self.ctx.cfg["fingerprint"]["changed_verdict"] = "corrupt"
+        st = os.stat(self.path)
+        with open(self.path, "r+b") as f:
+            f.seek(MB)
+            f.write(b"\xff\xff\xff")
+        os.utime(self.path, (st.st_atime, st.st_mtime))
+        self.con.execute("UPDATE files SET hash_at=1")
+        self.con.commit()
+        self.assertEqual(self.scan()["bitrot"], 1)
+        self.assertEqual(self.row()["verdict"], "corrupt")
+        seen = self.row()["hash_seen"]
+        self.con.execute("UPDATE files SET hash_seen='something else'")
+        self.con.commit()
+        self.assertEqual(self.plan()[0]["outcome"], "skipped")
+        self.con.execute("UPDATE files SET hash_seen=?, queued=NULL", (seen,))
+        self.con.commit()
+        self.assertEqual(self.plan()[0]["outcome"], "replaced")
+
+
+class TestChecksumResults(_Scan):
+    def test_a_file_that_cant_be_read_is_shown_and_tried_again(self):
+        self.put(media(3 * MB))
+        broken = OSError(23, "Data error (cyclic redundancy check)")
+        with mock.patch.object(checks, "fingerprint", side_effect=broken):
+            with self.assertLogs(engine.log, "WARNING") as logs:
+                self.scan()
+        r = self.row()
+        self.assertEqual((r["verdict"], r["hash_status"], r["hash"]), ("suspect", None, None))
+        self.assertIn("cyclic redundancy check", reports.problem_text(r))
+        self.assertIn("cyclic redundancy check", " ".join(logs.output))
+        with mock.patch.object(checks, "fingerprint") as again:
+            self.scan()
+            again.assert_not_called()                          # (not every scan of the same night)
+        self.con.execute("UPDATE files SET hash_error_at=hash_error_at-7*3600")
+        self.con.commit()
+        self.scan()
+        r = self.row()
+        self.assertEqual((r["verdict"], r["hash_status"], r["hash_error"]), ("ok", "ok", None))
+
+    def test_a_checksum_due_again_that_cant_be_read(self):
+        self.put(media(3 * MB))
+        self.scan()
+        first = self.row()["hash"]
+        self.con.execute("UPDATE files SET hash_at=1")
+        self.con.commit()
+        with mock.patch.object(checks, "fingerprint", side_effect=OSError(21, "The device is not ready")):
+            self.scan()
+        r = self.row()
+        self.assertEqual((r["verdict"], r["hash"], r["hash_at"]), ("suspect", first, 1))      # (the baseline stays)
+        self.con.execute("UPDATE files SET hash_error_at=1")
+        self.con.commit()
+        self.scan()
+        self.assertEqual((self.row()["verdict"], self.row()["hash_error"]), ("ok", None))
+
+    def test_a_file_edited_after_the_listing_is_not_bitrot(self):
+        self.put(media(3 * MB))
+        self.scan()
+        with open(self.path, "r+b") as f:                       # (same size, a newer date)
+            f.write(b"\xff\xff\xff")
+        self.con.execute("UPDATE files SET hash_at=1")
+        self.con.commit()
+        self.assertEqual(self.scan()["bitrot"], 0)
+        self.assertEqual(self.row()["verdict"], "ok")
+        engine.sync_inventory(self.con, self.ctx)
+        self.assertIsNone(self.row()["verdict"])                # the next listing has it checked again
+
+    def test_a_gap_stays_suspect_after_a_recheck(self):
+        self.put(media(2 * MB) + bytes(MB + 100 * KB) + media(MB))
+        self.scan()
+        self.assertEqual(self.row()["verdict"], "suspect")
+        store.queue_recheck(self.con, [key_of(self.path)])
+        store.start_queued_rechecks(self.con)
+        self.scan()
+        self.assertEqual((self.row()["deep_status"], self.row()["verdict"]), ("ok", "suspect"))
+
+    def test_results_from_before_are_judged_again(self):
+        self.put(media(3 * MB))
+        self.con.execute("UPDATE files SET probe_status='ok', deep_status='ok', hash_status='corrupt', "
+                         "hash_detail='5 MiB of the file are zero bytes (unwritten data: ...)', verdict='corrupt'")
+        self.con.execute("PRAGMA user_version=16")
+        self.con.commit()
+        con = store.connect()
+        self.addCleanup(con.close)
+        self.assertEqual(con.execute("SELECT queued FROM files").fetchone()[0], "recheck")
+        con.execute("UPDATE files SET queued=NULL")
+        con.commit()
+        store.connect().close()                                 # (once only)
+        self.assertIsNone(con.execute("SELECT queued FROM files").fetchone()[0])
 
 
 class TestADateInTheFuture(_Scan):

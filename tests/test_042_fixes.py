@@ -61,7 +61,7 @@ class TestCheckStage(_HomeCase):
 
 
 def _fake_fp(path, chunk=4 * 1024 * 1024, background=True):
-    return {"hash": "ab" * 32, "zero_mib": 0, "size": os.path.getsize(path)}
+    return {"hash": "ab" * 32, "zeros": [], "size": os.path.getsize(path)}
 
 
 class TestStagesSeenInRealRuns(_HomeCase):

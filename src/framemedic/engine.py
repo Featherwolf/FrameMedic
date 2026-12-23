@@ -338,7 +338,8 @@ def sync_inventory(con, ctx: Context) -> dict:
                            probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
                            deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
                            user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
-                           hash_detail=NULL, meta_status=NULL, meta_detail=NULL, tdarr_note=NULL, changed_at=?
+                           hash_detail=NULL, hash_error=NULL, hash_error_at=NULL, meta_status=NULL, meta_detail=NULL,
+                           tdarr_note=NULL, changed_at=?
                            WHERE pkey=?""",
                         (path, root, size, mtime, ts, ts, k))
             changed += 1
@@ -876,18 +877,22 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         ok_share.update(keys)
         return keys
 
+    # (one that couldn't be read is tried again after 6 hours, like the other checks)
+    readable_again = f"(hash_error_at IS NULL OR hash_error_at < {now() - 6 * 3600})"
+
     def hash_queue(new_only: bool) -> list[str]:
         if not fp_on:
             return []
         extra = (f" AND ({NEW_SQL} OR {followed_sql})", (newcut, *followed)) if new_only else ("", ())
-        return q("SELECT pkey FROM files WHERE verdict='ok' AND hash IS NULL AND hash_status IS NULL" + extra[0],
-                 extra[1])
+        return q("SELECT pkey FROM files WHERE (verdict='ok' OR (verdict='suspect' AND hash_error IS NOT NULL)) "
+                 f"AND hash IS NULL AND hash_status IS NULL AND {readable_again}" + extra[0], extra[1])
 
     def verify_queue() -> list[str]:
         if not fp_on or not fp.get("verify_days"):
             return []
-        rows = con.execute("SELECT pkey, hash_at, size FROM files WHERE hash IS NOT NULL AND hash_status='ok'"
-                           + s_where, s_params).fetchall()      # an even share of the library each day
+        rows = con.execute("SELECT pkey, hash_at, size FROM files WHERE hash IS NOT NULL AND hash_status='ok' "
+                           f"AND {readable_again}" + s_where, s_params).fetchall()
+        # an even share of the library each day
         return level_share([(r[0], r[1] or 0, float(r[2] or 0)) for r in rows], verify_period, now(),
                            _done_recently(con, "bytes_verified"))
 
@@ -931,8 +936,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         """The check, and for what may be damaged whether it's a file you restored (its own fingerprint says).
         checksum: the file's checksum from before, if any (one that finds zeros or a change has no status yet)."""
         res = check(path, *a, **kw)
-        if restored and (res.get("status") == "corrupt" or res.get("zero_mib", 0) >= 2
-                         or (checksum and "hash" in res and res["hash"] != checksum)):
+        if restored and (res.get("status") == "corrupt" or (checksum and "hash" in res and res["hash"] != checksum)):
             res["restored"] = quick_id(path) in restored
         return res
     workers = max(1, int(cfg["schedule"]["workers"]))
@@ -977,7 +981,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     if task == "probe":
                         fut = pool.submit(checked, functools.partial(checks.probe, cfg), r["path"], None)
                     elif task in ("hash", "verify"):
-                        fut = pool.submit(checked, checks.fingerprint, r["path"], r["hash"],
+                        fut = pool.submit(checked, functools.partial(checks.full_read, cfg), r["path"], r["hash"],
+                                          r["duration"] or 0, json.loads(r["info"] or "{}"),
                                           background=not in_active_hours())
                     else:
                         fut = pool.submit(checked, functools.partial(_deep_check_of_this_file, cfg), r["path"],
@@ -1030,7 +1035,11 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                             stats["bytes_verified"] += res.get("size", 0) or r["size"] or 0
                         stats["bitrot"] += res.get("bitrot", 0)
                     elif task in ("hash", "verify"):
-                        pass     # read error: try again next run
+                        # not read to the end: said on the file, never a verdict of damage, tried again later
+                        if os.path.exists(r["path"]):
+                            con.execute("UPDATE files SET hash_error=?, hash_error_at=? WHERE pkey=?",
+                                        (res["detail"], now(), k))
+                            log.warning("checksum not taken: %s: %s", r["path"], res["detail"])
                     elif task == "probe":
                         # an imported row that fails a quick check here has a result of its own (2): it's not
                         # queued again; only a deep check made here clears the mark completely
@@ -1042,7 +1051,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     else:
                         t_here = now()
                         seq = store.next_seq(con)
-                        con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, imported=NULL, "
+                        con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, "
+                                    "imported=NULL, "
                                     "local_deep_at=?, local_deep_qid=?, local_deep_seq=?, local_deep_proof=?, "
                                     "local_deep_fid=? WHERE pkey=?",
                                     (t_here, res["status"], res["detail"], res.get("errors"), t_here, res.get("qid"),
@@ -1087,25 +1097,23 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
 def _apply_fingerprint(con, r, res: dict, fp: dict) -> dict:
     """Record a checksum result: a new baseline, a successful re-verification, or a mismatch."""
     k = r["pkey"]
-    if res["zero_mib"] >= 2:
-        detail = f"{res['zero_mib']} MiB of the file are zero bytes (unwritten data: an incomplete download or copy)"
+    if res["size"] != r["size"] or res["changed_at"] is None or abs(res["changed_at"] - (r["mtime"] or 0)) > 1:
+        return {"status": "ok", "detail": ""}       # modified since the listing: the next one resets it
+    if r["hash_error"]:
+        con.execute("UPDATE files SET hash_error=NULL, hash_error_at=NULL WHERE pkey=?", (k,))
+    st, detail = res["status"], res["detail"]
+    if st == "corrupt":
         con.execute("UPDATE files SET hash_status='corrupt', hash_detail=?, hash_at=? WHERE pkey=?", (detail, now(), k))
         return {"status": "corrupt", "detail": detail}
-    if r["hash"] is None:
-        st = "suspect" if res["zero_mib"] == 1 else "ok"
-        detail = "1 MiB of the file is zero bytes" if st == "suspect" else None
+    if r["hash"] is None or res["hash"] == r["hash"]:
         con.execute("UPDATE files SET hash=?, hash_at=?, hash_status=?, hash_detail=? WHERE pkey=?",
-                    (res["hash"], now(), st, detail, k))
-        return {"status": st, "detail": detail or ""}
-    if res["size"] != r["size"]:
-        return {"status": "ok", "detail": ""}       # modified: the next inventory resets it
-    if res["hash"] == r["hash"]:
-        con.execute("UPDATE files SET hash_at=? WHERE pkey=?", (now(), k))
-        return {"status": "ok", "detail": ""}
+                    (res["hash"], now(), st, detail or None, k))
+        return {"status": st, "detail": detail}
     level = "corrupt" if fp.get("changed_verdict") == "corrupt" else "suspect"
     when = f" (last verified {fmt_ts(r['hash_at'])})" if r["hash_at"] else ""
     detail = (f"checksum changed{when} although the file wasn't modified: silent corruption (bitrot)")
-    con.execute("UPDATE files SET hash_status=?, hash_detail=? WHERE pkey=?", (level, detail, k))
+    con.execute("UPDATE files SET hash_status=?, hash_detail=?, hash_seen=? WHERE pkey=?",
+                (level, detail, res["hash"], k))
     log.error("BITROT %s: %s", r["path"], detail)
     return {"status": level, "detail": detail, "bitrot": 1}
 
@@ -1573,7 +1581,8 @@ def _arrive(con, a, p: str, note: str = "") -> None:
     # a check made before it was noticed doesn't count: queue one of its own; and a checksum taken of
     # whatever was at this path before belongs to that file, not this one: a new baseline is taken
     con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL", (now(), key_of(p)))
-    con.execute("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL WHERE pkey=?",
+    con.execute("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL, "
+                "hash_error=NULL, hash_error_at=NULL WHERE pkey=?",
                 (key_of(p),))
 
 
@@ -2034,7 +2043,8 @@ def _not_fine_any_more(con, a, good, fine: bool, why: str) -> bool:
         # another file took its place: it has to pass its own check, and the period starts again
         con.execute("UPDATE actions SET status='replaced', verified_at=NULL, verified_proof=NULL, arrived_at=?, "
                     "arrival_seq=?, updated=? WHERE id=?", (now(), store.next_seq(con), now(), a["id"]))
-        con.execute("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL WHERE pkey=?",
+        con.execute("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL, "
+                    "hash_error=NULL, hash_error_at=NULL WHERE pkey=?",
                     (key_of(good["new_path"] or ""),))
         con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
                     (now(), key_of(good["new_path"] or "")))
@@ -2964,7 +2974,12 @@ def _fresh_check(con, ctx, f, o, outcomes):
         return qid
     p = checks.probe(ctx.cfg, f["path"])
     fresh = p
+    keys = f.keys() if hasattr(f, "keys") else f
+    full = "hash_status" in keys and f["hash_status"] == "corrupt"
     if p["status"] in ("ok", "suspect"):
+        if full and "corrupt" not in (f["probe_status"], f["deep_status"]):
+            # only reading the whole file showed it: samples would most likely miss it, so it's read again
+            return _full_read_again(con, ctx, f, p, qid, o, outcomes)
         fresh = checks.deep_check(ctx.cfg, f["path"], p["duration"], p["info"], True)
     if fresh["status"] == "corrupt" and fresh.get("basis") == "errors":
         n = checks.confirm_errors(ctx.cfg, f["path"], p["duration"], p["info"]["video_index"], info=p["info"])
@@ -2976,12 +2991,31 @@ def _fresh_check(con, ctx, f, o, outcomes):
     elif fresh["status"] == "corrupt":
         log.info("fresh check confirms the damage before replacing: %s", f["path"])
         return _same_after_check(f, qid, o, outcomes)
+    if full and p["status"] in ("ok", "suspect"):
+        return _full_read_again(con, ctx, f, p, qid, o, outcomes)
+    return _not_confirmed(con, f, fresh["status"], o, outcomes)
+
+
+def _full_read_again(con, ctx, f, p, qid, o, outcomes):
+    """Damage a checksum's full read found: reading the whole file once more must find the same (unwritten data or
+    a missing end again, or the same changed checksum as before)."""
+    again = checks.full_read(ctx.cfg, f["path"], p["duration"], p["info"])
+    changed = bool(f["hash"] and "hash" in again and again["hash"] != f["hash"])
+    if again["status"] == "corrupt" or (
+            changed and "bitrot" in (f["hash_detail"] or "") and f["hash_seen"] in (None, again["hash"])
+            and (ctx.cfg.get("fingerprint") or {}).get("changed_verdict") == "corrupt"):
+        log.info("reading the whole file again confirms the damage before replacing: %s", f["path"])
+        return _same_after_check(f, qid, o, outcomes)
+    return _not_confirmed(con, f, again["status"], o, outcomes)
+
+
+def _not_confirmed(con, f, status, o, outcomes):
     con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=?", (now(), f["pkey"]))
     con.commit()
     outcomes.append({**o, "outcome": "skipped",
-                     "note": f"a fresh check didn't confirm the damage ({fresh['status']}); it gets a full "
+                     "note": f"a fresh check didn't confirm the damage ({status}); it gets a full "
                              "check again instead of being replaced"})
-    log.warning("NOT replaced, fresh check came back %s: %s", fresh["status"], f["path"])
+    log.warning("NOT replaced, fresh check came back %s: %s", status, f["path"])
     return False
 
 
@@ -4493,7 +4527,8 @@ def sync_paths(con, ctx, paths_: list[str]) -> list[str]:
                            probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
                            deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
                            user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
-                           hash_detail=NULL, meta_status=NULL, meta_detail=NULL, tdarr_note=NULL, changed_at=?
+                           hash_detail=NULL, hash_error=NULL, hash_error_at=NULL, meta_status=NULL, meta_detail=NULL,
+                           tdarr_note=NULL, changed_at=?
                            WHERE pkey=?""",
                         (p, root, st.st_size, st.st_mtime, ts, found, k))
         keys.append(k)

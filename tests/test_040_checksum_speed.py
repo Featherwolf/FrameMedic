@@ -27,7 +27,7 @@ class TestFingerprint(unittest.TestCase):
 
     def test_zero_blocks_are_still_counted(self):
         r = checks.fingerprint(self._file())
-        self.assertEqual((r["zero_mib"], r["size"]), (3, 4 * 1024 * 1024 + 5000))
+        self.assertEqual((r["zeros"], r["size"]), ([(1024 * 1024, 3 * 1024 * 1024)], 4 * 1024 * 1024 + 5000))
 
     def test_background_priority_only_when_asked(self):
         p = self._file()
@@ -113,7 +113,7 @@ class TestDiskPriority(unittest.TestCase):
 def fake_fp(seen):
     def fp(path, chunk=4 * 1024 * 1024, background=True):
         seen.append((path, background))
-        return {"hash": "ab" * 32, "zero_mib": 0, "size": os.path.getsize(path)}
+        return {"hash": "ab" * 32, "zeros": [], "size": os.path.getsize(path)}
     return fp
 
 

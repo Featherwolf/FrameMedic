@@ -21,8 +21,9 @@ import random
 import re
 import threading
 
-from . import paths, proc
+from . import layout, paths, proc
 from .proc import run_tool
+from .util import human_size
 
 # an audio decoder's own message, or (ffmpeg 7+) the message an audio input stream adds about it:
 # "[aist#0:1/ac3 @ ...] [dec:ac3 @ ...] Error submitting packet to decoder: ..."
@@ -263,7 +264,9 @@ def _probe(cfg: dict, path: str) -> dict:
     drm = any(str(s.get("codec_tag_string") or "").lower() in DRM_TAGS for s in streams) or \
         (("mp4" in fmtname or "mov" in fmtname) and mp4_drm(path))
     try:
-        zb = zero_blocks_sampled(path, int(cfg["checks"].get("zero_blocks_sampled", 16)))
+        # (silence in uncompressed sound is zeros too: only longer stretches mean anything there)
+        zb = zero_blocks_sampled(path, int(cfg["checks"].get("zero_blocks_sampled", 16)),
+                                 1 << 20 if uncompressed(info) else 65536)
     except OSError as e:
         return _unread(e.strerror or str(e))
     if zb["zero"] >= 2:
@@ -277,6 +280,9 @@ def _probe(cfg: dict, path: str) -> dict:
                           "be checked. This isn't damage"}
     if not video:
         return {**res, "status": "corrupt", "detail": "no video stream"}
+    cut = cut_short(cfg, path, 0.0 if no_length is not None else duration)
+    if cut and cut["status"] != "suspect":
+        return {**res, **cut}
     if no_length is False:
         return {**res, "status": "suspect", "detail": "the file doesn't record its length, and where its data ends "
                                                        "couldn't be found"}
@@ -289,6 +295,8 @@ def _probe(cfg: dict, path: str) -> dict:
         return {**res, "status": "corrupt" if th["require_audio"] else "suspect", "detail": "no audio stream"}
     if zb["zero"] == 1:
         return {**res, "status": "suspect", "detail": f"1 of {zb['sampled']} sampled blocks is all zero bytes"}
+    if cut:
+        return {**res, **cut}
     # every audio track ending well before the picture (players stop, or the rest is silent)
     vd, ad = info["video_duration"] or duration, info["audio_duration"]
     if vd and ad and vd - ad > max(60.0, 0.05 * vd):
@@ -298,6 +306,33 @@ def _probe(cfg: dict, path: str) -> dict:
                 "detail": f"the file doesn't record its length, so players may not show it or seek well (its data "
                           f"runs to {duration / 60:.1f} min)"}
     return {**res, "status": "ok", "detail": ""}
+
+
+def uncompressed(info: dict | None) -> bool:
+    return any(str(s).startswith(("pcm_", "rawvideo", "v210")) for k in ("audio", "video")
+               for s in (info or {}).get(k) or [])
+
+
+def cut_short(cfg: dict, path: str, duration: float) -> dict | None:
+    """A result for a file that's shorter than it says itself (its end was never written), or None. Players and
+    ffprobe go by the stated length, so nothing else shows a missing minute. Corrupt only when a clear part is
+    missing and picture and sound stop before the stated length as well."""
+    try:
+        missing, whole = layout.missing_bytes(path)
+    except OSError:
+        return None                      # (what reads the file next says why)
+    if not missing:
+        return None
+    detail = f"cut off: {human_size(missing)} of its {human_size(whole)} are missing at the end"
+    if duration:
+        last = _last_packets(cfg, path, duration)
+        if last is None:
+            return {"status": "error", "detail": END_UNREAD, "errors": 0}
+        end = max(last.values(), default=None)
+        if missing >= 1 << 20 and (end is None or end < duration - 2):
+            where = f"{end / 60:.1f} of {duration / 60:.1f} min" if end else "well before its stated length"
+            return {"status": "corrupt", "detail": f"{detail} (it stops at {where})", "errors": 0}
+    return {"status": "suspect", "detail": detail, "errors": 0}
 
 
 def _file_end(cfg: dict, path: str, size: float) -> float | bool | None:
@@ -327,25 +362,40 @@ def _file_end(cfg: dict, path: str, size: float) -> float | bool | None:
 
 
 def zero_blocks_sampled(path: str, n: int = 16, block: int = 65536) -> dict:
-    """Read n 64 KB blocks spread through the file (skipping the very start and end, where headers and
-    padding live) and count those that are entirely zero bytes. Compressed video essentially never
-    contains 64 KB of zeros, but data that was never written (incomplete downloads/copies) does."""
+    """Read n 64 KB blocks spread through the file and count those that are entirely zero bytes. Compressed video
+    essentially never contains 64 KB of zeros, but data that was never written (incomplete downloads/copies)
+    does. Room a program left free in the file (see layout.beside_media) doesn't count."""
     try:
         size = os.path.getsize(path)
     except OSError:
         return {"sampled": 0, "zero": 0}
     if n <= 0 or size < block * 8:
         return {"sampled": 0, "zero": 0}
-    zero, sampled = 0, 0
+    zeros, sampled = [], 0
     with open(path, "rb", buffering=0) as f:
         for i in range(1, n + 1):
-            f.seek(int(size * i / (n + 1)) // 4096 * 4096)
+            at = int(size * i / (n + 1)) // 4096 * 4096
+            f.seek(at)
             b = f.read(block)
             if len(b) == block:
                 sampled += 1
                 if not b.strip(b"\0"):
-                    zero += 1
-    return {"sampled": sampled, "zero": zero}
+                    zeros.append((at, block))
+    return {"sampled": sampled, "zero": len(_in_media(path, zeros, block))}
+
+
+def _in_media(path: str, runs: list[tuple[int, int]], least: int) -> list[tuple[int, int]]:
+    """The (offset, length) stretches of which at least `least` bytes are outside the file's headers, indexes and
+    free room."""
+    if not runs:
+        return []
+    beside = layout.beside_media(path, max(at + n for at, n in runs))
+    out = []
+    for at, n in runs:
+        left = n - sum(max(0, min(at + n, b) - max(at, a)) for a, b in beside)
+        if left >= least:
+            out.append((at, left))
+    return out
 
 
 def lines_of(text: str) -> list[str]:
@@ -392,12 +442,14 @@ def _thread_io_priority(value: int | None = None) -> int | None:
 
 
 def fingerprint(path: str, chunk: int = 4 * 1024 * 1024, background: bool = True) -> dict:
-    """SHA-256 of the whole file plus how many whole MiB are zero bytes. Reads at background priority (unless
+    """SHA-256 of the whole file, and where it holds only zero bytes: [(offset, length)] in whole 64 KB blocks, for
+    two such blocks or more in a row (so any gap of 192 KB is seen, wherever it starts). Reads at background priority (unless
     background is False: during FrameMedic active hours) and gives up (raises proc.Aborted) as soon as the run is
     told to stop now."""
     h = hashlib.sha256()
-    zero_mib = 0
-    zeros = bytes(1024 * 1024)
+    step = 65536
+    blank = bytes(step)
+    zeros: list = []
     size = 0
     before = None
     if background:
@@ -415,16 +467,51 @@ def fingerprint(path: str, chunk: int = 4 * 1024 * 1024, background: bool = True
                 if not b:
                     break
                 h.update(b)
+                for off in range(0, len(b) - step + 1, step):
+                    if b.startswith(blank, off):    # (compared in place: no copy of each block)
+                        if zeros and sum(zeros[-1]) == size + off:
+                            zeros[-1] = (zeros[-1][0], zeros[-1][1] + step)
+                        else:
+                            zeros.append((size + off, step))
                 size += len(b)
-                for off in range(0, len(b) - 1024 * 1024 + 1, 1024 * 1024):
-                    if b.startswith(zeros, off):    # (compared in place: no copy of each MiB)
-                        zero_mib += 1
+    except OSError as e:
+        e.near = size                               # how far it got
+        raise
     finally:
         if background:
             _thread_background(False)
         elif before is not None and before < 2:
             _thread_io_priority(before)
-    return {"hash": h.hexdigest(), "zero_mib": zero_mib, "size": size}
+    return {"hash": h.hexdigest(), "zeros": [z for z in zeros if z[1] >= 2 * step], "size": size}
+
+
+def full_read(cfg: dict, path: str, duration: float, info: dict | None, background: bool = True) -> dict:
+    """Read the whole file once: its checksum, and what only a full read shows (data that was never written, a
+    missing end). "changed_at": when the file was last modified, None if that changed while it was read. A read that
+    fails is an error with the reason and place, without a checksum."""
+    try:
+        before = os.stat(path).st_mtime
+        r = fingerprint(path, background=background)
+        runs = _in_media(path, r.get("zeros") or [], 1 << 20 if uncompressed(info) else 2 * 65536)
+        r["changed_at"] = before if os.stat(path).st_mtime == before else None
+    except OSError as e:
+        near = getattr(e, "near", 0)
+        return _unread((e.strerror or str(e)) + (f", near {near / 1048576:,.0f} MB" if near else ""))
+    r.update(status="ok", detail="")
+    total = sum(n for _at, n in runs)
+    if total:
+        where = f"first near {runs[0][0] / 1048576:,.0f} MB" + (f", in {len(runs)} places" if len(runs) > 1 else "")
+        if total >= 2 << 20:
+            r.update(status="corrupt", detail=f"about {round(total / 1048576)} MiB of the file are zero bytes ({where}): unwritten "
+                                              "data, from an incomplete download or copy")
+        else:
+            r.update(status="suspect", detail=f"about {total >> 10:,} KiB of the file are zero bytes ({where}): a small "
+                                              "part may be missing")
+    if r["status"] != "corrupt":
+        cut = cut_short(cfg, path, duration)
+        if cut and cut["status"] != "error":
+            r.update(status=cut["status"], detail="; ".join(filter(None, (r["detail"], cut["detail"]))))
+    return r
 
 
 def _num(v) -> float:
@@ -943,6 +1030,9 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
         return {"status": "suspect", "errors": 0,
                 "detail": "DRM-protected, so it can't be checked" if info.get("drm") else
                           "its video format isn't one this ffmpeg can decode, so it can't be checked"}
+    cut = cut_short(cfg, path, container_duration)
+    if cut and cut["status"] == "corrupt":
+        return _damage(path, cut)
     opened = open_report(cfg, path, vidx)
     tail = max(0.0, duration - float(c["tail_offset_seconds"]))
     if duration <= seg * (n + 1) * 1.5:
@@ -1035,7 +1125,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
     vid_err = len(once["video"]) + sum(r.get("video", r["errors"]) for r, _, _ in results)
     aud_err = len(once["audio"]) + sum(r.get("audio", 0) for r, _, _ in results)
     samples = once["kept"] + [s for r, _, _ in results for s in r["sample"]]
-    problems, hard = [], []
+    problems, hard = ([cut["detail"]] if cut and cut["status"] == "suspect" else []), []
     for r, length, is_tail in results:
         where = f"{r['start'] / 60:.1f}min"
         if r["timeout"]:
@@ -1112,7 +1202,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
 def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: int = 4,
                    deadline_s: float = 240.0, info: dict | None = None) -> int | None:
     """A second, independent count for a file judged on error messages alone: CPU decoding (no GPU),
-    plain "-v error" output (no level tags), at distinct fixed points, within an overall time limit.
+    plain error output (no level tags), at distinct fixed points, within an overall time limit.
     Counts the picture's errors (audio errors alone never make a file corrupt), leaving out what ffmpeg says
     while opening the file (once per sample otherwise). A sample whose decoder lacked its setup is decoded again
     with the start of the file first. Returns the number of error lines, or None when it couldn't tell (a read

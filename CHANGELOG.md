@@ -15,9 +15,20 @@
   as *Restored by you*, and restored files alone don't set off the safety brake for the same error message.
 - **Stop now** also stops the check made right before a replacement, and that file is then left where it is.
 - **Check now** no longer says OK for a file it couldn't read.
+- Room a program left free inside a good file is no longer taken for missing data. Files called damaged for zero
+  bytes are checked again at the next full scan.
+- Damage only reading the whole file showed is confirmed by reading it all again before a file is replaced. Before, such a file could be checked again every scan and never replaced.
+
+**More thorough**
+- A missing ending is found even when only a few seconds are gone, in MKV and MP4 files that record their size.
+- Checksums notice much smaller gaps (from about 200 KB) and make the file suspect. From 2 MB it's corrupt, as before.
+- A file that can't be read to the end for its checksum is now suspect, says where the read stopped, and is tried
+  again. Before, nothing showed it.
 
 **Fixed**
 - Files with a modified time in the future are checked like any other. Before, no scan ever checked them.
+- A file edited during a long scan is no longer reported as silent corruption.
+- A file suspect for a gap stays suspect after a re-check. Before, it became OK.
 - A replacement you picked yourself is followed. If a download times out and you grab one later, or you swap the
   new copy for another file in Sonarr/Radarr (before or after its check), FrameMedic checks the file Sonarr/Radarr
   has now, and the quarantine period starts again once it passes. Before, the original could stay in quarantine

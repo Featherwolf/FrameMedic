@@ -71,11 +71,14 @@ _MIGRATIONS = {
               ("local_deep_proof", "TEXT"),      # written by the check itself (0.3.0-beta.15 on)
               ("tdarr_note", "TEXT"),            # which Tdarr flow transcoded a broken file, and when (0.4.0)
               ("changed_at", "REAL"),            # when a listing found it new or changed at its path (0.4.1)
+              ("hash_seen", "TEXT"),             # the other checksum found, when it changed (0.4.2)
+              # why the whole file couldn't be read for its checksum, and when: tried again later (0.4.2)
+              ("hash_error", "TEXT"), ("hash_error_at", "REAL"),
               ("restored_check", "REAL")],       # the time of the check that found a file you restored (0.4.2)
 }
 
 
-SCHEMA_VERSION = 16         # the last one-off repair below
+SCHEMA_VERSION = 17         # the last one-off repair below
 
 # a wait reason (actions.wait_*) belongs to the status it was given in: any change of status clears it (also when an
 # earlier version, after going back, changes the status)
@@ -151,6 +154,8 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         _repair_v15(con)
     if con.execute("PRAGMA user_version").fetchone()[0] < 16:
         _repair_v16(con)
+    if con.execute("PRAGMA user_version").fetchone()[0] < 17:
+        _repair_v17(con)
     con.commit()
     return con
 
@@ -312,8 +317,18 @@ def _repair_v16(con) -> None:
     con.execute("PRAGMA user_version=16")
 
 
+def _repair_v17(con) -> None:
+    """Once: files called damaged for zero bytes are checked again. Earlier versions also counted the room some
+    programs leave free inside a good file."""
+    con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE queued IS NULL AND user_override IS NULL AND ("
+                "(hash_status IN ('corrupt','suspect') AND hash_detail LIKE '%zero bytes%') OR "
+                "(probe_status IN ('corrupt','suspect') AND probe_detail LIKE '%sampled block%zero bytes%'))", (now(),))
+    con.execute("PRAGMA user_version=17")
+
+
 # never copied from another database: they record what was done on this PC
-LOCAL_ONLY = {"release_group", "tdarr_note", "changed_at", "restored_check", "local_deep_at", "local_deep_qid", "local_deep_fid", "local_deep_seq", "local_deep_proof", "arrival_seq",
+LOCAL_ONLY = {"release_group", "tdarr_note", "changed_at", "restored_check", "hash_error",
+              "hash_error_at", "local_deep_at", "local_deep_qid", "local_deep_fid", "local_deep_seq", "local_deep_proof", "arrival_seq",
               "verified_proof", "verified_seq", "wait_reason", "wait_kind", "wait_since", "restore_unmonitored"}
 
 
@@ -453,7 +468,7 @@ def compute_verdict(r) -> str | None:
         return "corrupt"
     # the runtime comparison (ms) is advisory: a file shorter than expected is reported, never replaced
     if "suspect" in (ps, ds, hs) or ms in ("suspect", "corrupt") or ps == "error" or ds == "error" \
-            or r["plex_flag"]:
+            or r["plex_flag"] or ("hash_error" in keys and r["hash_error"]):
         return "suspect"
     if ds == "ok":
         return "ok"
@@ -477,7 +492,7 @@ def reset_checks(con, where: str, params=()) -> int:
                           deep_status=NULL, deep_detail=NULL, deep_errors=NULL,
                           hash_status=CASE WHEN hash IS NOT NULL THEN 'ok' ELSE NULL END,
                           hash_at=CASE WHEN hash IS NOT NULL THEN 0 ELSE hash_at END,
-                          hash_detail=NULL, verdict=NULL WHERE {where}""",
+                          hash_detail=NULL, hash_error=NULL, hash_error_at=NULL, verdict=NULL WHERE {where}""",
                       params)
     con.commit()
     return cur.rowcount

@@ -201,8 +201,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 
 | Result | When |
 |---|---|
-| **Corrupt** | ffprobe can't make sense of a file it can read; no video stream; a duration that's too short; zero-filled data; a sample decodes nothing (even after retrying with the decoder primed); the data stops well before its stated length; or the picture's and container's decode errors across all samples reach the corrupt threshold (default 20) |
-| **Suspect** | errors reach the suspect threshold (default 5), including errors from the sound alone (sound errors never make a file corrupt on their own); a sample decodes too few frames compared with the file's own norm; a decode timed out or ffmpeg kept reporting errors; no audio track; the file doesn't record its length; DRM protection, or a video format or a sound track this ffmpeg can't decode (not damage, but not checked either); Plex, Jellyfin or Emby couldn't read it; shorter than Sonarr/Radarr's runtime suggests (reported only); the audio stops well before the picture; black or frozen picture, or silent audio, in most samples; or its checksum changed although the file wasn't modified |
+| **Corrupt** | ffprobe can't make sense of a file it can read; no video stream; a duration that's too short; 2 MB or more of zero-filled data (room a program left free in the file doesn't count); a clear part missing from the end; a sample decodes nothing (even after retrying with the decoder primed); the data stops well before its stated length; or the picture's and container's decode errors across all samples reach the corrupt threshold (default 20) |
+| **Suspect** | errors reach the suspect threshold (default 5), including errors from the sound alone (sound errors never make a file corrupt on their own); a sample decodes too few frames compared with the file's own norm; a decode timed out or ffmpeg kept reporting errors; no audio track; the file doesn't record its length; DRM protection, or a video format or a sound track this ffmpeg can't decode (not damage, but not checked either); Plex, Jellyfin or Emby couldn't read it; shorter than Sonarr/Radarr's runtime suggests (reported only); the audio stops well before the picture; black or frozen picture, or silent audio, in most samples; a smaller zero-filled gap (from about 200 KB) or a small part missing from the end; the file couldn't be read to the end for its checksum (tried again later); or its checksum changed although the file wasn't modified |
 | **OK** | none of the above |
 
 Messages about cover pictures and subtitles don't count, and what ffmpeg says while opening a file counts
@@ -232,7 +232,7 @@ higher sign always comes before one without it. The default order:
 | Warning sign | Why it matters |
 |---|---|
 | Your media server couldn't read it | Plex, Jellyfin or Emby already struggled to read it |
-| The quick check found something odd | e.g. a zero-filled block or no audio track |
+| The quick check found something odd | e.g. a zero-filled block, a small part missing from the end or no audio track |
 | Shorter than its expected runtime | per Sonarr/Radarr |
 | Another file in the same folder is corrupt | damage tends to cluster by season or download |
 | Much lower bitrate than the rest of its folder | a common sign of a cut-off or broken copy |

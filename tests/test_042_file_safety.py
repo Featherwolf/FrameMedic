@@ -524,7 +524,7 @@ class TestRestoredFilesStay(_Rules):
         self.con.execute("UPDATE files SET changed_at=NULL")
         self.con.commit()
         self.confirm({"status": "ok", "detail": "", "errors": 0})
-        zeros = {"hash": "x", "zero_mib": 5, "size": os.path.getsize(path)}
+        zeros = {"hash": "x", "zeros": [(0, 5 * MB)], "size": os.path.getsize(path)}
         with mock.patch.object(checks, "fingerprint", lambda p, background=True: dict(zeros)):
             engine.run_checks(self.con, self.ctx, engine.Budget(self.ctx, respect_hours=False))
         self.assertEqual(tuple(self.con.execute("SELECT verdict, hash_status FROM files").fetchone()),
@@ -537,7 +537,7 @@ class TestRestoredFilesStay(_Rules):
         name = os.path.basename(path)
         self.con.execute("UPDATE files SET hash='x', hash_status='ok', hash_at=1")
         self.con.commit()
-        same = {"hash": "x", "zero_mib": 0, "size": os.path.getsize(path)}
+        same = {"hash": "x", "zeros": [], "size": os.path.getsize(path)}
         with mock.patch.object(checks, "fingerprint", lambda p, background=True: dict(same)):
             engine.run_checks(self.con, self.ctx, engine.Budget(self.ctx, respect_hours=False))
         self.assertGreater(self.con.execute("SELECT hash_at FROM files").fetchone()[0], 1)      # (it was verified)
