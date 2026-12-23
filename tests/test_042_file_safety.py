@@ -18,7 +18,7 @@ import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed 
 from PySide6.QtCore import QItemSelectionModel, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from framemedic import checks, engine, proc, settings, store  # noqa: E402
+from framemedic import checks, engine, proc, reports, settings, store  # noqa: E402
 from framemedic.gui import page_files  # noqa: E402
 from framemedic.util import key_of, now, quick_id  # noqa: E402
 from test_replace_rules import CORRUPT, _Rules  # noqa: E402
@@ -342,6 +342,84 @@ class TestRestoredFilesStay(_Rules):
         self.assertEqual(a["status"], "needs_attention")
         engine.restore_action(self.con, self.ctx, a["id"])
         self.assertEqual([r[0] for r in self.con.execute("SELECT user_override FROM files")], [None])
+
+    def test_a_mark_on_another_file_now_there_is_kept(self):
+        path = self.files[0]
+        self.con.execute("DELETE FROM files WHERE pkey != ?", (key_of(path),))
+        self.con.commit()
+        self.assertIn(self.plan()[0]["outcome"], ("replaced", "held"))
+        with open(path, "wb") as f:
+            f.write(b"another copy")
+        engine.sync_inventory(self.con, self.ctx)
+        store.set_override(self.con, key_of(path), "replace")
+        engine.restore_action(self.con, self.ctx, self.con.execute("SELECT id FROM actions").fetchone()[0])
+        self.assertEqual(self.con.execute("SELECT user_override FROM files WHERE pkey=?",
+                                          (key_of(path),)).fetchone()[0], "replace")
+
+    def test_left_alone_when_its_fingerprint_cant_be_read_for_a_moment(self):
+        path = self.replace_and_restore()
+        self.found_corrupt_again(path)
+        real, calls = engine.quick_id, []
+
+        def once(p):
+            calls.append(p)
+            return None if len(calls) == 1 else real(p)
+        with mock.patch.object(engine, "quick_id", once):
+            self.assertEqual([o["outcome"] for o in self.plan(5)], ["skipped"])
+        self.assertTrue(os.path.exists(path))
+
+    def test_restoring_says_so(self):
+        out = self.plan()
+        msg = engine.restore_action(self.con, self.ctx, self.con.execute("SELECT id FROM actions").fetchone()[0])
+        self.assertIn(out[0]["path"], msg)
+        self.assertIn("won't be replaced again", msg)
+
+    def restored_rows(self, files, detail="9 decode errors e.g. Invalid argument"):
+        """Files restored before and found corrupt again by a check of their own."""
+        for f in files:
+            self.con.execute("INSERT INTO actions(pkey,path,status,quarantine_qid,created,updated) "
+                             "VALUES(?,?,'restored',?,?,1)", (key_of(f), f, quick_id(f), now()))
+            self.con.execute("UPDATE files SET local_deep_qid=? WHERE pkey=?", (quick_id(f), key_of(f)))
+        self.con.execute("UPDATE files SET verdict='corrupt', probe_status='ok', deep_status='corrupt', deep_detail=?",
+                         (detail,))
+        self.con.commit()
+
+    def only(self, n):
+        keep = self.files[:n]
+        self.con.execute(f"DELETE FROM files WHERE pkey NOT IN ({','.join('?' * n)})", [key_of(f) for f in keep])
+        self.con.commit()
+        return keep
+
+    def test_restored_files_alone_dont_set_off_the_brake(self):
+        self.restored_rows(self.only(3))
+        self.assertEqual(engine.signature_brake(self.con, self.ctx), "")
+        # one that would be replaced: the restored ones still count as a sign that the message is at fault
+        self.con.execute("DELETE FROM actions WHERE id=(SELECT MAX(id) FROM actions)")
+        self.con.commit()
+        self.assertIn("3 files", engine.signature_brake(self.con, self.ctx))
+
+    def test_the_app_says_which_files_were_restored(self):
+        keep = self.only(3)
+        self.restored_rows(keep[:1])
+        page = page_files.FilesPage(lambda: self.con, lambda: self.ctx)
+        page.reload()
+        text = {r["pkey"]: page_files.scheduled_text(r) for r in page.model.rows}
+        self.assertEqual([text[key_of(f)] for f in keep], ["Restored by you", "", ""])
+        self.assertIn("Replace on next run", page_files.SCHEDULED_TIP["Restored by you"])
+        s = reports.summary(self.con)
+        self.assertEqual(s["corrupt_restored"], 1)
+        self.assertEqual(reports.corrupt_note(s), "2 can be replaced, 1 restored by you")
+        store.set_override(self.con, key_of(keep[0]), "replace")
+        self.assertEqual(reports.summary(self.con)["corrupt_restored"], 0)
+        page.reload()
+        self.assertNotIn("Restored by you", [page_files.scheduled_text(r) for r in page.model.rows])
+
+    def test_the_corrupt_note(self):
+        note = lambda n, u, r: reports.corrupt_note({"counts": {"corrupt": n}, "corrupt_unlinked": u,  # noqa: E731
+                                                     "corrupt_restored": r})
+        self.assertEqual(note(6, 2, 1), "3 can be replaced, 2 reported only, 1 restored by you")
+        self.assertEqual(note(1, 0, 1), "restored by you")
+        self.assertEqual(note(3, 2, 1), "2 reported only, 1 restored by you")
 
     def test_held_files_too(self):
         """Folders without Sonarr/Radarr, with "quarantine it" chosen."""

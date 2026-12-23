@@ -2740,13 +2740,14 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             continue
         if not _unchanged(f, o, outcomes):
             continue
-        if restored and f["user_override"] != "replace" and quick_id(f["path"]) in restored:
-            outcomes.append({**o, "outcome": "skipped", "note": "you restored this file from quarantine, so it's "
-                                                                "replaced only if you mark it: Replace on next run"})
-            continue
+        if restored and f["user_override"] != "replace":
+            q = quick_id(f["path"])
+            if q is None or q in restored:           # (can't tell: left alone, in case it's one of them)
+                outcomes.append({**o, "outcome": "skipped", "note": RESTORED_NOTE if q else UNREADABLE_NOTE})
+                continue
         if not settings_mod.connected(conn):
             if act and rc.get("without_arr") == "quarantine":
-                qid = _still_same_and_broken(con, ctx, f, o, outcomes, budget)
+                qid = _still_same_and_broken(con, ctx, f, o, outcomes, budget, restored)
                 if not qid or not _still_wanted(con, f, o, outcomes):
                     continue
                 res = hold_one(con, ctx, f, reason, stamp, auto=f["user_override"] != "replace", checked_qid=qid)
@@ -2832,7 +2833,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                                      + (" (and blocklist the bad release when it's clearly the one)" if strikes or
                                         (cfg.get("arr") or {}).get("blocklist_first", True) else "")})
             continue
-        qid = _still_same_and_broken(con, ctx, f, o, outcomes, budget)
+        qid = _still_same_and_broken(con, ctx, f, o, outcomes, budget, restored)
         if not qid or not _still_wanted(con, f, o, outcomes):
             continue
         res = replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp,
@@ -2878,7 +2879,11 @@ def _unchanged(f, o, outcomes) -> bool:
     return True
 
 
-def _still_same_and_broken(con, ctx, f, o, outcomes, budget=None):
+UNREADABLE_NOTE = "can't read the file right now; trying again next run"
+RESTORED_NOTE = "you restored this file from quarantine, so it's replaced only if you mark it: Replace on next run"
+
+
+def _still_same_and_broken(con, ctx, f, o, outcomes, budget=None, restored=()):
     """Fresh evidence before anything is moved: the file must be unchanged since it was checked, and a
     new check must find the damage again (unless you marked it for replacement yourself). Returns the
     fingerprint of the very file the fresh check read (the only one that may then be moved), or False. Told to
@@ -2896,6 +2901,9 @@ def _still_same_and_broken(con, ctx, f, o, outcomes, budget=None):
     if qid is None or (qid and budget is not None and budget.expired()):
         outcomes.append({**o, "outcome": "deferred", "note": "paused: continues next run"})
         return False
+    if qid and qid in restored and f["user_override"] != "replace":
+        outcomes.append({**o, "outcome": "skipped", "note": RESTORED_NOTE})
+        return False
     return qid
 
 
@@ -2904,7 +2912,7 @@ def _fresh_check(con, ctx, f, o, outcomes):
         return False
     qid = quick_id(f["path"])               # taken before the fresh check: the file it is about to read
     if not qid:
-        outcomes.append({**o, "outcome": "skipped", "note": "can't read the file right now; trying again next run"})
+        outcomes.append({**o, "outcome": "skipped", "note": UNREADABLE_NOTE})
         return False
     if f["user_override"] == "replace":
         return qid
@@ -2992,21 +3000,26 @@ def signature(detail: str | None) -> str:
 def signature_brake(con, ctx: Context) -> str:
     """Before anything is replaced: if enough files (3 by default) are flagged only for error messages and the
     messages are the same kind, that can be a checking problem as well as a damaged batch of files, so a person
-    looks first. Put on the safety brake (once per kind of message: releasing the brake accepts that kind)."""
+    looks first. Put on the safety brake (once per kind of message: releasing the brake accepts that kind). Files you
+    restored count as well, but alone they don't set it off: they aren't replaced anyway."""
     if not brake_on(ctx):
         return ""
     need = max(2, int(ctx.cfg["replace"].get("brake_same_message_files", 3) or 3))
-    rows = con.execute("SELECT pkey, deep_detail FROM files WHERE verdict='corrupt' AND deep_status='corrupt' "
+    rows = con.execute(f"SELECT pkey, deep_detail, {store.RESTORED_SQL} AS restored FROM files "
+                       "WHERE verdict='corrupt' AND deep_status='corrupt' "
                        "AND deep_detail GLOB '[0-9]* decode errors*' AND user_override IS NULL "
                        "AND imported IS NULL").fetchall()
     groups: dict[str, int] = {}
+    to_replace = set()
     for r in rows:
         sig = signature(r["deep_detail"])
         if sig:
             groups[sig] = groups.get(sig, 0) + 1
+            if not r["restored"]:
+                to_replace.add(sig)
     ack = set(brake_acknowledged())
     for sig, n in sorted(groups.items(), key=lambda kv: -kv[1]):
-        if n >= need and sig not in ack:
+        if n >= need and sig not in ack and sig in to_replace:
             msg = (f"{n} files flagged only for the same error message: a damaged batch or a checking problem. "
                    "Look at a few of them, then release the brake.")
             set_brake(f"{dt.datetime.now():%Y-%m-%d %H:%M} Safety brake: {msg}\nsignature: {sig}\n")
@@ -3950,7 +3963,7 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
         lock.__exit__(None, None, None)
     # (in the background: a restore is clicked in the window, which a slow server mustn't hold up)
     threading.Thread(target=refresh_media, args=(ctx, dest), daemon=True, name="media-refresh").start()
-    msg = f"Restored to {dest}."
+    msg = f"Restored to {dest}. It won't be replaced again unless you mark it Replace on next run."
     arr = ctx.arrs.get(a["service"])
     if arr and a["parent_id"]:
         try:

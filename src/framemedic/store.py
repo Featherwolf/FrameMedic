@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS drive_health(
 );
 """
 
+# a corrupt file you restored from quarantine and haven't marked: never replaced automatically. For lists and counts
+# (a query on files; the disk isn't read): by the fingerprint its deep check kept, or, without one, by its path and
+# time. What acts on files compares fingerprints itself.
+RESTORED_SQL = ("(files.verdict='corrupt' AND files.user_override IS NULL AND EXISTS (SELECT 1 FROM actions a WHERE "
+                "a.status='restored' AND a.imported IS NULL AND a.quarantine_qid IS NOT NULL AND "
+                "(a.quarantine_qid=files.local_deep_qid OR (files.local_deep_qid IS NULL AND a.pkey=files.pkey "
+                "AND files.mtime <= a.created))))")
+
 VERDICTS = ("ok", "pending", "suspect", "corrupt", "ignored")
 
 # columns added after 0.1.0 (added to existing databases on open)

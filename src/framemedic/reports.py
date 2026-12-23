@@ -11,7 +11,7 @@ import time
 import re
 import sqlite3
 
-from . import APP_NAME, __version__, paths, smart
+from . import APP_NAME, __version__, paths, smart, store
 from .util import compact, fmt_ts, human_size, now
 
 # Status colours (reserved for state; always shown with a label too) and two categorical slots.
@@ -59,13 +59,16 @@ CONFIRM_STUCK_SQL = ("SELECT COUNT(*) FROM actions WHERE wait_kind='confirm' AND
 
 
 def corrupt_note(s: dict) -> str:
-    """Under the Corrupt count: how many can be replaced, when some are in folders without Sonarr/Radarr."""
-    n, u = s["counts"].get("corrupt", 0), s.get("corrupt_unlinked", 0)
+    """Under the Corrupt count: how many can be replaced, when some are in folders without Sonarr/Radarr, or you
+    restored them from quarantine."""
+    n, u, r = s["counts"].get("corrupt", 0), s.get("corrupt_unlinked", 0), s.get("corrupt_restored", 0)
     if n and s.get("corrupt_unknown"):
         return "checking which can be replaced"
-    if not u:
+    if not u and not r:
         return "eligible for replacement"
-    return f"{n - u:,} can be replaced, {u:,} reported only" if n > u else "reported only"
+    parts = [(n - u - r, "can be replaced"), (u, "reported only"), (r, "restored by you")]
+    parts = [(k, text) for k, text in parts if k > 0]
+    return parts[0][1] if len(parts) == 1 else ", ".join(f"{k:,} {text}" for k, text in parts)
 
 
 def summary(con, ctx=None, resolve: bool = True) -> dict:
@@ -102,15 +105,21 @@ def summary(con, ctx=None, resolve: bool = True) -> dict:
                   "kind": st(r)[1], "counts": c, "total": sum(c.values())}
                  for r, c in sorted(libs.items(), key=lambda x: x[0] or "")]
     # broken files no Sonarr/Radarr will be asked to replace: each one by the rules used when acting
-    corrupt_unlinked = corrupt_unknown = 0
-    if ctx is not None:
-        from .util import key_of
-        for (p,) in con.execute("SELECT path FROM files WHERE verdict='corrupt'"):
-            k = (fs or {}).get("files", {}).get(key_of(p))
-            if k is None:
-                corrupt_unknown += 1
-            elif k[1] != "arr":
-                corrupt_unlinked += 1
+    # (and those you restored from quarantine, which are left alone until you mark them)
+    corrupt_unlinked = corrupt_unknown = corrupt_restored = 0
+    from .util import key_of
+    try:
+        broken = con.execute(f"SELECT path, {store.RESTORED_SQL} FROM files WHERE verdict='corrupt'").fetchall()
+    except sqlite3.OperationalError:       # (a database without the columns)
+        broken = con.execute("SELECT path, 0 FROM files WHERE verdict='corrupt'").fetchall()
+    for p, restored in broken:
+        k = (fs or {}).get("files", {}).get(key_of(p)) if ctx is not None else ("", "arr")
+        if k is None:
+            corrupt_unknown += 1
+        elif k[1] != "arr":
+            corrupt_unlinked += 1
+        elif restored:
+            corrupt_restored += 1
     runs = []
     tsum = {"probe": [0.0, 0], "deep": [0.0, 0], "hash": [0.0, 0], "bytes": [0, 0.0]}
     # scans only: a short run of new downloads isn't the "last scan", nor part of the history
@@ -171,7 +180,7 @@ def summary(con, ctx=None, resolve: bool = True) -> dict:
     return {"generated": now(), "files": tot[0], "bytes": tot[1], "counts": counts, "probed": probed,
             "timing": timing, "backlog": backlog,
             "hashed": hashed, "bitrot": bitrot, "junk": junk, "corrupt_unlinked": corrupt_unlinked,
-            "corrupt_unknown": corrupt_unknown,
+            "corrupt_unknown": corrupt_unknown, "corrupt_restored": corrupt_restored,
             "deep": deep, "libraries": libraries, "runs": runs, "actions": acts, "attention": attention,
             "in_progress": in_progress, "quarantine_count": qcount, "quarantine_bytes": qsize,
             "confirm_stuck": stuck,

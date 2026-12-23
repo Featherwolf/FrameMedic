@@ -40,6 +40,8 @@ def scheduled_text(r: dict) -> str:
         return "Replace queued"
     if r.get("override") == "ignore":
         return "Marked fine"
+    if r.get("restored"):
+        return "Restored by you"
     return ""
 
 
@@ -49,6 +51,8 @@ SCHEDULED_TIP = {"Check queued": "Will be checked again at the start of the next
                  "Replacing": "Sonarr/Radarr are getting a new copy",
                  "Checking new copy": "The new copy arrived; it's checked on the next run",
                  "Marked fine": "You marked this file as fine; it won't be replaced",
+                 "Restored by you": "You restored this file from quarantine, so it isn't replaced unless you mark it: "
+                                    "Replace on next run",
                  "Paused (imported history)": "An imported database lists an unfinished replacement of this file, so "
                                               "it isn't replaced automatically. Replace on next run goes ahead."}
 
@@ -290,7 +294,7 @@ class FilesPage(QWidget):
             where.append("(path LIKE ? OR probe_detail LIKE ? OR deep_detail LIKE ? OR plex_flag LIKE ? "
                          "OR hash_detail LIKE ?)")
             params += [f"%{q}%"] * 5
-        sql = "SELECT * FROM files" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY mtime DESC LIMIT 50000"
+        sql = f"SELECT *, {store.RESTORED_SQL} AS restored FROM files" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY mtime DESC LIMIT 50000"
         open_acts = {a["pkey"]: ("imported_pause" if a["imported"] and a["status"] == "needs_attention"
                                  else a["status"]) for a in con.execute(
             "SELECT pkey, status, imported FROM actions WHERE status IN ('pending','in_progress','replaced',"
@@ -322,7 +326,7 @@ class FilesPage(QWidget):
             rows.append({"pkey": r["pkey"], "verdict": r["verdict"], "path": r["path"], "size": r["size"],
                          "mtime": r["mtime"], "checked": r["deep_at"] or r["probe_at"], "problem": reports.problem_text(r),
                          "override": r["user_override"], "queued": r["queued"], "action": open_acts.get(r["pkey"]),
-                         "by": by, "by_kind": kind})
+                         "by": by, "by_kind": kind, "restored": r["restored"]})
         self.model.set_rows(rows)
         self.count.setText(f"{len(rows):,} files" + (" (first 50,000)" if len(rows) >= 50000 else ""))
 

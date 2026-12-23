@@ -76,7 +76,8 @@ class TestBrakeView(_Home):
         # the brake as signature_brake writes it, from files flagged only for the same kind of error
         con = mock.Mock()
         detail = "12 decode errors e.g. [matroska,webm @ 0x1] Element at 0x2 ending at 0x3 exceeds containing master element ending at 0x4"
-        con.execute.return_value.fetchall.return_value = [{"pkey": str(i), "deep_detail": detail} for i in range(5)]
+        con.execute.return_value.fetchall.return_value = [{"pkey": str(i), "deep_detail": detail, "restored": 0}
+                                                          for i in range(5)]
         s = settings.load()
         ctx = mock.Mock(cfg={"replace": {**s["replace"], "brake_enabled": True, "brake_same_message_files": 3}})
         self.assertTrue(engine.signature_brake(con, ctx))
