@@ -767,6 +767,17 @@ class TestChecksumResults(_Scan):
         self.assertIn("Don't delete the original", todo)
         self.assertFalse(final)
 
+    def test_the_log_says_still_corrupt_only_when_it_was_found_again(self):
+        self.put(TestDamageOnlyTheFullReadFinds.HOLE)
+        self.scan()
+        store.queue_recheck(self.con, [key_of(self.path)])
+        store.start_queued_rechecks(self.con)
+        with self.assertLogs(engine.log, "WARNING") as logs:
+            self.assertEqual(self.scan()["new_corrupt"], [])
+        still = [m for m in logs.output if "STILL CORRUPT" in m]
+        self.assertEqual(len(still), 1, logs.output)
+        self.assertIn("zero bytes", still[0])
+
     def test_two_checks_finding_the_same_say_it_once(self):
         self.put(media(3 * MB))
         same = "cut off: 200.0 KB of its 291.7 MB are missing at the end"
@@ -788,20 +799,60 @@ class TestKnownBefore(_Scan):
             if result is OK:                 # (not asked for: its share of the files that are checked again)
                 self.con.execute("UPDATE files SET deep_status=NULL, deep_at=NULL, verdict='pending'")
                 self.con.commit()
-                self.assertIsNone(self.row()["verdict_before"])
             else:
                 store.queue_recheck(self.con, [key_of(self.path)])
                 store.start_queued_rechecks(self.con)
 
+    BROKEN = {"status": "corrupt", "detail": "no frames decode at 1.1min", "errors": 9}
+
+    def find(self):
+        with mock.patch.object(checks, "deep_check", lambda *a: dict(self.BROKEN)):
+            return len(self.scan()["new_corrupt"])
+
     def test_what_happened_on_another_pc_is_not_imported(self):
         """Corrupt there before a re-check: here it's still a new find, which the safety brake counts."""
         self.assertLessEqual({"verdict_before", "fresh_left"}, store.LOCAL_ONLY)
+        self.put(media(3 * MB))
+        self.con.execute("UPDATE files SET verdict='corrupt', deep_status='corrupt', probe_status='ok', imported=1, "
+                         "queued='recheck'")
+        self.con.commit()
+        store.start_queued_rechecks(self.con)
+        self.assertEqual(self.find(), 1)
+
+    def test_damage_found_after_the_recheck_is_a_new_find(self):
+        """The re-check ended as suspect; real damage weeks later counts."""
+        self.put(TestDamageOnlyTheFullReadFinds.HOLE)
+        self.scan()
+        store.queue_recheck(self.con, [key_of(self.path)])
+        store.start_queued_rechecks(self.con)
+        with mock.patch.object(checks, "picture_broken_at", return_value=False):
+            self.scan()
+        store.finish_rechecks(self.con)
+        self.assertEqual(self.row()["verdict"], "suspect")
+        self.con.execute("UPDATE files SET deep_status=NULL")
+        self.con.commit()
+        self.assertEqual(self.find(), 1)
+
+    def test_a_good_file_you_marked_is_a_new_find_later(self):
+        self.put(media(3 * MB))
+        self.scan()
+        store.set_override(self.con, key_of(self.path), "replace")
+        store.queue_recheck(self.con, [key_of(self.path)])
+        store.start_queued_rechecks(self.con)
+        self.assertEqual(self.find(), 1)
+
+    def test_a_different_file_there_while_an_earlier_version_ran(self):
+        """It cleared the results, but not what it doesn't know."""
+        self.put(media(3 * MB))
+        self.con.execute("UPDATE files SET verdict_before='corrupt', hash_again=1")
+        self.con.commit()
+        self.assertEqual(self.find(), 1)
 
     def test_an_ignored_file_is_not_read_again(self):
         self.put(media(3 * MB))
         self.scan()
         self.con.execute("UPDATE files SET user_override='ignore', verdict='ignored', hash_status='corrupt', "
-                         "hash_again=1")
+                         "hash_detail='x', hash_again=1")
         self.con.commit()
         self.assertEqual(self.scan()["fingerprinted"], 0)
         self.assertEqual(self.row()["hash_again"], 1)                    # (it is once you no longer ignore it)

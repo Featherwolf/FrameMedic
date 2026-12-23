@@ -506,7 +506,8 @@ def refresh_verdict(con, pkey: str) -> str | None:
 def reset_checks(con, where: str, params=()) -> int:
     # a checksum taken earlier stays as the baseline and is compared again soon (hash_at=0), so asking for
     # a re-check never switches off silent-corruption detection for the file. What reading the whole file found stays
-    # until it has been read again: the samples of the other checks could miss it, and the file would pass as OK
+    # until it has been read again: the samples of the other checks could miss it, and the file would pass as OK.
+    # (verdict_before: found by a check made here, not elsewhere or only marked by you)
     cur = con.execute(f"""UPDATE files SET probe_at=NULL, probe_status=NULL, probe_detail=NULL, deep_at=NULL,
                           deep_status=NULL, deep_detail=NULL, deep_errors=NULL,
                           hash_again=CASE WHEN hash_status IN ('corrupt','suspect') THEN 1 ELSE hash_again END,
@@ -514,7 +515,8 @@ def reset_checks(con, where: str, params=()) -> int:
                           hash_status=CASE WHEN hash_status IN ('corrupt','suspect') THEN hash_status
                                            WHEN hash IS NOT NULL THEN 'ok' END,
                           hash_at=CASE WHEN hash IS NOT NULL THEN 0 ELSE hash_at END,
-                          verdict_before=COALESCE(verdict, verdict_before), verdict=NULL WHERE {where}""",
+                          verdict_before=CASE WHEN imported IS NULL AND COALESCE(user_override, '')!='replace'
+                                              THEN COALESCE(verdict, verdict_before) END, verdict=NULL WHERE {where}""",
                       params)
     con.commit()
     return cur.rowcount

@@ -890,7 +890,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
 
     def hash_queue(new_only: bool) -> list[str]:
         # what an earlier full read found stands until the file is read again: first, and whatever the settings
-        again = q("SELECT pkey FROM files WHERE hash_again=1 AND probe_status IS NOT NULL AND "
+        again = q("SELECT pkey FROM files WHERE hash_again=1 AND hash_status IN ('corrupt','suspect') AND probe_status IS NOT NULL AND "
                   f"COALESCE(verdict, '')!='ignored' AND {readable_again}" +
                   (f" AND {followed_sql}" if only_new_files else ""), followed) if new_only else []
         if not fp_on:
@@ -1082,15 +1082,16 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     v = store.refresh_verdict(con, k)
                     if v == "corrupt" and "restored" in res:
                         store.note_restored(con, k, res["restored"])
-                    if v == "corrupt" and before != v and r["verdict_before"] == "corrupt":
-                        log.warning("STILL CORRUPT after a re-check [%s] %s: %s", task, r["path"], res.get("detail", ""))
+                    # (known before the re-check that's going on now: not a new find)
+                    known = v == r["verdict_before"] == "corrupt" and (
+                        r["queued"] == "rechecking" or (r["hash_again"] and r["hash_status"] in ("corrupt", "suspect")))
+                    if known:
+                        if res["status"] == "corrupt":
+                            log.warning("STILL CORRUPT after a re-check [%s] %s: %s", task, r["path"], res.get("detail", ""))
                     elif v != before and v in ("corrupt", "suspect"):
                         stats["new_" + v].append(r["path"])
                         found_new = True
                         log.warning("%s [%s] %s: %s", v.upper(), task, r["path"], res.get("detail", ""))
-                    if r["verdict_before"] and (v == "ok" or (task == "deep" and v != "corrupt")):
-                        # (the re-check cleared it: damage found from now on is a new find)
-                        con.execute("UPDATE files SET verdict_before=NULL WHERE pkey=?", (k,))
                     done_count += 1
                     if record:
                         record.save(stats)
