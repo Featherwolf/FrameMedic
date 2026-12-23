@@ -177,10 +177,13 @@ def read_fault(path: str, chunk: int = 4 * 1024 * 1024) -> str | None:
         _thread_background(False)
 
 
+TRY_AGAIN = "; will try again"       # (left out for a check that's made once)
+
+
 def _unread(why: str) -> dict:
     return {"status": "error", "errors": 0,
-            "detail": f"couldn't read the file ({why}). This isn't damage: it may be in use, or the drive or network "
-                      "has a problem; will try again"}
+            "detail": f"couldn't read the file ({why}). This isn't damage: it may be in use or gone, or the drive or "
+                      "network has a problem" + TRY_AGAIN}
 
 
 def _damage(path: str, res: dict) -> dict:
@@ -227,7 +230,7 @@ def _probe(cfg: dict, path: str) -> dict:
         if why or access_problem(first):
             # the file couldn't be read at all (locked, permissions, drive or share gone): try again later,
             # never treat that as damage
-            return {"status": "error", "detail": f"couldn't read the file ({why or first[-160:]}); will try again"}
+            return _unread(why or first[-160:])
         return {"status": "corrupt", "detail": f"unreadable: {first[-200:]}"}
     streams = data.get("streams", [])
     video = [s for s in streams if s.get("codec_type") == "video"
@@ -967,7 +970,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
     results = [(dec(cfg, path, s, ln, vidx), ln, is_tail) for s, ln, is_tail in segs]
     blocked = next((r["access"] for r, _, _ in results if r.get("access")), None)
     if blocked:
-        return {"status": "error", "detail": f"couldn't read the file ({blocked}); will try again", "errors": 0}
+        return _unread(blocked)
     rates = sorted(r["frames"] / ln for r, ln, t in results if not t and ln > 0 and r["frames"] > 0)
     own_rate = max(10.0, rates[len(rates) // 2]) if rates else None
 
@@ -1021,10 +1024,10 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
                         results[i] = ({**r, "audio": r["audio"] - drop, "errors": r["errors"] - drop,
                                        "resync": again["resync"]}, length, is_tail)
     except _Unreadable as e:
-        return {"status": "error", "detail": f"couldn't read the file ({e}); will try again", "errors": 0}
+        return _unread(str(e))
     blocked = next((r["access"] for r, _, _ in results if r.get("access")), None)
     if blocked:                       # it became unreadable during the retries: try again another time
-        return {"status": "error", "detail": f"couldn't read the file ({blocked}); will try again", "errors": 0}
+        return _unread(blocked)
     # what was said while opening the file is the same for every sample: it counts once (for a file decoded
     # whole, within that decode)
     once = tally(opened["err"] if opened["ok"] and not whole else "", cfg, vcodec, streams)

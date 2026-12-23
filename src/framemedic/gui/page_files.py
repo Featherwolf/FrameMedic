@@ -468,9 +468,8 @@ class FilesPage(QWidget):
             found = (p.get("status"), (d or {}).get("status"))
             verdict = next((text for st, text in (("corrupt", "CORRUPT"), ("error", "COULDN'T BE CHECKED"),
                                                   ("suspect", "SUSPECT")) if st in found), "OK")
-            text = (f"{path}\n\nResult: {verdict}\n\nQuick check: {p.get('status')} {p.get('detail', '')}\n"
-                    f"Deep check: {(d or {}).get('status', 'skipped')} {(d or {}).get('detail', '')}")
-            dlg.set_text(text.replace("; will try again", ""))       # (a scan does; this check is made once)
+            dlg.set_text(f"{path}\n\nResult: {verdict}\n\nQuick check: {p.get('status')} {p.get('detail', '')}\n"
+                         f"Deep check: {(d or {}).get('status', 'skipped')} {(d or {}).get('detail', '')}")
             dlg.setWindowTitle("Check result")
 
         run_job(self, lambda: engine.check_one(self.get_ctx(), path), key="check-now", on_done=done,

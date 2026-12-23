@@ -179,6 +179,15 @@ class TestAFileThatCantBeReadIsNotDamaged(unittest.TestCase):
             with self.assertRaises(OSError):
                 checks.probe(self.cfg, self.file(False))
 
+    def test_a_file_in_use_gets_the_same_message(self):
+        with mock.patch.object(checks, "run_tool", return_value=(1, "", "film.mkv: Permission denied", False)):
+            r = checks.probe(self.cfg, self.file(False))
+            self.assertEqual(r["status"], "error")
+            self.assertIn("isn't damage", r["detail"])
+            once = engine.check_one(types.SimpleNamespace(cfg=self.cfg, tools={"ffmpeg": "x", "ffprobe": "x"}),
+                                    self.file(False))
+        self.assertNotIn("will try again", once["probe"]["detail"])       # (that check is made once)
+
     def test_what_it_says(self):
         r = checks._damage(self.file(True), dict(CORRUPT))
         self.assertIn("near 8 MB", r["detail"])
@@ -258,11 +267,10 @@ class TestCheckNow(_Rules):
         return shown[-1]
 
     def test_a_file_that_couldnt_be_read_isnt_ok(self):
-        err = {"status": "error", "detail": "couldn't read the file (Invalid argument); will try again"}
+        err = {"status": "error", "detail": "couldn't read the file (Invalid argument)"}
         for res in ({"probe": err}, {"probe": {"status": "suspect", "detail": ""}, "deep": err}):
             text = self.result(res)
             self.assertIn("Result: COULDN'T BE CHECKED", text)
-            self.assertNotIn("will try again", text)
         self.assertIn("Result: OK", self.result({"probe": {"status": "ok"}, "deep": {"status": "ok"}}))
         self.assertIn("Result: CORRUPT", self.result({"probe": {"status": "ok"}, "deep": dict(CORRUPT)}))
 

@@ -4557,6 +4557,8 @@ def check_one(ctx: Context, path: str, dense: bool = False) -> dict:
     out = {"probe": p}
     if p["status"] in ("ok", "suspect"):
         out["deep"] = checks.deep_check(ctx.cfg, path, p["duration"], p["info"], dense)
+    for r in out.values():                       # (this check is made once)
+        r["detail"] = (r.get("detail") or "").replace(checks.TRY_AGAIN, "")
     return out
 
 
