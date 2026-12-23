@@ -1045,7 +1045,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         res = fut.result()
                     except proc.Aborted:
                         stats["abandoned"] += 1         # not recorded: stays unchecked
-                        if task == "hash" and new_only:
+                        if task == "hash" and new_only and r["hash_again"]:
                             turns.cut_off(k, budget)
                         continue
                     except Exception as e:
@@ -3090,18 +3090,18 @@ class _LongReads:
     """Whole files that have to be read again before a scan's checks. They get up to a quarter of the time it has, so
     the checks always get their turn; and about once a week one that needs longer (or that was cut off when it went
     first) goes first as well, so it isn't put off for ever where the checks fill every scan. One that had such a turn
-    lets the others go before it. (files.fresh_left: when a file's turn was.)"""
+    lets the others go before it. (files.fresh_left: when a file's turn was; the counter: when the last one was.)"""
 
     def __init__(self, con, budget: Budget | None):
         self.con = con
         self.left = (budget.deadline - now()) / 4 if budget is not None and budget.deadline is not None else None
+        self.last = store.counter(con, "long_read")
+        self.had_turn = 0 <= now() - self.last < 7 * DAY
         self.turn = None                 # (file, what its fresh_left was): marked, but not read yet
-        self.had_turn = con.execute("SELECT 1 FROM files WHERE fresh_left > ? AND fresh_left <= ? LIMIT 1",
-                                    (now() - 7 * DAY, now())).fetchone()
 
     def first(self, f) -> bool:
         """Does this one go before the checks?"""
-        if self.left is None or f["user_override"] == "replace":
+        if self.left is None:
             return True
         need = (f["size"] or 0) / SLOW_READ
         since = now() - (f["fresh_left"] or 0)           # (below 0: marked while the PC's clock was ahead)
@@ -3111,6 +3111,7 @@ class _LongReads:
         if self.had_turn or 0 <= since < 14 * DAY:
             return False
         self.had_turn, self.left, self.turn = True, 0.0, (f["pkey"], f["fresh_left"])
+        store.set_counter(self.con, "long_read", now())
         self._mark(f["pkey"], now())
         return True
 
@@ -3129,6 +3130,7 @@ class _LongReads:
     def give_back(self) -> None:
         """A turn that wasn't used after all."""
         if self.turn:
+            store.set_counter(self.con, "long_read", self.last)
             self._mark(*self.turn)
             self.turn = None
 

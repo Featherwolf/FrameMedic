@@ -753,8 +753,7 @@ class TestDamageOnlyTheFullReadFinds(_Scan):
 
     def long_one_done_lately(self):
         """Another file had this week's turn."""
-        self.con.execute("INSERT INTO files(pkey, path, fresh_left) VALUES('other','other',?)", (now(),))
-        self.con.commit()
+        store.set_counter(self.con, "long_read", now())
         return mock.MagicMock()
 
     def test_it_isnt_put_off_for_ever(self):
@@ -809,7 +808,7 @@ class TestDamageOnlyTheFullReadFinds(_Scan):
             self.con.execute("UPDATE files SET hash_again=1")
             with self.long_one_done_lately(), mock.patch.object(engine, "SLOW_READ", 1000.0):
                 engine.run_checks(self.con, self.ctx, engine.Budget(self.ctx, minutes=10))
-            self.assertIsNone(self.con.execute("SELECT fresh_left FROM files WHERE pkey!='other'").fetchone()[0])
+            self.assertIsNone(self.row()["fresh_left"])
 
     def test_a_long_read_waits_also_when_samples_found_it_before(self):
         """The samples don't confirm it this time, so the whole file has to be read."""
@@ -831,6 +830,7 @@ class TestDamageOnlyTheFullReadFinds(_Scan):
         for name, days in left.items():
             self.con.execute("INSERT INTO files(pkey, path, size, fresh_left) VALUES(?,?,?,?)",
                              (name, name, 10 ** 12, None if days is None else now() - days * 86400))
+        store.set_counter(self.con, "long_read", max((now() - d * 86400 for d in left.values() if d is not None), default=0))
         self.con.commit()
         return {r["pkey"]: r for r in self.con.execute("SELECT * FROM files")}
 
@@ -843,6 +843,52 @@ class TestDamageOnlyTheFullReadFinds(_Scan):
                            ({"a": None, "b": -1000}, True), ({"a": -1000}, True)):         # (the clock was wrong)
             f = self.waiting(**left)
             self.assertEqual(self.turns().first(f["a"]), goes, left)
+
+    def test_the_turn_is_kept_when_its_file_is_gone(self):
+        """Replaced, its row goes: the next long read still waits a week."""
+        f = self.waiting(a=None, b=None)
+        self.assertTrue(self.turns().first(f["a"]))
+        self.con.execute("DELETE FROM files WHERE pkey='a'")
+        self.assertFalse(self.turns().first(f["b"]))
+
+    def test_a_file_you_marked_takes_no_scan_for_itself(self):
+        """Marked Replace, but nothing can replace it: its long read waits for a turn like the others."""
+        f = self.waiting(a=1)
+        self.con.execute("UPDATE files SET user_override='replace'")
+        self.assertFalse(self.turns().first(self.con.execute("SELECT * FROM files").fetchone()), f)
+
+    def test_a_new_files_first_checksum_is_no_long_read(self):
+        self.put(media(3 * MB), age_days=1)
+        with mock.patch.object(checks, "full_read", side_effect=engine.proc.Aborted):
+            self.scan()
+        self.assertIsNone(self.row()["fresh_left"])
+
+    def test_the_one_that_waited_longest_goes_first(self):
+        """In the scan's own checks, and before a replacement; each time only one gets the turn."""
+        self.put(self.HOLE)
+        self.scan()
+        other = os.path.join(os.path.dirname(self.path), "another.mkv")
+        with open(other, "wb") as f:
+            f.write(self.HOLE)
+        os.utime(other, (time.time() - 40 * 86400,) * 2)
+        self.files.append(other)
+        engine.sync_inventory(self.con, self.ctx)
+        self.con.execute("UPDATE files SET changed_at=NULL")
+        self.scan()
+        for first, last in ((self.path, other), (other, self.path)):
+            self.con.execute("UPDATE files SET fresh_left=?, hash_again=1 WHERE pkey=?", (now() - 15 * 86400, key_of(last)))
+            self.con.execute("UPDATE files SET fresh_left=NULL, hash_again=1 WHERE pkey=?", (key_of(first),))
+            for go in (lambda: engine.run_checks(self.con, self.ctx, engine.Budget(self.ctx, minutes=10)),
+                       lambda: (self.con.execute("UPDATE files SET hash_again=NULL"),
+                                engine.plan_replacements(self.con, self.ctx, True, 5,
+                                                         engine.Budget(self.ctx, minutes=10), before_checks=True))):
+                store.set_counter(self.con, "long_read", 0)
+                self.con.commit()
+                with mock.patch.object(engine, "SLOW_READ", 1000.0), \
+                        mock.patch.object(checks, "full_read", side_effect=engine.proc.Aborted) as read:
+                    go()
+                self.assertEqual(read.call_args_list[0][0][1], first)
+                self.con.execute("UPDATE files SET fresh_left=NULL WHERE pkey=?", (key_of(first),))
 
     def test_long_reads_get_a_quarter_of_a_scan(self):
         f = self.waiting(a=None, b=None, c=None, d=None)
@@ -858,6 +904,7 @@ class TestDamageOnlyTheFullReadFinds(_Scan):
 
     def week_later(self, days):
         self.con.execute("UPDATE files SET fresh_left=fresh_left-?", (days * 86400,))
+        self.con.execute("UPDATE counters SET value=value-? WHERE name='long_read'", (days * 86400,))
         self.con.commit()
 
     def test_a_finding_too_big_to_read_again_doesnt_stop_the_checks(self):

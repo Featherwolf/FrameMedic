@@ -259,6 +259,19 @@ def _repair_v12(con) -> None:
     con.execute("PRAGMA user_version=12")
 
 
+def counter(con, name: str) -> int:
+    """A number kept in this database, 0 when there's none yet."""
+    con.execute("CREATE TABLE IF NOT EXISTS counters(name TEXT PRIMARY KEY, value INTEGER)")
+    r = con.execute("SELECT value FROM counters WHERE name=?", (name,)).fetchone()
+    return r[0] if r else 0
+
+
+def set_counter(con, name: str, value: float) -> None:
+    con.execute("CREATE TABLE IF NOT EXISTS counters(name TEXT PRIMARY KEY, value INTEGER)")
+    con.execute("INSERT INTO counters(name, value) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+                (name, int(value)))
+
+
 def next_seq(con) -> int:
     """The next number in this database's own order of events (never a clock: a check counts for a replacement
     only if it came after the replacement arrived, in this order)."""
