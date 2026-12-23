@@ -694,6 +694,10 @@ class TestKnownBefore(_Scan):
                 store.queue_recheck(self.con, [key_of(self.path)])
                 store.start_queued_rechecks(self.con)
 
+    def test_what_happened_on_another_pc_is_not_imported(self):
+        """Corrupt there before a re-check: here it's still a new find, which the safety brake counts."""
+        self.assertLessEqual({"verdict_before", "fresh_left"}, store.LOCAL_ONLY)
+
     def test_an_ignored_file_is_not_read_again(self):
         self.put(media(3 * MB))
         self.scan()

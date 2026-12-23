@@ -335,8 +335,9 @@ def _repair_v17(con) -> None:
 
 
 # never copied from another database: they record what was done on this PC
-LOCAL_ONLY = {"release_group", "tdarr_note", "changed_at", "restored_check", "hash_error",
-              "hash_error_at", "local_deep_at", "local_deep_qid", "local_deep_fid", "local_deep_seq", "local_deep_proof", "arrival_seq",
+LOCAL_ONLY = {"release_group", "tdarr_note", "changed_at", "restored_check", "hash_error", "hash_error_at",
+              "fresh_left", "verdict_before", "local_deep_at", "local_deep_qid", "local_deep_fid", "local_deep_seq",
+              "local_deep_proof", "arrival_seq",
               "verified_proof", "verified_seq", "wait_reason", "wait_kind", "wait_since", "restore_unmonitored"}
 
 
