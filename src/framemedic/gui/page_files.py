@@ -128,7 +128,14 @@ class FilesModel(QAbstractTableModel):
                 lambda r: r["by"].lower(), lambda r: r["path"].lower(), lambda r: r["size"] or 0, lambda r: r["mtime"] or 0,
                 lambda r: r["checked"] or 0, lambda r: r["problem"]][column]
         self.layoutAboutToBeChanged.emit()
+        # the highlighted rows follow their files: Qt remembers them by row number, so without this a sort moved
+        # the highlight (and whatever is done with it, such as Replace on next run) to other files
+        kept = self.persistentIndexList()
+        keys = [self.rows[i.row()]["pkey"] for i in kept]
         self.rows.sort(key=keyf, reverse=(order == Qt.DescendingOrder))
+        if kept:
+            at = {r["pkey"]: n for n, r in enumerate(self.rows)}
+            self.changePersistentIndexList(kept, [self.index(at[k], i.column()) for k, i in zip(keys, kept)])
         self.layoutChanged.emit()
 
     def set_rows(self, rows):

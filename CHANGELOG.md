@@ -6,6 +6,10 @@
 - Replacements › Quarantine has a **Deleted** column: when each original will be deleted ("In 3 days (…)"), or
   why it won't be.
 
+**Safer**
+- **Files:** sorting the list keeps the same files highlighted. Before, the highlight stayed on the row, so *Replace on
+  next run* and the other actions could go to a different file.
+
 **Fixed**
 - A replacement you picked yourself is followed. If a download times out and you grab one later, or you swap the
   new copy for another file in Sonarr/Radarr (before or after its check), FrameMedic checks the file Sonarr/Radarr
