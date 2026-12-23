@@ -113,6 +113,31 @@ class TestZerosInTheWholeFile(_Files):
                 self.assertIn("the picture is broken there", r["detail"])
                 self.assertGreaterEqual(checks.zero_blocks_sampled(self.write(data))["zero"], 2)
 
+    def test_zeros_where_the_next_part_must_start(self):
+        """In a Matroska file that's damage by the format's own rules: nothing has to be decoded to tell."""
+        info = {**INFO, "video_duration": 1200.0}
+        half = cluster(media(MB)) + bytes(3 * MB)
+        for what, data, found in (("its end never written", mkv(void(9 * KB), half), True),
+                                  ("a hole over the start of a cluster", mkv(half, cluster(media(MB))), True),
+                                  ("room after the file's own end", mkv(cluster(media(MB))) + bytes(3 * MB), False),
+                                  ("no length of its own", mkv(half, unknown=True), False),
+                                  ("a hole inside a cluster", mkv(cluster(media(MB) + bytes(3 * MB))), False)):
+            with self.subTest(what), mock.patch.object(checks, "run_tool", side_effect=FileNotFoundError("no ffprobe")):
+                path = self.write(data)
+                hurt = []
+                self.assertIs(checks.picture_broken_at(self.cfg, path, 1200.0, info, [MB]), True if found else None)
+                checks.picture_broken_at(self.cfg, path, 1200.0, info, [5, MB], hurt)
+                self.assertEqual(hurt, [MB] if found else [])
+
+    def test_zeros_never_belong_in_a_broadcast_format(self):
+        """Every packet of a .ts and every pack of an .mpg starts with a mark of its own, whatever is in it."""
+        for container in ("mpegts", "mpeg"):
+            for codec in ("mpeg2video", "vc1", "dnxhd", "h264"):
+                info = {**INFO, "video": [codec + " 1920x1080"], "audio": ["pcm_bluray 2ch"], "container": container}
+                self.assertEqual(checks.odd_zeros(info), 128 * KB, info)
+        data = b"G" + media(3 * MB) + bytes(700 * KB) + media(3 * MB)
+        self.assertEqual(self.read(data, info, name="film.ts")["status"], "suspect")
+
     def test_a_gap_of_one_missing_article_makes_a_file_suspect(self):
         for size in (200 * KB, 700 * KB, 1900 * KB):
             for at in (MB, MB + 12345, 3 * MB + 777):          # wherever it starts
@@ -410,16 +435,17 @@ class TestWhereThePictureIsBroken(_Files):
         def packets(cfg, path, vidx, interval):
             a, _, b = interval.partition("%")
             lo, off = float(a) - 1.5, 0.5 * (vidx == "a:0")
+            self.jumps += b == "+#1"
             have = [t for t in range(1200) if t not in (sound_gone if vidx == "a:0" else gone)]
             if not jumps:                        # (every jump lands at the start, and reading goes on from there)
                 have = have[:1] if b == "+#1" else [t for t in have if t <= float(b) - 1.5]
                 return [(t + off + 1.5, t % keys == 0, int((t + off) * scale)) for t in have]
             if b == "+#1":                       # (without an index: the first packet from there on)
-                have = [t for t in have if t >= (min(lo, 604) if no_index else lo)][:1]
+                have = [t for t in have if t >= (min(lo, 604) if no_index else lo)][:1] or have[-1:]
             else:
                 have = [t for t in have if lo - 2 <= t <= float(b) - 1.5]
             return [(t + off + 1.5, t % 10 == 0, int((t + off) * 1000)) for t in have]
-        self.asked = []
+        self.asked, self.jumps = [], 0
 
         def decode(cfg, path, start, length, vidx, **kw):
             self.asked.append((start, start + length))
@@ -477,6 +503,38 @@ class TestWhereThePictureIsBroken(_Files):
         self.assertIs(self.look(305_000, 605_000, errors=[305, 605], **pcm), True)
         gone = range(605, 607)                                                       # (one error, and 2 seconds missing)
         self.assertIs(self.look(605_500, errors=[604], gone=gone, sound_gone=gone, **pcm), True)
+
+    def test_a_last_picture_that_stays_up(self):
+        """Shown until the end, when the sound is over already or the pictures come seldom: nothing is missing."""
+        end = range(1150, 1200)
+        self.assertIsNone(self.look(1160_000, gone=end, sound_gone=range(1100, 1200)))
+        self.assertIsNone(self.look(1160_000, gone=[1147, 1148, *end], sound_gone=end))
+
+    def test_errors_belong_to_one_place_only(self):
+        """A damaged picture after a black scene: every stretch of zeros in the scene leads up to it."""
+        pcm = {"audio": ["pcm_s24le 6ch"], "container": "mov,mp4"}
+        scene = [601_000, 602_000, 603_000, 604_000]
+        self.assertIs(self.look(*scene, errors=[608], **pcm), False)
+        hurt = []
+        self.assertIsNone(self.look(*scene, errors=[603], hurt=hurt, **pcm))
+        self.assertEqual(len(hurt), 1)
+
+    def test_it_stops_at_the_first_sure_place(self):
+        self.look(300_000, 605_000, 900_000, errors=[300, 605, 900])
+        self.assertLess(max(b for _a, b in self.asked if b > 299), 1200)
+        self.assertEqual([a for a, _b in self.asked if a in (600, 900)], [])
+
+    def test_it_takes_a_limited_time(self):
+        clock = iter(range(0, 10 ** 6, 50))
+        with mock.patch.object(checks.time, "monotonic", lambda: next(clock)):
+            self.assertIsNone(self.look(*range(100_000, 900_000, 100_000)))
+        self.assertLess(len(self.asked), 8)
+
+    def test_a_file_that_ends_early_needs_few_jumps(self):
+        """Without its index each one reads through the file."""
+        end = range(600, 1200)
+        self.assertIs(self.look(700_000, gone=end, sound_gone=end), True)
+        self.assertLessEqual(self.jumps, 3)
 
     def test_which_places_are_broken(self):
         for errors, broken, places in (([605], True, [605_000]), (range(1200), None, [300_000, 605_000, 900_000]),

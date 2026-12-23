@@ -16,9 +16,10 @@
 - **Stop now** also stops the check made right before a replacement, and that file is then left where it is.
 - **Check now** no longer says OK for a file it couldn't read.
 - A good `.ts` or `.m2ts` recording with keyframes far apart is no longer called corrupt.
-- Zeros in a file only count as damage where the picture is broken or missing. Room a program left free no longer makes
-  a file corrupt; at most it's suspect, when that room is among the picture's own data. Files called damaged for zero
-  bytes are looked at again, and stay marked until that's done.
+- Zeros in a file only count as damage where the picture is broken or missing, or when they fill the last quarter of a
+  recording that doesn't store its length. Room a program left free no longer makes a file corrupt; at most it's
+  suspect, when that room is among the picture's own data. Files called damaged for zero bytes are looked at again,
+  and stay marked until that's done.
 - A video whose picture stands still for a while, such as a slideshow, is no longer called corrupt for having no
   frames there.
 - What a full read of a file found stays until the file is read again. Before, **Check again** could turn a damaged

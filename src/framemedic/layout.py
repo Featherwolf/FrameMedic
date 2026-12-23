@@ -86,6 +86,24 @@ def _parts(fh, size: int) -> Iterator[tuple[bool, int, int]]:
         pos += n
 
 
+def unwritten_from(path: str, least: int = 1 << 20) -> int | None:
+    """Where a Matroska file that knows its own length has `least` zero bytes or more in place of its next part. No part
+    starts with a zero byte, so that's never room somebody left: this was not written, or it was lost."""
+    with open(path, "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        seg = _segment(fh)
+        if not seg or seg[2] is None:
+            return None
+        at, end = seg[1], min(size, seg[1] + seg[2])
+        for _media, _start, at in _parts(fh, end):
+            if proc.ABORT.is_set():
+                raise proc.Aborted()
+        if at + least > end:
+            return None
+        fh.seek(at)
+        return None if fh.read(least).strip(b"\0") else at
+
+
 def beside_media(path: str, until: int) -> list[tuple[int, int]]:
     """The parts of the file up to `until` that hold no picture or sound: headers, indexes, attachments and room
     left free, which may all hold zeros. Empty for a file whose layout can't be followed."""

@@ -20,6 +20,7 @@ import os
 import random
 import re
 import threading
+import time
 
 from . import layout, paths, proc
 from .proc import run_tool
@@ -278,7 +279,7 @@ def _probe(cfg: dict, path: str) -> dict:
     # (without any end to be found, zeros over the last quarter are an end that was never written: no picture there)
     unwritten = no_length is False and zb.get("tail", 0) >= max(2, zb["sampled"] / 4)
     if zb["zero"] >= 2 and (not video or unwritten or
-                            picture_broken_at(cfg, path, duration, info, zb.get("at") or [])):
+                            picture_broken_at(cfg, path, duration, info, zb.get("at") or [], limit=120.0)):
         return {**res, "status": "corrupt", "read_directly": True,
                 "detail": f"{zb['zero']} of {zb['sampled']} sampled blocks are all zero "
                           f"bytes (unwritten data: an incomplete download or copy)"}
@@ -332,6 +333,8 @@ def odd_zeros(info: dict | None) -> int | None:
     """How many zero bytes in a row are odd in this kind of file; None when any number can be normal."""
     info = info or {}
     codec = ((info.get("video") or [""])[0].split() or [""])[0].lower()
+    if not {"mpegts", "mpeg"}.isdisjoint((info.get("container") or "").split(",")):
+        return 128 << 10                             # (made of small packets that all start with a mark of their own)
     if codec in FULL_SIZE_FRAMES:
         return None
     # (silence in uncompressed sound is zeros too; Matroska stores it in small blocks, others up to a second in one)
@@ -343,11 +346,15 @@ def odd_zeros(info: dict | None) -> int | None:
 MAX_PLACES = 8           # places in one file where the picture is decoded to see whether it's broken
 
 
-def _byte_to_time(cfg, path: str, vidx: int, at: int, duration: float, clock: float) -> tuple[list[float], float] | None:
+def _byte_to_time(cfg, path: str, vidx: int, at: int, duration: float, clock: float,
+                  until: float) -> tuple[list[float], float] | None:
     """(the times of the keyframes before it, its own time) for the file's data at byte `at`, or None."""
     lo, hi, found = 0.0, duration, None
-    for _ in range(16):
-        mid = (lo + hi) / 2 if found is not None else lo
+    for step in range(16):
+        # (from the end second: when nothing can be found past the place, that's the last picture before it already)
+        mid = 0.0 if step == 0 else duration if step == 1 else (lo + hi) / 2
+        if time.monotonic() > until:
+            return None
         got = _packets(cfg, path, vidx, f"{mid + clock:.3f}%+#1")
         if got is None:
             return None
@@ -389,7 +396,14 @@ def _gap_at(cfg, path: str, vidx: int, at: int, when: float, clock: float, info:
     stored = [(t - clock, pos) for t, _key, pos in pictures + sound]
     before = max((t for t, pos in stored if pos is not None and pos <= at), default=when)
     end = info.get("video_duration")
-    after = min((t for t, _pos in stored if t > before), default=min(when + 8, end) if end else None)
+    after = min((t for t, _pos in stored if t > before), default=None)
+    if after is None and end:
+        # nothing more up to the end: a last picture may stay up that long, unless pictures and sound came regularly
+        shown = sorted(t - clock for t, _key, _pos in pictures if t - clock <= before)
+        regular = len(shown) > 1 and shown[-1] - shown[-2] < 1.5 and \
+            any(t - clock > before - 1.5 for t, _key, _pos in sound)
+        if regular or min(when + 8, end) - before <= SMALL_GAP:
+            after = min(when + 8, end)
     if after is None or (after - before > SMALL_GAP and not info.get("audio")):
         return None
     return max(0.0, after - before)
@@ -400,12 +414,13 @@ SMALL_GAP = 0.5          # ... for this long where the picture has errors as wel
 
 
 def picture_broken_at(cfg: dict, path: str, duration: float, info: dict | None, places: list[int],
-                      broken: list | None = None) -> bool | None:
+                      broken: list | None = None, limit: float = 600.0) -> bool | None:
     """Does decoding the picture where these bytes are played give errors, which it doesn't elsewhere in the file, or is
     nothing stored there at all? False: it plays through all of them. None: it couldn't be told for every one, and none
     is surely broken. (A pause between two pictures is no sign: where nothing moves, a variable frame rate stores none.)
     broken: a list for the places with errors or nothing stored (also when that proves nothing, because there are errors
-    elsewhere as well); without it, the first sure one is enough."""
+    elsewhere as well); without it, the first sure one is enough. limit: seconds after which the places not looked at
+    yet count as untold (without an index every jump reads through the file)."""
     info = info or {}
     vidx = info.get("video_index")
     if vidx is None or not duration or not places:
@@ -423,36 +438,63 @@ def picture_broken_at(cfg: dict, path: str, duration: float, info: dict | None, 
         return max(least, r.get("video", 0)) if r.get("flooded") else (
             r.get("video", 0) or (0 if r["frames"] > 0 else None))
 
-    plays, empty, bad = 0, [], []        # bad: (place, errors)
-    clean = None                         # does the file decode without errors away from these places?
+    plays, empty, bad = 0, [], []        # bad: (time, its keyframe, errors, place)
+    clean = sure = False                 # clean: does the file decode without errors away from these places?
+    found: list[float] = []
+    until = time.monotonic() + limit
+    try:
+        at = layout.unwritten_from(path)
+    except OSError:
+        at = None
+    if at is not None:
+        if broken is not None:
+            broken.append(max((p for p in places if p <= at), default=places[0]))
+        return True
     try:
         clock = _start_time(cfg, path)
         if clock is None:
             return None
-        found = [(at, _byte_to_time(cfg, path, vidx, at, duration, clock)) for at in places[:MAX_PLACES]]
-        for at, (keys, when) in ((at, f) for at, f in found if f):
+        for at in places[:MAX_PLACES]:
+            place = _byte_to_time(cfg, path, vidx, at, duration, clock, until)
+            if not place:
+                continue
+            keys, when = place
+            found.append(when)
             gap = _gap_at(cfg, path, vidx, at, when, clock, info)
-            n = 0 if gap and gap > GAP_SECONDS else errors(keys[-1], when + 4)
+            n = 0 if gap and gap > GAP_SECONDS else errors(keys[-1], when + 1.5)
             if gap and gap > (SMALL_GAP if n else GAP_SECONDS):
                 empty.append(at)
             # (errors only from one starting point come from starting there)
-            elif n and (len(keys) < 2 or errors(keys[-2], when + 4)):
-                bad.append((at, n))
-                if clean is None:
-                    clean = _clean_elsewhere(cfg, path, vidx, info.get("video_duration") or duration, clock,
-                                             [f[1] for _at, f in found if f], errors)
+            elif n and (len(keys) < 2 or errors(keys[-2], when + 1.5)):
+                bad.append((when, keys[-1], n, at))
+                clean = clean or _clean_elsewhere(cfg, path, vidx, info.get("video_duration") or duration, clock, found,
+                                                  errors)
             elif n == 0 and gap is not None:
                 plays += 1
-            sure = bool(empty or (clean and (len(bad) > 1 or sum(n for _at, n in bad) >= least)))
+            worst = _one_each(bad)
+            sure = bool(empty or (clean and (len(worst) > 1 or sum(b[2] for b in worst) >= least)))
             if sure and broken is None:
                 return True
     except OSError:                      # (the tools couldn't be started)
         return None
     if broken is not None:
-        broken += empty + ([at for at, _n in bad] if clean or not empty else [])
+        broken += empty + ([b[3] for b in _one_each(bad)] if clean or not empty else [])
     if empty or bad:
         return True if sure else None
     return False if plays == len(places) else None
+
+
+def _one_each(bad: list[tuple]) -> list[tuple]:
+    """Of places so close that the same damaged picture was decoded for them, the one with the most errors."""
+    out: list[tuple] = []
+    last = None
+    for b in sorted(bad):
+        if last is not None and b[1] <= last + 1.5:
+            out[-1] = max(out[-1], b, key=lambda x: x[2])
+        else:
+            out.append(b)
+        last = b[0]
+    return out
 
 
 def _clean_elsewhere(cfg, path: str, vidx: int, duration: float, clock: float, times: list[float], errors) -> bool:
@@ -543,14 +585,14 @@ def zero_blocks_sampled(path: str, n: int = 16, block: int = 65536) -> dict:
     """Read n 64 KB blocks spread through the file and count those that are entirely zero bytes. Compressed video
     essentially never contains 64 KB of zeros, but data that was never written (incomplete downloads/copies)
     does. Room a program left free in the file (see layout.beside_media) doesn't count. "tail": how many of them follow
-    each other up to the last one."""
+    each other up to the last one. "at": where they are, those right after a block with data first."""
     try:
         size = os.path.getsize(path)
     except OSError:
         return {"sampled": 0, "zero": 0}
     if n <= 0 or size < block * 8:
         return {"sampled": 0, "zero": 0}
-    zeros, sampled, tail = [], 0, 0
+    zeros, sampled, tail, first = [], 0, 0, set()
     with open(path, "rb", buffering=0) as f:
         for i in range(1, n + 1):
             at = int(size * i / (n + 1)) // 4096 * 4096
@@ -561,10 +603,13 @@ def zero_blocks_sampled(path: str, n: int = 16, block: int = 65536) -> dict:
                 tail += 1
                 if not b.strip(b"\0"):
                     zeros.append((at, block))
+                    if tail == 1:
+                        first.add(at)
                 else:
                     tail = 0
     zeros = _in_media(path, zeros, block)
-    return {"sampled": sampled, "zero": len(zeros), "at": [at for at, _n in zeros], "tail": min(tail, len(zeros))}
+    return {"sampled": sampled, "zero": len(zeros), "tail": min(tail, len(zeros)),
+            "at": sorted((at for at, _n in zeros), key=lambda at: at not in first)}
 
 
 def _in_media(path: str, runs: list[tuple[int, int]], least: int) -> list[tuple[int, int]]:
