@@ -178,6 +178,7 @@ def read_fault(path: str, chunk: int = 4 * 1024 * 1024) -> str | None:
 
 
 TRY_AGAIN = "; will try again"       # (left out for a check that's made once)
+END_UNREAD = "couldn't read the end of the file this time" + TRY_AGAIN
 
 
 def _unread(why: str) -> dict:
@@ -1049,7 +1050,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
         if is_tail and r["frames"] < expected * th["min_frame_ratio"]:
             last = _last_packets(cfg, path, container_duration)
             if last is None:
-                problems.append("couldn't read the end of the file this time (checked again later)")
+                problems.append(END_UNREAD)
                 continue
             any_last = max(last.values(), default=None)
             if any_last is None or any_last < container_duration - 60:
@@ -1062,11 +1063,11 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
                 try:
                     pf = primer_frames()
                 except _Unreadable:
-                    problems.append("couldn't read the end of the file this time (checked again later)")
+                    problems.append(END_UNREAD)
                     continue
                 r2 = dec(cfg, path, max(0.0, lv - seg - 2), seg, vidx, primed=True, primer_frames=pf)
                 if r2.get("access") or r2["timeout"] or r2.get("flooded"):
-                    problems.append("couldn't read the end of the file this time (checked again later)")
+                    problems.append(END_UNREAD)
                 elif dead(r2, seg):
                     hard.append(f"video won't decode near its end ({lv / 60:.1f}min)")
                 elif r2["frames"] < expected_frames(r2["start"], seg) * th["min_frame_ratio"]:
@@ -1096,7 +1097,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
         return _damage(path, {"status": "corrupt", "detail": detail_err, "errors": total_err, "basis": "errors"})
     if total_err >= th["deep_errors_suspect"]:
         problems.insert(0, detail_err)
-    if problems == ["couldn't read the end of the file this time (checked again later)"]:
+    if problems == [END_UNREAD]:
         # the only problem was a read that failed: that says nothing about the file, try again later
         return {"status": "error", "detail": problems[0], "errors": total_err}
     if notes:

@@ -184,6 +184,7 @@ class TestAFileThatCantBeReadIsNotDamaged(unittest.TestCase):
             r = checks.probe(self.cfg, self.file(False))
             self.assertEqual(r["status"], "error")
             self.assertIn("isn't damage", r["detail"])
+            self.assertTrue(checks.END_UNREAD.endswith(checks.TRY_AGAIN))
             once = engine.check_one(types.SimpleNamespace(cfg=self.cfg, tools={"ffmpeg": "x", "ffprobe": "x"}),
                                     self.file(False))
         self.assertNotIn("will try again", once["probe"]["detail"])       # (that check is made once)
