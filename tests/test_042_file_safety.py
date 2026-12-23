@@ -74,9 +74,9 @@ class TestSortingKeepsTheSelectedFiles(_Rules):
 
 
 class _LockedFile:
-    """A real file of which 4 KB in the middle can't be read (another program holds that part locked)."""
+    """A real file of which 4 KB near the end can't be read (another program holds that part locked)."""
 
-    def __init__(self, folder, name="film.mkv", size=6 * MB, locked=True):
+    def __init__(self, folder, name="film.mkv", size=10 * MB, locked=True):
         self.path = os.path.join(folder, name)
         with open(self.path, "wb") as f:
             f.write(b"\x5a" * size)
@@ -84,9 +84,9 @@ class _LockedFile:
         if locked:
             import msvcrt
             self.fh = open(self.path, "r+b")
-            self.fh.seek(size // 2)
+            self.fh.seek(9 * MB)
             msvcrt.locking(self.fh.fileno(), msvcrt.LK_NBLCK, 4096)
-            self.fh.seek(size // 2)
+            self.fh.seek(9 * MB)
 
     def close(self):
         if self.fh:
@@ -164,6 +164,27 @@ class TestAFileThatCantBeReadIsNotDamaged(unittest.TestCase):
                 mock.patch.object(checks, "zero_blocks_sampled", side_effect=OSError(22, "Invalid argument")):
             self.assertEqual(checks.probe(self.cfg, self.file(False))["status"], "error")
 
+    def test_zero_blocks_need_no_second_read(self):
+        out = '{"format": {"format_name": "matroska,webm", "duration": "1200", "size": "6291456"}, "streams": []}'
+        with mock.patch.object(checks, "run_tool", return_value=(0, out, "", False)), \
+                mock.patch.object(checks, "zero_blocks_sampled", return_value={"sampled": 16, "zero": 3}), \
+                mock.patch.object(checks, "read_fault", side_effect=AssertionError("read twice")):
+            r = checks.probe(self.cfg, self.file(False))
+        self.assertEqual(r["status"], "corrupt")
+        self.assertNotIn("read_directly", r)
+
+    def test_a_tool_that_cant_start_isnt_blamed_on_the_file(self):
+        with mock.patch.object(checks, "run_tool", side_effect=FileNotFoundError(2, "not found")):
+            with self.assertRaises(OSError):
+                checks.probe(self.cfg, self.file(False))
+
+    def test_what_it_says(self):
+        r = checks._damage(self.file(True), dict(CORRUPT))
+        self.assertIn("near 8 MB", r["detail"])
+        self.assertIn("isn't damage", r["detail"])
+        gone = checks._damage(os.path.join(self.dir, "gone.mkv"), dict(CORRUPT))
+        self.assertNotIn("MB", gone["detail"])
+
     def test_a_file_that_went_away_and_stopping_a_scan(self):
         self.assertTrue(checks.read_fault(os.path.join(self.dir, "gone.mkv")))
         p = self.file(False)
@@ -183,8 +204,31 @@ class TestNothingMovesOnAReadError(_Rules):
             checks.deep_check = lambda cfg, p, *a: checks._damage(p, dict(CORRUPT))
             out = self.plan()
         self.assertEqual(out[0]["outcome"], "skipped", out[0])
+        self.nothing_moved()
+
+    def nothing_moved(self):
         self.assertTrue(all(os.path.exists(f) for f in self.files))
         self.assertEqual(self.arr.writes, [])
+
+class TestCheckNow(_Rules):
+    def result(self, res):
+        page = page_files.FilesPage(lambda: self.con, lambda: self.ctx)
+        shown = []
+        dlg = types.SimpleNamespace(show=lambda: None, set_text=shown.append, setWindowTitle=lambda t: None)
+        with mock.patch.object(page_files, "TextDialog", return_value=dlg), \
+                mock.patch.object(engine, "run_active", return_value=False), \
+                mock.patch("framemedic.gui.worker.run_job", lambda w, fn, key, on_done, on_fail: on_done(res)):
+            page.check_now(self.files[0])
+        return shown[-1]
+
+    def test_a_file_that_couldnt_be_read_isnt_ok(self):
+        err = {"status": "error", "detail": "couldn't read the file (Invalid argument); will try again"}
+        for res in ({"probe": err}, {"probe": {"status": "suspect", "detail": ""}, "deep": err}):
+            text = self.result(res)
+            self.assertIn("Result: COULDN'T BE CHECKED", text)
+            self.assertNotIn("will try again", text)
+        self.assertIn("Result: OK", self.result({"probe": {"status": "ok"}, "deep": {"status": "ok"}}))
+        self.assertIn("Result: CORRUPT", self.result({"probe": {"status": "ok"}, "deep": dict(CORRUPT)}))
 
 
 class TestRestoredFilesStay(_Rules):

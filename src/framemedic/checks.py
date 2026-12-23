@@ -158,8 +158,10 @@ def access_problem(err: str) -> bool:
 
 def read_fault(path: str, chunk: int = 4 * 1024 * 1024) -> str | None:
     """None when every byte of the file can be read, otherwise why and where not (a drive or network error, a
-    lock, the file gone). Gives up (raises proc.Aborted) as soon as the run is told to stop now."""
+    lock, the file gone). Reads at background priority, and gives up (raises proc.Aborted) as soon as the run is
+    told to stop now."""
     at = 0
+    _thread_background(True)
     try:
         with open(path, "rb", buffering=0) as f:
             while True:
@@ -170,7 +172,15 @@ def read_fault(path: str, chunk: int = 4 * 1024 * 1024) -> str | None:
                     return None
                 at += len(b)
     except OSError as e:
-        return f"{e.strerror or e}, after {at / 1048576:,.0f} MB"
+        return (e.strerror or str(e)) + (f", near {at / 1048576:,.0f} MB" if at else "")
+    finally:
+        _thread_background(False)
+
+
+def _unread(why: str) -> dict:
+    return {"status": "error", "errors": 0,
+            "detail": f"couldn't read the file ({why}). This isn't damage: it may be in use, or the drive or network "
+                      "has a problem; will try again"}
 
 
 def _damage(path: str, res: dict) -> dict:
@@ -181,15 +191,12 @@ def _damage(path: str, res: dict) -> dict:
     why = read_fault(path)
     if why is None:
         return res
-    return {"status": "error", "detail": f"couldn't read the file ({why}); will try again", "errors": 0}
+    return _unread(why)
 
 
 def probe(cfg: dict, path: str) -> dict:
     """The quick check. What ffprobe couldn't open or find counts as damage only in a file that can be read."""
-    try:
-        res = _probe(cfg, path)
-    except OSError as e:                         # (sampling the file met the read error itself)
-        return {"status": "error", "detail": f"couldn't read the file ({e.strerror or e}); will try again"}
+    res = _probe(cfg, path)
     # (blocks of zeros were read directly: nothing more to find out)
     if res["status"] == "corrupt" and not res.get("read_directly"):
         res = _damage(path, res)
@@ -251,7 +258,10 @@ def _probe(cfg: dict, path: str) -> dict:
     fmtname = fmt.get("format_name") or ""
     drm = any(str(s.get("codec_tag_string") or "").lower() in DRM_TAGS for s in streams) or \
         (("mp4" in fmtname or "mov" in fmtname) and mp4_drm(path))
-    zb = zero_blocks_sampled(path, int(cfg["checks"].get("zero_blocks_sampled", 16)))
+    try:
+        zb = zero_blocks_sampled(path, int(cfg["checks"].get("zero_blocks_sampled", 16)))
+    except OSError as e:
+        return _unread(e.strerror or str(e))
     if zb["zero"] >= 2:
         return {**res, "status": "corrupt", "read_directly": True,
                 "detail": f"{zb['zero']} of {zb['sampled']} sampled blocks are all zero "

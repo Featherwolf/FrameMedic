@@ -13,14 +13,15 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   brake; and a file judged only on error counts must fail a second, plain CPU decode before it moves.
 - **Fresh evidence before anything moves.** Before a file is replaced it must be unchanged since it
   was checked, and a new check must find the damage again. A file that can't be read (locked, busy, a
-  share that dropped, a drive error) is retried later, never counted as corrupt: before a decode problem
+  share that dropped, a drive error) is retried later, not counted as corrupt: before a decode problem
   counts, FrameMedic reads the whole file once to be sure it can. A runtime shorter than expected is
   reported, never a reason to replace.
 - **Quarantine, not delete.** A bad file is moved to quarantine before Sonarr/Radarr are asked to drop
   it, and Sonarr/Radarr only delete a record whose file is already safe in quarantine. Restore it with
-  one click; it isn't replaced again unless you mark it *Replace on next run*. A quarantined original is deleted only after its replacement arrived, passed a check made
-  after it arrived, and the quarantine period (14 days by default) has passed since then; never while
-  the safety brake is on, and only while the replacement is still there and good. It's deleted by the first
+  one click; it isn't replaced again unless you mark it *Replace on next run*. A quarantined original is
+  deleted only after its replacement arrived, passed a check made after it arrived, and the quarantine
+  period (14 days by default) has passed since then; never while the safety brake is on, and only while
+  the replacement is still there and good. It's deleted by the first
   Auto-replace scan after that (Report only and new-download checks never delete). The **Deleted** column on
   Replacements shows when, or why not. If Sonarr/Radarr ends up with a different file (one you picked, or an
   upgrade), that file is checked and the period starts again. A replacement that isn't getting on (Sonarr/Radarr

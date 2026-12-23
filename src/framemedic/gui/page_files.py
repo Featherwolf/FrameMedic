@@ -456,15 +456,17 @@ class FilesPage(QWidget):
             info(self, "Check a file", "A scan is running, so this check would compete with it for the disks. "
                                       "Use 'Check again next run' instead, or try again when the scan is done.")
             return
-        dlg = TextDialog(self, "Checking...", f"Checking {path}\n\nThis can take up to a minute for large files.")
+        dlg = TextDialog(self, "Checking...", f"Checking {path}\n\nThis can take a few minutes for a large file.")
         dlg.show()
 
         def done(res):
             p, d = res.get("probe", {}), res.get("deep")
-            verdict = "corrupt" if "corrupt" in (p.get("status"), (d or {}).get("status")) else \
-                      ("suspect" if "suspect" in (p.get("status"), (d or {}).get("status")) else "ok")
-            dlg.set_text(f"{path}\n\nResult: {verdict.upper()}\n\nQuick check: {p.get('status')} {p.get('detail', '')}\n"
-                         f"Deep check: {(d or {}).get('status', 'skipped')} {(d or {}).get('detail', '')}")
+            found = (p.get("status"), (d or {}).get("status"))
+            verdict = next((text for st, text in (("corrupt", "CORRUPT"), ("error", "COULDN'T BE CHECKED"),
+                                                  ("suspect", "SUSPECT")) if st in found), "OK")
+            text = (f"{path}\n\nResult: {verdict}\n\nQuick check: {p.get('status')} {p.get('detail', '')}\n"
+                    f"Deep check: {(d or {}).get('status', 'skipped')} {(d or {}).get('detail', '')}")
+            dlg.set_text(text.replace("; will try again", ""))       # (a scan does; this check is made once)
             dlg.setWindowTitle("Check result")
 
         run_job(self, lambda: engine.check_one(self.get_ctx(), path), key="check-now", on_done=done,
