@@ -15,6 +15,7 @@
   as *Restored by you*, and restored files alone don't set off the safety brake for the same error message.
 - **Stop now** also stops the check made right before a replacement, and that file is then left where it is.
 - **Check now** no longer says OK for a file it couldn't read.
+- A good `.ts` or `.m2ts` recording with keyframes far apart is no longer called corrupt.
 - Room a program left free inside a good file is no longer taken for missing data. Files called damaged for zero
   bytes are checked again at the next full scan.
 - Damage only reading the whole file showed is confirmed by reading it all again before a file is replaced. Before, such a file could be checked again every scan and never replaced.

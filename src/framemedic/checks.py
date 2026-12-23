@@ -78,6 +78,7 @@ MAX_MESSAGES = 16 << 20
 # what's wrong with the data ("exponent out-of-range"...) is counted as usual.
 BYTE_STREAM_CONTAINERS = ("avi", "mpeg", "mpegts", "mpegvideo")
 JUMP_BACK_SECONDS = 3.0
+KEYFRAME_SECONDS = 40              # how far to look for the next keyframe after a jump into such a file
 JUMP_FREE_MAX_BYTES = 4 << 30
 RESYNC = re.compile(r"^\[mp[123](?:float|adu\w*)? @ [^\]]*\] Header missing")
 # H.264 right after a jump: a picture's instructions refer to pictures from before the jump (measured on a real
@@ -885,6 +886,44 @@ class _Unreadable(Exception):
     """The file couldn't be read during a check (an access problem, not damage)."""
 
 
+def _start_time(cfg, path: str) -> float | None:
+    """Where the file's own clock starts (a recording's can start anywhere); None when it couldn't be read."""
+    rc, out, err, to = run_tool([cfg["general"]["ffprobe"], "-v", "error", "-show_entries", "format=start_time",
+                                 "-of", "csv=p=0", path], 120)
+    if to or rc != 0 or access_problem(err):
+        return None
+    return _num(out.strip().split(",")[0] if out.strip() != "N/A" else 0)
+
+
+def _next_keyframe(cfg, path: str, vidx: int, start: float, clock: float, left: float) -> float | bool | None:
+    """A jump into a file without an index can land between two keyframes (often 10 seconds apart), where nothing
+    decodes until the next one. The time of that keyframe when the picture's data runs on to it without a gap;
+    False when it runs on for KEYFRAME_SECONDS (or the
+    seconds left in the file) without any; None when there's a gap, or it couldn't be told."""
+    lo = start + clock
+    cmd = [cfg["general"]["ffprobe"], "-v", "error", "-select_streams", str(vidx), "-read_intervals",
+           f"{lo:.3f}%+{KEYFRAME_SECONDS}", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", path]
+    rc, out, err, to = run_tool(cmd, 120)
+    if to or rc != 0 or access_problem(err):
+        return None
+    seen = []
+    for line in out.splitlines():
+        t, _, flags = line.strip().partition(",")
+        try:
+            seen.append((float(t), flags.startswith("K")))
+        except ValueError:
+            continue
+    seen = sorted(p for p in seen if p[0] >= lo - 0.1)
+    before = lo
+    for t, key in seen:
+        if t - before > 1.0:
+            return None
+        if key:
+            return t - clock
+        before = t
+    return False if before - lo > min(KEYFRAME_SECONDS, left) - 2 else None
+
+
 def _audio_maps(audio) -> list[str]:
     if audio is None:
         return ["-map", "0:a?"]
@@ -1062,6 +1101,30 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
     blocked = next((r["access"] for r, _, _ in results if r.get("access")), None)
     if blocked:
         return _unread(blocked)
+    no_start: list = []                # samples with no keyframe anywhere near: they say nothing
+    clock = None
+    if byte_stream and not whole:
+        most = max((r["frames"] / ln for r, ln, _t in results), default=0)
+        # (the emptiest first: decoded again from a keyframe, it shows the file's real rate for the others)
+        for i in sorted(range(len(results)), key=lambda i: results[i][0]["frames"]):
+            r, length, is_tail = results[i]
+            left = min(length, max(0.0, duration - r["start"]))
+            if r["timeout"] or r.get("flooded") or left <= 0 or r["frames"] >= max(1.0, 0.75 * most * left):
+                continue
+            if clock is None:
+                clock = _start_time(cfg, path)
+                if clock is None:
+                    break
+            key = _next_keyframe(cfg, path, vidx, r["start"], clock, duration - r["start"])
+            if key is False:
+                no_start.append(r["start"])
+            elif key is not None and key > r["start"] + 0.1 and key < duration - 1:
+                results[i] = (_merge_primed(r, dec(cfg, path, key, length, vidx)), length, is_tail)
+                if key + length <= duration:
+                    most = max(most, results[i][0]["frames"] / length)
+        blocked = next((r["access"] for r, _, _ in results if r.get("access")), None)
+        if blocked:
+            return _unread(blocked)
     rates = sorted(r["frames"] / ln for r, ln, t in results if not t and ln > 0 and r["frames"] > 0)
     own_rate = max(10.0, rates[len(rates) // 2]) if rates else None
 
@@ -1087,7 +1150,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
 
     try:
         for i, (r, length, is_tail) in enumerate(results):
-            if (dead(r, length) or r.get("setup_missing")) and not r["timeout"] and length > 0:
+            if (dead(r, length) or r.get("setup_missing")) and r["start"] not in no_start and not r["timeout"] and length > 0:
                 r2 = dec(cfg, path, r["start"], length, vidx, primed=True, primer_frames=primer_frames())
                 if r2.get("access"):
                     raise _Unreadable(r2["access"])
@@ -1136,6 +1199,9 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
             # frame count is cut short too, so it says nothing about frames either
             problems.append(f"ffmpeg kept reporting errors at {where}")
             continue
+        if r["start"] in no_start and r["frames"] < expected_frames(r["start"], length) * th["min_frame_ratio"]:
+            problems.append(f"no keyframe near {where}, so it couldn't be checked there")
+            continue
         expected = expected_frames(r["start"], length)
         if is_tail and r["frames"] < expected * th["min_frame_ratio"]:
             last = _last_packets(cfg, path, container_duration)
@@ -1158,6 +1224,10 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
                 r2 = dec(cfg, path, max(0.0, lv - seg - 2), seg, vidx, primed=True, primer_frames=pf)
                 if r2.get("access") or r2["timeout"] or r2.get("flooded"):
                     problems.append(END_UNREAD)
+                elif dead(r2, seg) and clock is not None and \
+                        _next_keyframe(cfg, path, vidx, r2["start"], clock, lv - r2["start"]) is not None:
+                    problems.append(f"no keyframe near the video's end ({lv / 60:.1f}min), so it couldn't be checked "
+                                    "there")
                 elif dead(r2, seg):
                     hard.append(f"video won't decode near its end ({lv / 60:.1f}min)")
                 elif r2["frames"] < expected_frames(r2["start"], seg) * th["min_frame_ratio"]:

@@ -192,6 +192,60 @@ class TestMissingEnding(_Files):
             self.assertEqual(checks.full_read(self.cfg, path, 1200.0, INFO)["status"], "corrupt")
 
 
+class TestJumpsBetweenKeyframes(_Files):
+    """A recording (.ts) has no index: a jump can land between two keyframes, and nothing decodes until the next."""
+
+    def deep(self, packets, keys, clock=50000.0, sound_to=0, **info):
+        """packets: the picture's times; keys: the keyframes among them. A decode shows frames from a keyframe on."""
+        def tool(cmd, *a, **k):
+            if "format=start_time" in cmd:
+                return 0, f"{clock}\n", "", False
+            lo = float(cmd[cmd.index("-read_intervals") + 1].split("%")[0])
+            return 0, "".join(f"{t + clock:.3f},{'K__' if t in keys else '___'}\n" for t in packets
+                              if lo - 1 <= t + clock < lo + 40), "", False
+
+        def decode(cfg, p, start, length, vidx, **k):
+            if length <= 0:
+                n = 12
+            else:
+                first = min((t for t in keys if t >= start - 0.2), default=1e9)
+                n = sum(1 for t in packets if max(start, first) <= t < start + length) * 24
+            return {"start": start, "frames": n, "errors": 0, "video": 0, "audio": 0, "resync": 0, "sample": [],
+                    "rc": 0, "timeout": False, "flooded": False, "primed": bool(k.get("primed")),
+                    "setup_missing": False, "setup_lines": 0, "open": "", "detect": None}
+        opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
+        with mock.patch.object(checks, "open_report", return_value=opened), \
+                mock.patch.object(checks, "decode_segment", decode), mock.patch.object(checks, "run_tool", tool), \
+                mock.patch.object(checks, "_last_packets", return_value={0: float(max(packets)), 1: float(sound_to or max(packets))}):
+            return checks.deep_check(self.cfg, self.write(media(MB), "a.ts"), 1200.0,
+                                     {**INFO, "container": "mpegts", **info}, True)
+
+    def test_a_good_recording_is_ok(self):
+        for every in (1, 5, 10, 25):
+            for seed in range(30):                             # (the samples' places are random)
+                random.seed(seed)
+                r = self.deep(range(1200), set(range(0, 1200, every)))
+                self.assertEqual(r["status"], "ok", (every, seed, r))
+
+    def test_a_picture_that_ends_before_the_sound(self):
+        """The last look, just before the picture's own end, can land between keyframes too."""
+        with mock.patch.object(checks.random, "uniform", lambda a, b: a):
+            r = self.deep(range(975), set(range(0, 975, 25)), sound_to=1199, video_duration=1000.0)
+        self.assertEqual(r["status"], "suspect", r)
+        self.assertIn("no keyframe near the video's end", r["detail"])
+
+    def test_one_without_keyframes_to_start_from_is_never_corrupt(self):
+        r = self.deep(range(1200), {0})
+        self.assertEqual(r["status"], "suspect", r)
+        self.assertIn("no keyframe near", r["detail"])
+
+    def test_missing_data_is_still_damage(self):
+        gap = [t for t in range(1200) if not 300 <= t < 700]
+        for seed in range(30):
+            random.seed(seed)
+            self.assertEqual(self.deep(gap, set(range(0, 1200, 10)))["status"], "corrupt", seed)
+
+
 class _Scan(_Rules):
     """A real library folder; quick and deep checks pass, checksums are really read."""
 
