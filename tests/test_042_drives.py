@@ -539,6 +539,21 @@ class TestTheRightDisk(DriveCase):
         self.check()
         self.assertTrue(self.paused())
 
+    def test_drives_that_share_a_worldwide_id_are_told_apart_by_serial(self):
+        """Also when one didn't say its serial: then the one Windows shows counts."""
+        a, b = Disk(1, "ZX10001A"), Disk(1, "ZX10002B")
+        b.wwid = a.wwid
+        a.passed = False
+        a.patch = lambda j: j.pop("serial_number") and None
+        self.pc = PC(Disk(0, "ZX10009Z"), a)
+        self.check(admin=True)
+        self.check(admin=True)
+        self.assertEqual(len(self.rows()), 2)
+        self.pc.disks[1] = b
+        self.check(admin=True)
+        self.assertTrue(self.paused())
+        self.assertEqual((self.row(a)["kind"], self.row(b)["status"]), ("missing", "healthy"))
+
     def test_a_disk_reached_by_two_paths_is_one_disk(self):
         d, again = Disk(3, "ZX10001A"), Disk(30, "ZX10001A", path="/dev/csmi0,3", windows=False)
         again.raw[5] = 500                                           # (read a moment later)
@@ -546,6 +561,16 @@ class TestTheRightDisk(DriveCase):
         self.check(admin=True)
         self.assertEqual([r["disk"] for r in self.rows()], ["Disk 3"])
         self.assertTrue(self.paused())
+
+    def test_a_second_path_is_the_drive_with_that_serial(self):
+        """... and not another one that shares its worldwide id and didn't say who it is."""
+        a, b = Disk(1, "ZX10001A"), Disk(2, "ZX10002B")
+        again = Disk(30, "ZX10002B", path="/dev/csmi0,3", windows=False)
+        a.wwid = b.wwid
+        a.patch = lambda j: [j.pop(k) for k in ("serial_number", "wwn")] and None
+        self.pc = PC(a, b, again)
+        self.check(admin=True)
+        self.assertEqual({r["disk"]: r["serial"] for r in self.rows()}, {"Disk 1": "ZX10001A", "Disk 2": "ZX10002B"})
 
     def test_a_disk_whose_first_path_gives_nothing_is_one_disk(self):
         for how in ("unsupported", "timeout", "garbage"):
@@ -681,6 +706,25 @@ class TestTheRightDisk(DriveCase):
                 self.check(admin=True)
                 self.assertFalse(self.paused())
                 self.assertEqual(len(self.rows()), 2)
+
+    def test_a_failure_isnt_said_of_a_look_alike(self):
+        """Two backup drives of one model take turns in a dock that shows no ids of its own. The failure of one was
+        listed under the other's serial, and went when that one was read as fine."""
+        dock = {"bus": 7, "dock": ("0123456789ABCDEF", "5000000000000001")}
+        a, b = Disk(1, "ZX10001A", **dock), Disk(1, "ZX10002B", **dock)
+        self.pc = PC(Disk(0, "ZX10009Z"), a)
+        self.check(admin=True)
+        b.health, b.ops = 1, [5]
+        self.pc.disks[1] = b
+        self.check()
+        bad = [r for r in self.rows() if r["status"] == "failing"]
+        self.assertEqual([r["serial"] for r in bad if "ZX10001A" in (r["serial"] or "")], [])
+        self.assertEqual(len(bad), 1)
+        self.pc.disks[1] = a
+        self.check(admin=True)
+        self.assertTrue(self.paused())
+        gone = next(r for r in self.rows() if r["status"] == "failing")
+        self.assertTrue(smart.can_forget(gone))
 
     def test_a_younger_drive_without_ids_is_another_one(self):
         def nameless(j):
@@ -1041,6 +1085,20 @@ class TestGoneForgottenSeen(DriveCase):
         d.answer = "ok"
         self.check(admin=True)
         self.assertTrue(self.paused())
+
+    def test_a_finding_of_windows_can_be_forgotten_when_it_lists_the_drive_no_more(self):
+        """Moved into a RAID array, say: smartctl still reads the drive, Windows doesn't show it."""
+        d = Disk(3, "ZX10001A", health=1, ops=[5])
+        self.pc = PC(Disk(0, "ZX10009Z"), d)
+        self.check(admin=True)
+        self.assertFalse(smart.can_forget(self.row(d)))
+        d.windows, d.path, d.health, d.ops = False, "/dev/csmi0,1", 0, [2]
+        self.check(admin=True)
+        self.assertTrue(self.paused())                                 # (nothing but the user ends it now)
+        self.assertTrue(smart.can_forget(self.row(d)))
+        self.assertTrue(smart.forget(self.con, self.row(d)))
+        self.check(admin=True)
+        self.assertFalse(self.paused())
 
     def test_ive_seen_this_holds_until_the_number_rises(self):
         d = Disk(5, "ZX10001A")
@@ -1491,6 +1549,27 @@ class TestSaving(DriveCase):
         d.raw[5], d.health = 0, 0
         self.check(admin=True, days=0.001)
         self.assertFalse(self.paused())
+
+    def test_what_another_check_just_read_isnt_called_unreadable(self):
+        d = Disk(3, "ZX10001A")
+        self.pc = PC(Disk(0, "ZX10009Z"), d)
+        self.check()
+        other = store.connect(os.path.join(self.dir, "t.sqlite"))
+        self.addCleanup(other.close)
+
+        def meanwhile(cmd):
+            """This check asked before the drive failed; the other one reads the failure and saves first."""
+            if "--scan-open" in cmd and self.pc.during:
+                self.pc.during = None
+                d.health, d.ops = 1, [5]
+                self.t += 5
+                smart.check_and_record(other, SMARTCTL)
+                self.t += 5
+                d.health, d.ops = 0, [2]
+        self.pc.during = meanwhile
+        self.check()
+        self.assertTrue(self.paused())
+        self.assertFalse(smart.can_forget(self.row(d)))
 
     def test_only_a_check_of_every_drive_counts_as_one(self):
         """New files only asks the drives again once the last check is over a day old. One that was cut short, or couldn't

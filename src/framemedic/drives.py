@@ -419,10 +419,10 @@ def _join(win: list[dict], smart: list[dict]) -> list[dict]:
         near = [d for d in disks if d["win"] and not any(o["ids"] for o in d["smart"])
                 and ids & set(d["win"]["win"].values()) and not _far(d["win"]["size"], s["size"])]
         again = [d for d in disks if any(o["ids"].get("sn") and o["ids"] == s["ids"] for o in d["smart"])]
-        if len(near) == 1:
-            near[0]["smart"].append(s)
-        elif len(again) == 1:                               # the same drive by another path
+        if len(again) == 1:                                 # the same drive by another path
             again[0]["smart"].append(s)
+        elif len(near) == 1:
+            near[0]["smart"].append(s)
         elif s["findings"] or s["checked"] or s["ids"]:
             disks.append({"win": None, "smart": [s]})
     for d in disks:
@@ -444,14 +444,14 @@ def _how_sure(d: dict, s: dict) -> int:
     both = [k for k in ("sn", "wwn", "eui") if own.get(k) and was.get(k)]
     if any(own[k] != was[k] for k in both):
         return 0                                            # whatever else they share: a dock shows its own
-    if both:
-        return 5
-    size = one.get("size") or (w or {}).get("size")
-    if _far(size, s.get("size")):
-        return 0
     shown, showed = (w or {}).get("win") or {}, s["win"]
     serials = {own.get("sn"), shown.get("sn")} - {None, ""}
     before = {was.get("sn"), showed.get("sn")} - {None, ""}
+    if both:                                                # (some drives share a worldwide id: then the serials say)
+        return 5 if "sn" in both or serials & before or not (serials and before) else 0
+    size = one.get("size") or (w or {}).get("size")
+    if _far(size, s.get("size")):
+        return 0
     if shown.get("sn") and showed.get("sn") and not serials & before:
         return 0
     world = {own.get("wwn"), own.get("eui"), shown.get("uid")} - {None, ""}
@@ -555,9 +555,13 @@ def merge(saved: list[dict], win: list[dict] | None, smart: list[dict], t: float
         return _here(s, d, t, admin, listed and not lost, win is not None)
 
     def other(d: dict, s: dict) -> bool:
-        """A failure never goes, or moves to another place or a younger drive, because one only looks the same. When
-        neither shows an id, their place says which it is, or that all of it is read again in the new one."""
+        """A failure never goes, or moves to another place or a younger drive, because one only looks the same, and a
+        new one isn't said of a drive that only looks the same. When neither shows an id, their place says which it is,
+        or that all of it is read again in the new one."""
         bad, sure = _failures(s), _how_sure(d, s)
+        shows = [*((d["win"] or {}).get("win") or {}).values(), *((d["one"] or {}).get("ids") or {}).values()]
+        if sure == _LIKE and not any(shows) and _failures(here(copy.deepcopy(s), d)) - bad:
+            return True                                     # (a failure nobody can say is this one's)
         if not bad or sure > _NAMELESS or not sure:
             return False
         after, moved = here(copy.deepcopy(s), d), _place(d["win"] or d["one"]) != _place(s)
@@ -625,6 +629,8 @@ def _here(s: dict, d: dict, t: float, admin: bool, listed: bool, windows: bool) 
         _apply(s, "windows", w, t, lambda code: code not in COUNTERS or admin, skip=COUNTERS if smart else ())
     else:                                                   # (Windows didn't say, or doesn't list it any more)
         s.update(by="smartctl" if windows else s["by"] or "smartctl", number=one["number"], name=one["name"], health=None)
+        if windows:                                         # (what it found can't be read again as long as that's so)
+            _apply(s, "windows", _reading("windows"), t, lambda code: code not in COUNTERS)
     if read:
         s["ids"] = {**s["ids"], **one["ids"]}
         s.update({k: one[k] for k in ("model", "serial", "size") if one[k]})
@@ -684,7 +690,7 @@ def _apply(s: dict, source: str, r: dict, t: float, asked, sound: bool = True, s
                 s["seen"].pop(key, None)
     for key, f in s["findings"].items():
         src, code = key.split(":", 1)
-        if src == source and f["at"] != t and asked(code):
+        if src == source and f["at"] != t and asked(code) and not newer(f):
             f.setdefault("unread", t)
 
 
