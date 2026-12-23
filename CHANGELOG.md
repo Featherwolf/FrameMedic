@@ -6,16 +6,16 @@
 - Replacements › Quarantine has a **Deleted** column: when each original will be deleted, or why it won't be.
 
 **Safer**
-- **Files:** sorting the list keeps the same files highlighted. Before, *Replace on next run* could go to a different
-  file.
+- **Files:** sorting the list keeps the same files highlighted, and a file that changed since the list was loaded isn't
+  marked. Before, *Replace on next run* could go to a different file.
 - A file on a failing drive or a dropped share is no longer called corrupt: FrameMedic first makes sure all of it can
   be read.
 - A file you restore from quarantine isn't replaced again unless you mark it *Replace on next run*. **Files** shows it
   as *Restored by you*.
 - Zeros in a file only count as damage where the picture is broken or missing, not where a program left room free.
   Files called damaged for zero bytes are looked at again, and stay marked until then.
-- Good `.ts` recordings with keyframes far apart or joined from several, and videos whose picture stands still for a
-  while, are no longer called corrupt.
+- Good `.ts` recordings with keyframes far apart or joined from several, some H.264 films, and videos whose picture
+  stands still for a while, are no longer called corrupt.
 - What a full read of a file found stays until it's read again. Before, **Check again** could turn a damaged file OK.
 - Before a file is replaced, its damage is checked again where it was found.
 - **Stop now** also ends the check made right before a replacement, and leaves that file where it is.
@@ -26,8 +26,9 @@
   read. A drive only Windows' basic check has looked at is grey (*Basic check only*) instead of green.
 - What SMART found stays until SMART reads that value again. Before, a check without administrator rights put a drive
   with a warning back to "healthy".
-- Failed self-tests, many unreadable sectors and values below the maker's limit now mark a drive as failing; errors it
-  couldn't correct are a warning. An old count of cable errors no longer counts, unless it rises.
+- Failed self-tests, many unreadable sectors and values that predict a failure now mark a drive as failing. Wear, old
+  failed tests and errors it couldn't correct are a warning. An old count of cable errors no longer counts, unless it
+  rises.
 - Each drive is listed once, and what was found follows it when Windows gives it another number.
 - A failing drive that isn't connected any more keeps replacements and automatic deletions paused until you choose
   **Forget this disk**.
