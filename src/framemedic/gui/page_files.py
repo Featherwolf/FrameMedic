@@ -423,6 +423,8 @@ class FilesPage(QWidget):
                  f"Audio: {', '.join(info.get('audio', [])) or '-'}   Duration: {(r['duration'] or 0) / 60:.1f} min", "",
                  f"Quick check ({fmt_ts(r['probe_at'])}): {r['probe_status'] or 'not yet'} {r['probe_detail'] or ''}",
                  f"Deep check ({fmt_ts(r['deep_at'])}): {r['deep_status'] or 'not yet'} {r['deep_detail'] or ''}",
+                 f"Whole file ({fmt_ts(r['hash_at'] or r['hash_error_at'])}): " + (
+                     store.read_error(r) or f"{r['hash_status'] or 'not yet'} {r['hash_detail'] or ''}"),
                  f"Plex: {r['plex_flag'] or 'no problem reported'}",
                  *([r["tdarr_note"] + "."] if r["tdarr_note"] else []),
                  f"Your mark: {r['user_override'] or '-'}"]

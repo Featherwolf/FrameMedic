@@ -211,8 +211,7 @@ def problem_text(r) -> str:
     for col, st in (("hash_detail", "hash_status"), ("meta_detail", "meta_status")):
         if col in keys and r[col] and r[st] in ("suspect", "corrupt"):
             parts.append(r[col])
-    if "hash_error" in keys and r["hash_error"]:
-        parts.append(r["hash_error"])
+    parts.append(store.read_error(r))
     if r["user_override"] == "replace":
         parts.append("marked for replacement by you")
     return "; ".join(p for p in parts if p)

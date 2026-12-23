@@ -17,8 +17,10 @@
 - **Check now** no longer says OK for a file it couldn't read.
 - A good `.ts` or `.m2ts` recording with keyframes far apart is no longer called corrupt.
 - Zeros in a file only count as damage where the picture is really broken, and room a program left free inside an
-  MKV, MP4 or AVI no longer counts at all. Files called damaged for zero bytes are checked again at the next full
-  scan.
+  MKV, MP4 or AVI no longer counts at all. Files called damaged for zero bytes are looked at again in the next full
+  scan, and stay marked until then.
+- What a full read of a file found stays until the file is read again. Before, **Check again** could turn a damaged
+  file OK, for example with *Re-verify checksums* set to 0.
 - Damage is checked again where it was found before a file is replaced. If only reading the whole file showed it, the
   whole file is read again. Before, such a file could be checked again every scan and never replaced.
 
@@ -31,7 +33,6 @@
 **Fixed**
 - Files with a modified time in the future are checked like any other. Before, no scan ever checked them.
 - A file edited during a long scan is no longer reported as silent corruption.
-- A file suspect for a gap stays suspect after a re-check. Before, it became OK.
 - A replacement you picked yourself is followed. If a download times out and you grab one later, or you swap the
   new copy for another file in Sonarr/Radarr (before or after its check), FrameMedic checks the file Sonarr/Radarr
   has now, and the quarantine period starts again once it passes. Before, the original could stay in quarantine

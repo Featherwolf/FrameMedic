@@ -75,6 +75,9 @@ _MIGRATIONS = {
               ("hash_seen", "TEXT"),             # the other checksum found, when it changed (0.4.2)
               # why the whole file couldn't be read for its checksum, and when: tried again later (0.4.2)
               ("hash_error", "TEXT"), ("hash_error_at", "REAL"),
+              # 1: what reading the whole file found stands until it's read again, whatever the settings (0.4.2)
+              ("hash_again", "INTEGER"),
+              ("verdict_before", "TEXT"),        # its verdict before a re-check: still corrupt isn't a new find (0.4.2)
               ("restored_check", "REAL")],       # the time of the check that found a file you restored (0.4.2)
 }
 
@@ -319,11 +322,14 @@ def _repair_v16(con) -> None:
 
 
 def _repair_v17(con) -> None:
-    """Once: files called damaged for zero bytes are checked again. Earlier versions also counted the room some
-    programs leave free inside a good file."""
-    con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE queued IS NULL AND user_override IS NULL AND ("
-                "(hash_status IN ('corrupt','suspect') AND hash_detail LIKE '%zero bytes%') OR "
-                "(probe_status IN ('corrupt','suspect') AND probe_detail LIKE '%sampled block%zero bytes%'))", (now(),))
+    """Once: files called damaged for zero bytes are looked at again. Earlier versions also counted the room some
+    programs leave free inside a good file. What reading the whole file found stays until it's read again, and a file
+    whose deep check found damage of its own keeps that."""
+    con.execute("UPDATE files SET hash_again=1 WHERE hash_status IN ('corrupt','suspect') AND "
+                "hash_detail LIKE '%zero bytes%'")
+    con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE queued IS NULL AND user_override IS NULL AND "
+                "COALESCE(deep_status, '')!='corrupt' AND probe_status IN ('corrupt','suspect') AND "
+                "probe_detail LIKE '%sampled block%zero bytes%'", (now(),))
     con.execute("PRAGMA user_version=17")
 
 
@@ -453,6 +459,15 @@ def _repair_v1(con) -> None:
     con.execute("PRAGMA user_version=1")
 
 
+def read_error(r) -> str | None:
+    """Why the whole file couldn't be read last time. (Going back to an earlier version leaves an old one behind: it
+    no longer counts once the file was read, or changed, after it.)"""
+    keys = r.keys() if hasattr(r, "keys") else r
+    if "hash_error" not in keys or not r["hash_error"]:
+        return None
+    return r["hash_error"] if (r["hash_error_at"] or 0) >= max(r["hash_at"] or 0, r["changed_at"] or 0) else None
+
+
 def compute_verdict(r) -> str | None:
     """corrupt | suspect | ok | pending (quick check passed, deep not yet) | ignored | None (unchecked)."""
     if r["user_override"] == "ignore":
@@ -469,7 +484,7 @@ def compute_verdict(r) -> str | None:
         return "corrupt"
     # the runtime comparison (ms) is advisory: a file shorter than expected is reported, never replaced
     if "suspect" in (ps, ds, hs) or ms in ("suspect", "corrupt") or ps == "error" or ds == "error" \
-            or r["plex_flag"] or ("hash_error" in keys and r["hash_error"]):
+            or r["plex_flag"] or read_error(r):
         return "suspect"
     if ds == "ok":
         return "ok"
@@ -488,12 +503,16 @@ def refresh_verdict(con, pkey: str) -> str | None:
 
 def reset_checks(con, where: str, params=()) -> int:
     # a checksum taken earlier stays as the baseline and is compared again soon (hash_at=0), so asking for
-    # a re-check never switches off silent-corruption detection for the file
+    # a re-check never switches off silent-corruption detection for the file. What reading the whole file found stays
+    # until it has been read again: the samples of the other checks could miss it, and the file would pass as OK
     cur = con.execute(f"""UPDATE files SET probe_at=NULL, probe_status=NULL, probe_detail=NULL, deep_at=NULL,
                           deep_status=NULL, deep_detail=NULL, deep_errors=NULL,
-                          hash_status=CASE WHEN hash IS NOT NULL THEN 'ok' ELSE NULL END,
+                          hash_again=CASE WHEN hash_status IN ('corrupt','suspect') THEN 1 ELSE hash_again END,
+                          hash_detail=CASE WHEN hash_status IN ('corrupt','suspect') THEN hash_detail END,
+                          hash_status=CASE WHEN hash_status IN ('corrupt','suspect') THEN hash_status
+                                           WHEN hash IS NOT NULL THEN 'ok' END,
                           hash_at=CASE WHEN hash IS NOT NULL THEN 0 ELSE hash_at END,
-                          hash_detail=NULL, hash_error=NULL, hash_error_at=NULL, verdict=NULL WHERE {where}""",
+                          verdict_before=COALESCE(verdict, verdict_before), verdict=NULL WHERE {where}""",
                       params)
     con.commit()
     return cur.rowcount

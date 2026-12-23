@@ -338,7 +338,8 @@ def sync_inventory(con, ctx: Context) -> dict:
                            probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
                            deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
                            user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
-                           hash_detail=NULL, hash_error=NULL, hash_error_at=NULL, meta_status=NULL, meta_detail=NULL,
+                           hash_detail=NULL, hash_error=NULL, hash_error_at=NULL, hash_again=NULL,
+                           deep_bad=NULL, verdict_before=NULL, meta_status=NULL, meta_detail=NULL,
                            tdarr_note=NULL, changed_at=?
                            WHERE pkey=?""",
                         (path, root, size, mtime, ts, ts, k))
@@ -878,14 +879,28 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         return keys
 
     # (one that couldn't be read is tried again after 6 hours, like the other checks)
-    readable_again = f"(hash_error_at IS NULL OR hash_error_at < {now() - 6 * 3600})"
+    readable_again = f"(hash_error IS NULL OR hash_error_at < {now() - 6 * 3600} OR queued='rechecking')"
+    if not fp_on:                            # (nothing would try those again, so they say nothing any more)
+        left = [r[0] for r in con.execute("SELECT pkey FROM files WHERE hash_error IS NOT NULL AND "
+                                          "COALESCE(hash_again, 0)=0")]
+        con.executemany("UPDATE files SET hash_error=NULL, hash_error_at=NULL WHERE pkey=?", [(k,) for k in left])
+        for k in left:
+            store.refresh_verdict(con, k)
+        con.commit()
 
     def hash_queue(new_only: bool) -> list[str]:
+        # what an earlier full read found stands until the file is read again: first, and whatever the settings
+        again = q("SELECT pkey FROM files WHERE hash_again=1 AND probe_status IS NOT NULL AND "
+                  f"COALESCE(verdict, '')!='ignored' AND {readable_again}" +
+                  (f" AND {followed_sql}" if only_new_files else ""), followed) if new_only else []
         if not fp_on:
-            return []
+            return again
         extra = (f" AND ({NEW_SQL} OR {followed_sql})", (newcut, *followed)) if new_only else ("", ())
-        return q("SELECT pkey FROM files WHERE (verdict='ok' OR (verdict='suspect' AND hash_error IS NOT NULL)) "
-                 f"AND hash IS NULL AND hash_status IS NULL AND {readable_again}" + extra[0], extra[1])
+        have = set(again)
+        return again + [k for k in q(
+            "SELECT pkey FROM files WHERE ((verdict='ok' AND hash IS NULL AND hash_status IS NULL) OR (hash_error IS "
+            f"NOT NULL AND probe_status IN ('ok','suspect') AND verdict!='ignored')) AND {readable_again}" + extra[0], extra[1])
+            if k not in have]
 
     def verify_queue() -> list[str]:
         if not fp_on or not fp.get("verify_days"):
@@ -986,7 +1001,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                                           background=not in_active_hours())
                     else:
                         fut = pool.submit(checked, functools.partial(_deep_check_of_this_file, cfg), r["path"],
-                                          None, r["duration"] or 0, json.loads(r["info"] or "{}"), is_new_row(r, newcut))
+                                          None, r["duration"] or 0, json.loads(r["info"] or "{}"), is_new_row(r, newcut),
+                                          *_found_at(r))
                     running[fut] = r
                     started_at[fut] = time.monotonic()
                     wall_at[fut] = time.time()
@@ -1066,10 +1082,15 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     v = store.refresh_verdict(con, k)
                     if v == "corrupt" and "restored" in res:
                         store.note_restored(con, k, res["restored"])
-                    if v != before and v in ("corrupt", "suspect"):
+                    if v == "corrupt" and before != v and r["verdict_before"] == "corrupt":
+                        log.warning("STILL CORRUPT after a re-check [%s] %s: %s", task, r["path"], res.get("detail", ""))
+                    elif v != before and v in ("corrupt", "suspect"):
                         stats["new_" + v].append(r["path"])
                         found_new = True
                         log.warning("%s [%s] %s: %s", v.upper(), task, r["path"], res.get("detail", ""))
+                    if r["verdict_before"] and (v == "ok" or (task == "deep" and v != "corrupt")):
+                        # (the re-check cleared it: damage found from now on is a new find)
+                        con.execute("UPDATE files SET verdict_before=NULL WHERE pkey=?", (k,))
                     done_count += 1
                     if record:
                         record.save(stats)
@@ -1095,13 +1116,21 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
     return stats
 
 
+def _found_at(f) -> list:
+    """[the places where the deep check found damage], or [] when it found none."""
+    keys = f.keys() if hasattr(f, "keys") else f
+    places = json.loads((f["deep_bad"] if "deep_bad" in keys else None) or "[]")
+    return [places] if places else []
+
+
 def _apply_fingerprint(con, r, res: dict, fp: dict) -> dict:
     """Record a checksum result: a new baseline, a successful re-verification, or a mismatch."""
     k = r["pkey"]
     if res["size"] != r["size"] or res["changed_at"] is None or abs(res["changed_at"] - (r["mtime"] or 0)) > 1:
         return {"status": "ok", "detail": ""}       # modified since the listing: the next one resets it
-    if r["hash_error"]:
-        con.execute("UPDATE files SET hash_error=NULL, hash_error_at=NULL WHERE pkey=?", (k,))
+    if r["hash_error"] or r["hash_again"]:
+        con.execute("UPDATE files SET hash_error=NULL, hash_error_at=NULL, hash_again=NULL "
+                    "WHERE pkey=?", (k,))
     st, detail = res["status"], res["detail"]
     if st == "corrupt":
         con.execute("UPDATE files SET hash_status='corrupt', hash_detail=?, hash_at=? WHERE pkey=?", (detail, now(), k))
@@ -1583,7 +1612,7 @@ def _arrive(con, a, p: str, note: str = "") -> None:
     # whatever was at this path before belongs to that file, not this one: a new baseline is taken
     con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL", (now(), key_of(p)))
     con.execute("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL, "
-                "hash_error=NULL, hash_error_at=NULL WHERE pkey=?",
+                "hash_error=NULL, hash_error_at=NULL, hash_again=NULL WHERE pkey=?",
                 (key_of(p),))
 
 
@@ -2045,7 +2074,7 @@ def _not_fine_any_more(con, a, good, fine: bool, why: str) -> bool:
         con.execute("UPDATE actions SET status='replaced', verified_at=NULL, verified_proof=NULL, arrived_at=?, "
                     "arrival_seq=?, updated=? WHERE id=?", (now(), store.next_seq(con), now(), a["id"]))
         con.execute("UPDATE files SET hash=NULL, hash_at=NULL, hash_status=NULL, hash_detail=NULL, "
-                    "hash_error=NULL, hash_error_at=NULL WHERE pkey=?",
+                    "hash_error=NULL, hash_error_at=NULL, hash_again=NULL WHERE pkey=?",
                     (key_of(good["new_path"] or ""),))
         con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE pkey=? AND queued IS NULL",
                     (now(), key_of(good["new_path"] or "")))
@@ -2333,7 +2362,7 @@ def _release(h) -> None:
         k32.CloseHandle(h)
 
 
-def _deep_check_of_this_file(cfg, path, duration, info, is_new):
+def _deep_check_of_this_file(cfg, path, duration, info, is_new, *found_at):
     """The deep check, with the fingerprint of the file it read. The file is held open the whole time so nothing
     can change, rename or replace it (the decoder only reads); the fingerprint is taken before and after and kept
     only if the file was held and both match."""
@@ -2342,7 +2371,7 @@ def _deep_check_of_this_file(cfg, path, duration, info, is_new):
     read = exact or path
     try:
         before = quick_id(read)
-        res = checks.deep_check(cfg, read, duration, info, is_new)
+        res = checks.deep_check(cfg, read, duration, info, is_new, *found_at)
         after = quick_id(read)
         # where the read path is the path itself (no final path from Windows), it must still lead to the held file
         still = bool(exact) and (_final_path_known(held) or _same_file(held, path))
@@ -2727,7 +2756,8 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     paused_keys = {r[0] for r in con.execute("SELECT pkey FROM actions WHERE status='needs_attention'")}
     cands = [r for r in con.execute(
         f"SELECT * FROM files WHERE verdict='corrupt' AND {SETTLED_SQL} "
-        "AND queued IS NULL AND "
+        "AND queued IS NULL AND (COALESCE(hash_again, 0)=0 OR probe_status='corrupt' OR deep_status='corrupt' OR "
+        "user_override='replace') AND "              # (a finding that's due to be read again waits for that)
         "(imported IS NULL OR (imported=2 AND user_override='replace')) "
         "ORDER BY (user_override IS NULL), mtime DESC", (agecut,))
         if r["pkey"] not in open_keys and (r["pkey"] not in paused_keys or r["user_override"] == "replace")
@@ -2975,17 +3005,16 @@ def _fresh_check(con, ctx, f, o, outcomes):
         return qid
     p = checks.probe(ctx.cfg, f["path"])
     fresh = p
-    keys = f.keys() if hasattr(f, "keys") else f
-    bad_at = json.loads((f["deep_bad"] if "deep_bad" in keys else None) or "[]")     # where the damage was found
-    full = "hash_status" in keys and f["hash_status"] == "corrupt"
+    found_at = _found_at(f)
+    full = _only_full_read(f) is not None
     if p["status"] in ("ok", "suspect"):
-        if full and "corrupt" not in (f["probe_status"], f["deep_status"]):
+        if _only_full_read(f):
             # only reading the whole file showed it: samples would most likely miss it, so it's read again
             return _full_read_again(con, ctx, f, p, qid, o, outcomes)
-        fresh = checks.deep_check(ctx.cfg, f["path"], p["duration"], p["info"], True, *([bad_at] if bad_at else []))
+        fresh = checks.deep_check(ctx.cfg, f["path"], p["duration"], p["info"], True, *found_at)
     if fresh["status"] == "corrupt" and fresh.get("basis") == "errors":
         n = checks.confirm_errors(ctx.cfg, f["path"], p["duration"], p["info"]["video_index"], info=p["info"],
-                                  at=bad_at)
+                                  at=found_at[0] if found_at else ())
         if n is not None and n >= ctx.cfg["thresholds"]["deep_errors_suspect"]:
             log.info("fresh check and a plain CPU decode (%d errors) confirm the damage: %s", n, f["path"])
             return _same_after_check(f, qid, o, outcomes)
@@ -2999,11 +3028,22 @@ def _fresh_check(con, ctx, f, o, outcomes):
     return _not_confirmed(con, f, fresh["status"], o, outcomes)
 
 
+def _only_full_read(f) -> bool | None:
+    """Did reading the whole file find damage? True: only that did; False: another check as well; None: no."""
+    keys = f.keys() if hasattr(f, "keys") else f
+    if "hash_status" not in keys or f["hash_status"] != "corrupt":
+        return None
+    return "corrupt" not in (f["probe_status"], f["deep_status"])
+
+
 def _full_read_again(con, ctx, f, p, qid, o, outcomes):
     """Damage a checksum's full read found: reading the whole file once more must find the same (unwritten data or
     a missing end again, or the same changed checksum as before)."""
     again = checks.full_read(ctx.cfg, f["path"], p["duration"], p["info"])
     changed = bool(f["hash"] and "hash" in again and again["hash"] != f["hash"])
+    if f["hash_status"] and "hash" in again:         # (this result now stands, whatever it is)
+        _apply_fingerprint(con, f, again, ctx.cfg.get("fingerprint") or {})
+        con.commit()
     if again["status"] == "corrupt" or (
             changed and "bitrot" in (f["hash_detail"] or "") and f["hash_seen"] in (None, again["hash"])
             and (ctx.cfg.get("fingerprint") or {}).get("changed_verdict") == "corrupt"):
@@ -4530,7 +4570,8 @@ def sync_paths(con, ctx, paths_: list[str]) -> list[str]:
                            probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
                            deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
                            user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
-                           hash_detail=NULL, hash_error=NULL, hash_error_at=NULL, meta_status=NULL, meta_detail=NULL,
+                           hash_detail=NULL, hash_error=NULL, hash_error_at=NULL, hash_again=NULL,
+                           deep_bad=NULL, verdict_before=NULL, meta_status=NULL, meta_detail=NULL,
                            tdarr_note=NULL, changed_at=?
                            WHERE pkey=?""",
                         (p, root, st.st_size, st.st_mtime, ts, found, k))

@@ -466,6 +466,14 @@ class TestDamageOnlyTheFullReadFinds(_Scan):
         self.assertEqual(self.arr.writes, [])
         self.assertTrue(os.path.exists(self.path))
 
+    def test_a_picture_that_plays_there_is_not_replaced(self):
+        self.put(self.HOLE)
+        self.scan()
+        with mock.patch.object(checks, "picture_broken_at", return_value=False):
+            self.assertEqual(self.plan()[0]["outcome"], "skipped")
+        self.assertEqual((self.arr.writes, os.path.exists(self.path)), ([], True))
+        self.assertEqual(self.row()["hash_status"], "suspect")          # (what this read found counts now)
+
     def test_a_changed_checksum_has_to_be_the_same_again(self):
         self.put(media(3 * MB))
         self.scan()
@@ -545,18 +553,121 @@ class TestChecksumResults(_Scan):
         self.assertEqual((self.row()["deep_status"], self.row()["verdict"]), ("ok", "suspect"))
 
     def test_results_from_before_are_judged_again(self):
-        self.put(media(3 * MB))
-        self.con.execute("UPDATE files SET probe_status='ok', deep_status='ok', hash_status='corrupt', "
-                         "hash_detail='5 MiB of the file are zero bytes (unwritten data: ...)', verdict='corrupt'")
+        self.old_finding(media(3 * MB))
+        self.assertEqual(self.row()["verdict"], "corrupt")       # (it stands until it's read again)
+        self.assertEqual(self.plan(), [])                        # ... and nothing is replaced on it meanwhile
+        self.assertEqual(self.scan()["fingerprinted"], 1)
+        self.assertEqual((self.row()["verdict"], self.row()["hash_again"]), ("ok", None))
+
+    def old_finding(self, data, **cols):
+        """A result an earlier version left, and the upgrade."""
+        self.put(data)
+        cols = {"probe_status": "ok", "probe_at": now(), "deep_status": "ok", "deep_at": now(), "verdict": "corrupt",
+                "hash_status": "corrupt", "hash_at": now(), "hash_detail":
+                    "5 MiB of the file are zero bytes (unwritten data: ...)", **cols}
+        self.con.execute(f"UPDATE files SET {', '.join(c + '=?' for c in cols)}", list(cols.values()))
         self.con.execute("PRAGMA user_version=16")
         self.con.commit()
-        con = store.connect()
-        self.addCleanup(con.close)
-        self.assertEqual(con.execute("SELECT queued FROM files").fetchone()[0], "recheck")
-        con.execute("UPDATE files SET queued=NULL")
-        con.commit()
-        store.connect().close()                                 # (once only)
-        self.assertIsNone(con.execute("SELECT queued FROM files").fetchone()[0])
+        store.connect().close()
+        self.assertEqual(self.con.execute("PRAGMA user_version").fetchone()[0], 17)
+
+    def test_a_real_finding_from_before_is_never_lost(self):
+        """Also with checksums, or checking them again, switched off, and when you ask for a re-check yourself."""
+        hole = media(3 * MB) + bytes(4 * MB) + media(3 * MB)
+        for setting in ({"enabled": False}, {"verify_days": 0}, {}):
+            for asked in (False, True):
+                with self.subTest(setting=setting, asked=asked):
+                    self.ctx.cfg["fingerprint"].update({"enabled": True, "verify_days": 90, **setting})
+                    self.old_finding(hole + bytes([1 + asked]) * (1 + len(setting)))
+                    if asked:
+                        store.queue_recheck(self.con, [key_of(self.path)])
+                        store.start_queued_rechecks(self.con)
+                    with mock.patch.object(checks, "full_read", side_effect=OSError(21, "not ready")):
+                        self.scan()                                              # (not read this time)
+                    self.assertEqual(self.row()["verdict"], "corrupt")
+                    self.con.execute("UPDATE files SET hash_error_at=1, hash_again=1")
+                    self.con.commit()
+                    found = self.scan()
+                    self.assertEqual((self.row()["verdict"], self.row()["hash_again"]), ("corrupt", None))
+                    self.assertIn("4.0 MB", self.row()["hash_detail"])
+                    self.assertEqual(found["new_corrupt"], [])                   # (known before: not a new find)
+
+    def test_a_gap_with_checking_again_switched_off(self):
+        self.ctx.cfg["fingerprint"]["verify_days"] = 0
+        self.test_a_gap_stays_suspect_after_a_recheck()
+
+    def test_the_upgrade_leaves_what_the_deep_check_found(self):
+        odd = "1 of 16 sampled blocks is all zero bytes"
+        none = {"hash_status": None, "hash_detail": None, "probe_status": "suspect", "probe_detail": odd}
+        self.old_finding(media(3 * MB), **none, deep_status="corrupt", deep_detail="no frames decode at 1.1min")
+        self.assertIsNone(self.row()["queued"])
+        self.old_finding(media(3 * MB, 2), **none, deep_status="ok")
+        self.assertEqual(self.row()["queued"], "recheck")
+
+    def test_a_recheck_looks_where_the_damage_was(self):
+        self.put(media(3 * MB))
+        self.con.execute("UPDATE files SET deep_bad='[75.5]'")
+        self.con.commit()
+        asked = []
+        with mock.patch.object(checks, "deep_check", lambda *a: asked.append(a) or dict(OK)):
+            self.scan()
+        self.assertEqual(asked[0][-1], [75.5])
+
+    def test_a_read_error_goes_when_checksums_are_switched_off(self):
+        self.put(media(3 * MB))
+        with mock.patch.object(checks, "fingerprint", side_effect=OSError(13, "Permission denied")):
+            self.scan()
+        self.assertEqual(self.row()["verdict"], "suspect")
+        self.ctx.cfg["fingerprint"]["enabled"] = False
+        self.scan()
+        self.assertEqual((self.row()["verdict"], self.row()["hash_error"]), ("ok", None))
+
+    def test_a_read_error_is_tried_again_with_checking_again_switched_off(self):
+        self.put(media(3 * MB))
+        self.scan()
+        self.ctx.cfg["fingerprint"]["verify_days"] = 0
+        self.con.execute("UPDATE files SET hash_error='x', hash_error_at=hash_at+1, verdict='suspect'")
+        self.con.commit()
+        with mock.patch.object(engine, "now", lambda: now() + 7 * 3600):
+            self.scan()
+        self.assertEqual(self.row()["verdict"], "ok")
+
+    def test_an_old_read_error_left_behind_by_going_back(self):
+        """An earlier version takes the checksum but doesn't know the note."""
+        self.put(media(3 * MB))
+        self.scan()
+        self.con.execute("UPDATE files SET hash_error='x', hash_error_at=hash_at-5")
+        self.con.commit()
+        self.assertEqual(store.refresh_verdict(self.con, key_of(self.path)), "ok")
+        self.assertEqual(reports.problem_text(self.row()), "")
+
+
+class TestKnownBefore(_Scan):
+    def test_a_file_that_passed_since_is_a_new_find_again(self):
+        """A file that was still corrupt after a re-check isn't counted by the safety brake twice; one that was fine in
+        between is."""
+        self.put(media(3 * MB))
+        broken = {"status": "corrupt", "detail": "no frames decode at 1.1min", "errors": 9}
+        for result, counted in ((broken, 1), (broken, 0), (OK, 0), (broken, 1)):
+            with mock.patch.object(checks, "deep_check", lambda *a: dict(result)):
+                self.assertEqual(len(self.scan()["new_corrupt"]), counted)
+            store.finish_rechecks(self.con)
+            if result is OK:                 # (not asked for: its share of the files that are checked again)
+                self.con.execute("UPDATE files SET deep_status=NULL, deep_at=NULL, verdict='pending'")
+                self.con.commit()
+                self.assertIsNone(self.row()["verdict_before"])
+            else:
+                store.queue_recheck(self.con, [key_of(self.path)])
+                store.start_queued_rechecks(self.con)
+
+    def test_an_ignored_file_is_not_read_again(self):
+        self.put(media(3 * MB))
+        self.scan()
+        self.con.execute("UPDATE files SET user_override='ignore', verdict='ignored', hash_status='corrupt', "
+                         "hash_again=1")
+        self.con.commit()
+        self.assertEqual(self.scan()["fingerprinted"], 0)
+        self.assertEqual(self.row()["hash_again"], 1)                    # (it is once you no longer ignore it)
 
 
 class TestADateInTheFuture(_Scan):
