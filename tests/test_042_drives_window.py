@@ -155,6 +155,17 @@ class TestTheDrivesPage(_Window):
                                           "001A) was failing and is gone. If it's gone for good, choose Forget this "
                                           "disk.")
 
+    def test_the_page_says_what_it_does_with_these_settings(self):
+        p = self.page()
+        self.assertEqual(p.sub.text(), "Checked at the start of each scan. A failing drive pauses replacements and "
+                                       "deletions.")
+        self.set(pause_replacements_if_failing=False)
+        p.reload()
+        self.assertEqual(p.sub.text(), "Checked at the start of each scan.")
+        self.set(pause_replacements_if_failing=True, enabled=False)
+        p.reload()
+        self.assertEqual(p.sub.text(), "Checked when you choose Check now.")
+
     def test_how_to_get_a_full_check(self):
         self.pc = PC(Disk(0, "ZX10009Z"), Disk(1, "ZX10001A"), Disk(7, "", **POOL))
         self.check()

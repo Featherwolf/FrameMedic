@@ -47,8 +47,9 @@ class DrivesPage(QWidget):
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(24, 20, 24, 16)
         lay.setSpacing(10)
-        lay.addWidget(page_header(
-            "Drive health", "Checked at the start of each scan. A failing drive pauses replacements and deletions."))
+        header = page_header("Drive health", " ")
+        self.sub = header.findChildren(QLabel)[1]
+        lay.addWidget(header)
         self.paused = banner("", "err")
         self.note = banner("", "info")
         lay.addWidget(self.paused)
@@ -169,6 +170,8 @@ class DrivesPage(QWidget):
         return f"Last checked {fmt_ts(at)}." + (f" SMART was read from {n} of {len(real)} drives." if real else "")
 
     def _banners(self):
+        self.sub.setText("Checked when you choose Check now." if not self.checks else "Checked at the start of each scan."
+                         + (" A failing drive pauses replacements and deletions." if self.pauses else ""))
         bad = [r for r in self.rows if r["status"] == "failing"]
         lines = [f"{drives.title(r)} {'was failing and is gone' if r['kind'] == 'missing' else 'is failing'}. "
                  f"{drives.what_ends_it(r, self.smartctl)}" for r in bad]
