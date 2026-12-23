@@ -137,6 +137,7 @@ def main():
 
     QTimer.singleShot(5000, step)       # let the dashboard notices (worked out in the background) arrive
     app.exec()
+    gapp.shutdown_window(w)
 
 
 if __name__ == "__main__":

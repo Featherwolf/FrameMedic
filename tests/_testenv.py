@@ -12,7 +12,9 @@ import json
 import os
 import secrets
 import shutil
+import sys
 import tempfile
+import unittest
 
 _MARKER = ".framemedic-tests"
 
@@ -116,6 +118,20 @@ if not getattr(tempfile, "_framemedic_tests_root", None):
             except OSError:
                 pass
     atexit.register(_clean)
+
+    def _let_jobs_end(result, stop=unittest.TestResult.stopTestRun):
+        """Before a run ends: wait for the background jobs of the pages its tests made. Qt ends the whole process with
+        an error when a page goes while its thread is still running."""
+        import gc
+        qthread = getattr(sys.modules.get("PySide6.QtCore"), "QThread", ())
+        for o in gc.get_objects():
+            try:
+                if isinstance(o, qthread) and o.isRunning():
+                    o.wait(15000)
+            except RuntimeError:         # (Qt has removed it already)
+                pass
+        return stop(result)
+    unittest.TestResult.stopTestRun = _let_jobs_end
 
 
 def mark_checked_here(con, qid=None) -> None:
