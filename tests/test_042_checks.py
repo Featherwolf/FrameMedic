@@ -77,7 +77,7 @@ class _Files(unittest.TestCase):
 
     def read(self, data, info=None, name="film.mkv", broken=True):
         """broken: what decoding the picture where the zeros are would show."""
-        with mock.patch.object(checks, "picture_broken_at", return_value=broken):
+        with mock.patch.object(checks, "picture_broken_at", return_value=broken) as self.looked:
             return checks.full_read(self.cfg, self.write(data, name), 1200.0, info or INFO)
 
 
@@ -137,11 +137,14 @@ class TestZerosInTheWholeFile(_Files):
         """Constant-bitrate MPEG-2 pads easy pictures; DNxHD stores each at a fixed size."""
         black = mkv(cluster(b"".join(media(20 * KB, i) + bytes(230 * KB) for i in range(60)) + media(50 * MB)))
         for codec in ("mpeg2video", "vc1"):
-            r = self.read(black, {**INFO, "video": [codec + " 1920x1080"]})
-            self.assertEqual((r["status"], r["detail"]), ("ok", ""), codec)
+            for played in (False, None):                             # (None: there are too many to look at)
+                r = self.read(black, {**INFO, "video": [codec + " 1920x1080"]}, broken=played)
+                self.assertEqual((r["status"], r["detail"]), ("ok", ""), codec)
         most = mkv(cluster(b"".join(media(20 * KB, i) + bytes(700 * KB) for i in range(20))))
         for codec in ("dnxhd", "prores", "rawvideo"):
-            self.assertEqual(self.read(most, {**INFO, "video": [codec + " 1920x1080"]})["status"], "ok", codec)
+            for played in (False, None):
+                self.assertEqual(self.read(most, {**INFO, "video": [codec + " 1920x1080"]}, broken=played)["status"],
+                                 "ok", codec)
         hole = mkv(cluster(media(3 * MB) + bytes(5 * MB) + media(3 * MB)))
         self.assertEqual(self.read(hole, {**INFO, "video": ["mpeg2video 1920x1080"]})["status"], "corrupt")
 
@@ -159,20 +162,45 @@ class TestZerosInTheWholeFile(_Files):
         self.assertEqual(r["status"], "corrupt")
         self.assertIn("2.0 MB of", r["detail"])
 
+    def test_the_longest_gaps_are_looked_at_first(self):
+        gaps = [1200 * KB] * 4 + [3 * MB]
+        self.read(mkv(cluster(b"".join(media(6 * MB, i) + bytes(n) for i, n in enumerate(gaps)) + media(MB))))
+        places = self.looked.call_args[0][4]
+        self.assertEqual(len(places), 5)
+        self.assertEqual(places[0], max(places))
+
+    def test_it_says_the_picture_plays_only_when_it_looked_everywhere(self):
+        r = self.read(mkv(cluster(media(6 * MB) + bytes(700 * KB) + media(6 * MB) + bytes(6 * MB))), broken=False)
+        self.assertEqual(r["status"], "suspect")
+        self.assertNotIn("plays", r["detail"])
+
+    def test_smaller_gaps_where_zeros_are_normal(self):
+        """Too short to tell from silence or a black picture by themselves, but the picture shows it."""
+        data = b"".join(media(3 * MB, i) + bytes(900 * KB) for i in range(4))
+        for info in ({**INFO, "audio": ["pcm_s24le 6ch"], "container": "mov,mp4"},
+                     {**INFO, "video": ["mpeg2video 1920x1080"]}, {**INFO, "video": ["dnxhd 1920x1080"]}):
+            whole = FTYP + box(b"mdat", data)
+            r = self.read(whole, info)
+            self.assertEqual(r["status"], "suspect", info)
+            self.assertIn("broken", r["detail"])
+            self.assertEqual(self.read(whole, info, broken=False)["status"], "ok", info)
+
     def test_a_few_zeros_are_nothing(self):
         self.assertEqual(self.read(mkv(cluster(media(MB) + bytes(60 * KB) + media(MB))))["status"], "ok")
 
     def test_silence_in_uncompressed_sound(self):
         data = FTYP + box(b"mdat", b"".join(media(3 * MB, i) + bytes(700 * KB) for i in range(4)))
         pcm = {**INFO, "audio": ["pcm_s24le 6ch"], "container": "mov,mp4,m4a,3gp,3g2,mj2"}
-        self.assertEqual(self.read(data, pcm)["status"], "ok")
+        for played in (False, None):                                 # (None: there are too many to look at)
+            self.assertEqual(self.read(data, pcm, broken=played)["status"], "ok")
         self.assertEqual(self.read(data)["status"], "suspect")
         # Matroska keeps sound in small blocks: there it can't be silence; nor when it's a quarter of the file
         self.assertEqual(self.read(mkv(cluster(data)), {**pcm, "container": "matroska,webm"})["status"], "suspect")
         half = FTYP + box(b"mdat", b"".join(media(700 * KB, i) + bytes(700 * KB) for i in range(8)))
-        self.assertEqual(self.read(half, pcm)["status"], "suspect")
+        self.assertEqual(self.read(half, pcm, broken=None)["status"], "suspect")
+        self.assertEqual(self.read(half, pcm, broken=False)["status"], "ok")
         mixed = FTYP + box(b"mdat", media(MB) + bytes(MB) + b"".join(media(700 * KB, i) + bytes(700 * KB) for i in range(8)))
-        self.assertIn("in 9 places", self.read(mixed, pcm)["detail"])
+        self.assertIn("in 9 places", self.read(mixed, pcm, broken=None)["detail"])
         whole = FTYP + box(b"mdat", media(MB) + bytes(5 * MB) + media(MB))
         self.assertEqual(self.read(whole, pcm)["status"], "corrupt")
 
@@ -257,10 +285,10 @@ class TestMissingEnding(_Files):
 
 
 class TestSampledZeros(_Files):
-    def quick(self, zero, broken):
+    def quick(self, zero, broken, codec="h264"):
         path = self.write(mkv(cluster(media(3 * MB))))
         data = {"format": {"duration": "1200", "format_name": "matroska,webm"}, "streams": [
-            {"codec_type": "video", "codec_name": "h264", "index": 0}, {"codec_type": "audio", "codec_name": "ac3"}]}
+            {"codec_type": "video", "codec_name": codec, "index": 0}, {"codec_type": "audio", "codec_name": "ac3"}]}
         with mock.patch.object(checks, "run_tool", return_value=(0, json.dumps(data), "", False)), \
                 mock.patch.object(checks, "zero_blocks_sampled",
                                   return_value={"sampled": 16, "zero": zero, "at": list(range(zero))}), \
@@ -270,11 +298,12 @@ class TestSampledZeros(_Files):
     def test_a_few_only_count_where_the_picture_is_broken(self):
         self.assertEqual(self.quick(2, True), "corrupt")
         self.assertEqual(self.quick(2, False), "suspect")
-        self.assertEqual(self.quick(2, None), "suspect")                 # (it couldn't be told: the deep check looks)
+        for zero in (2, 9, 16):                                          # (it couldn't be told: the deep check looks)
+            self.assertEqual(self.quick(zero, None), "suspect")
 
-    def test_most_of_the_file_missing(self):
-        self.assertEqual(self.quick(9, None), "corrupt")
-        self.assertEqual(self.quick(9, False), "suspect")
+    def test_formats_with_full_size_pictures(self):
+        self.assertEqual(self.quick(5, True, "prores"), "corrupt")
+        self.assertEqual(self.quick(5, None, "prores"), "ok")
 
 
 class TestConfirmingWhereItWasFound(_Files):
@@ -318,45 +347,65 @@ class TestConfirmingWhereItWasFound(_Files):
 
 class TestWhereThePictureIsBroken(_Files):
     """A place in the file is turned into a time, and the picture is decoded there. 1,000 bytes a second, a keyframe
-    every 10 seconds; packets in `gone` are missing."""
+    every 10 seconds; no packets at the times in `gone`, and decoding meets errors at the times in `errors`."""
 
-    def look(self, at, gone=(), errors=0, access=None):
+    def look(self, *places, gone=(), errors=(), access=None, start_errors=(), no_index=False):
+        """start_errors: errors a decode that starts at these times always gives (the jump's own doing)."""
         def packets(cfg, path, vidx, interval):
             a, _, b = interval.partition("%")
-            lo = float(a)
-            if b == "+#1":
-                k = int(lo - 1.5) // 10 * 10
-                return [] if k in gone else [(k + 1.5, True, k * 1000)]
-            return [(t + 1.5, t % 10 == 0, t * 1000) for t in range(1200) if t not in gone and lo - 2 <= t + 1.5 <= float(b)]
+            lo = float(a) - 1.5
+            have = [t for t in range(1200) if t not in gone]
+            if b == "+#1":                       # (without an index: the first packet from there on)
+                have = [t for t in have if t >= (min(lo, 604) if no_index else lo)][:1]
+            else:
+                have = [t for t in have if lo - 2 <= t <= float(b) - 1.5]
+            return [(t + 1.5, t % 10 == 0, t * 1000) for t in have]
         self.asked = []
 
         def decode(cfg, path, start, length, vidx, **kw):
             self.asked.append((start, start + length))
-            return {"frames": 100, "video": errors, "timeout": False, "access": access}
+            n = sum(start <= t < start + length for t in errors) + (start in start_errors)
+            return {"frames": 100, "video": n, "timeout": False, "access": access}
         with mock.patch.object(checks, "_packets", packets), mock.patch.object(checks, "decode_segment", decode), \
                 mock.patch.object(checks, "_start_time", return_value=1.5):
-            return checks.picture_broken_at(self.cfg, "x.mkv", 1200.0, INFO, [at])
+            return checks.picture_broken_at(self.cfg, "x.mkv", 1200.0, INFO, list(places))
 
-    def test_the_right_moment_is_decoded(self):
+    def test_the_right_moment_is_decoded_from_a_keyframe(self):
         self.assertIs(self.look(605_000), False)
         (a, b), = self.asked
-        self.assertTrue(a <= 605 <= b and b - a < 20, self.asked)
+        self.assertEqual(a, 600)
+        self.assertTrue(605 <= b < 620, self.asked)
 
-    def test_errors_or_a_gap_there_are_damage(self):
-        self.assertIs(self.look(605_000, errors=1), True)
-        self.assertIs(self.look(605_000, gone=range(603, 607)), True)
-        self.assertIs(self.look(605_000, gone=range(900, 950)), False)              # (elsewhere)
+    def test_errors_there_are_damage(self):
+        self.assertIs(self.look(605_000, errors=[605]), True)
+        self.assertIs(self.look(605_000, errors=[900]), False)                      # (elsewhere)
+        self.assertIs(self.look(300_000, 605_000, 900_000, errors=[605]), True)
 
-    def test_some_places_that_cant_be_told(self):
-        """Playing through the others is no proof for the whole file."""
-        with mock.patch.object(checks, "_byte_to_time", side_effect=[(0.0, 5.0), None]), \
-                mock.patch.object(checks, "_picture_times", return_value=[t / 2 for t in range(19)]), \
-                mock.patch.object(checks, "decode_segment",
-                                  return_value={"frames": 100, "video": 0, "timeout": False}):
-            self.assertIsNone(checks.picture_broken_at(self.cfg, "x.mkv", 1200.0, INFO, [1, 2]))
+    def test_a_file_without_an_index(self):
+        """A jump past the missing part finds the last picture before it, wherever it was aimed."""
+        self.assertIs(self.look(605_000, errors=[605], no_index=True), True)
+        self.assertLess(self.asked[0][1], 620)
+
+    def test_a_still_picture_is_no_damage(self):
+        """With a variable frame rate nothing is stored while the picture stands still."""
+        self.assertIs(self.look(605_000, gone=range(603, 607)), False)
+
+    def test_errors_a_jump_makes_itself(self):
+        self.assertIsNone(self.look(605_000, start_errors=[600]))
+
+    def test_errors_everywhere_say_nothing_about_this_place(self):
+        self.assertIsNone(self.look(605_000, errors=range(1200)))
+
+    def test_what_comes_before_the_first_picture(self):
+        self.assertIsNone(self.look(5_000, gone=range(0, 60)))
+
+    def test_playing_at_some_places_is_no_proof_for_all(self):
+        self.assertIsNone(self.look(5_000, 605_000, gone=range(0, 60)))
+        self.assertIsNone(self.look(*range(100_000, 1_100_000, 50_000)))            # (too many to look at)
 
     def test_when_it_cant_be_told(self):
         self.assertIsNone(self.look(605_000, access="in use"))
+        self.assertIsNone(self.look())
         self.assertIsNone(checks.picture_broken_at(self.cfg, "x.mkv", 1200.0, {}, [5]))
         with mock.patch.object(checks, "run_tool", side_effect=FileNotFoundError("no ffprobe")):
             self.assertIsNone(checks.picture_broken_at(self.cfg, "x.mkv", 1200.0, INFO, [5]))
