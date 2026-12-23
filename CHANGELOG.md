@@ -39,6 +39,8 @@
 - A file that can't be read to the end for its checksum is now suspect and tried again. Before, nothing showed it.
 
 **Fixed**
+- What you change in the window while a scan is listing your files is saved at once. Before, the window could freeze
+  for up to half a minute.
 - Files with a modified time in the future are checked like any other. Before, no scan ever checked them.
 - A file edited during a long scan is no longer reported as silent corruption.
 - A replacement you picked yourself, or swapped in Sonarr/Radarr, is followed and checked. Before, the original could

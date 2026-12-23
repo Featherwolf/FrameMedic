@@ -203,17 +203,17 @@ def _file_id(path) -> str | None:
     return f"{st.st_dev}:{st.st_ino}" if st.st_ino else None
 
 
-def _carry_moved(con, new_rows: list, gone: list, ts: float, recheck_moved: bool = False,
-                 recheck_days: float = 30) -> set:
-    """Files renamed or moved since the last listing (by Sonarr/Radarr, another program or you) keep their check
+def _moved_files(con, new_rows: list, gone: list) -> dict:
+    """Files renamed or moved since the last listing (by Sonarr/Radarr, another program or you), to keep their check
     results instead of being checked again as new. Never by name: a true rename or move keeps a file's volume
     and file ID and its modified time, so the new file needs the file ID, size, modified time (1 s) and
     fingerprint its deep check recorded, matched one-to-one (a file checked before 0.4.0-beta.2 has no ID
     recorded: it's checked again). A copy to another
     drive, a new download of the same release (same size and ends, new time) or a file you marked "Replace on
-    next run" is checked as new; a file with a replacement under way is left as it is. Returns the keys carried."""
+    next run" is checked as new; a file with a replacement under way is left as it is. Returns the new files whose
+    content matches, by the old key; saves nothing."""
     if not new_rows or not gone:
-        return set()
+        return {}
     busy = set()
     for r in con.execute("SELECT pkey, new_path FROM actions WHERE status IN ('pending','in_progress','replaced',"
                          "'needs_attention')"):
@@ -247,13 +247,21 @@ def _carry_moved(con, new_rows: list, gone: list, ts: float, recheck_moved: bool
         hits = [g for g in cands if q and g["local_deep_qid"] == q]
         if len(hits) == 1:
             pairs.setdefault(hits[0]["pkey"], []).append(row)
+    return pairs
+
+
+def _carry_moved(con, pairs: dict, ts: float, recheck_moved: bool = False, recheck_days: float = 30) -> set:
+    """Give moved files (see _moved_files) their check results. Returns the keys carried."""
     taken: set = set()
     refolded: list = []
     for gk, rows in pairs.items():
         if len(rows) != 1:
             continue                       # two copies of the same file: neither is surely this file's history
         k, path, root, size, mtime = rows[0]
-        old_path = con.execute("SELECT path FROM files WHERE pkey=?", (gk,)).fetchone()[0] or ""
+        old = con.execute("SELECT path, user_override FROM files WHERE pkey=?", (gk,)).fetchone()
+        if old is None or old["user_override"] == "replace":
+            continue                       # (you marked it since it was read)
+        old_path = old["path"] or ""
         con.execute("DELETE FROM files WHERE pkey=?", (k,))
         con.execute("UPDATE files SET pkey=?, path=?, root=?, mtime=?, last_seen=? WHERE pkey=?",
                     (k, path, root, mtime, ts, gk))
@@ -312,7 +320,8 @@ def sync_inventory(con, ctx: Context) -> dict:
         cfg = {**cfg, "general": {**cfg["general"],
                                   "roots": {r: c for r, c in cfg["general"]["roots"].items() if r not in offline}}}
     ctx.progress("inventory", 0, 0, "Listing library files")
-    known = {r["pkey"]: (r["size"], r["mtime"], r["root"]) for r in con.execute("SELECT pkey,size,mtime,root FROM files")}
+    known = {r["pkey"]: (r["size"], r["mtime"], r["root"], r["user_override"])
+             for r in con.execute("SELECT pkey,size,mtime,root,user_override FROM files")}
     # a file found new or changed in a library folder listed before counts as new from now (a file copied or moved
     # in keeps its old modified time); the first listing of a folder doesn't make its whole contents new
     listed_roots = {v[2] for v in known.values()}
@@ -323,29 +332,33 @@ def sync_inventory(con, ctx: Context) -> dict:
     junk: list = []
     failed: list = []
     new_rows: list = []
+    # Saved in one go once everything was read from the disks, which can take minutes: until then the window can save
+    # what you do there. What you mark meanwhile counts, also on a file that turns out to have changed.
+    found: list[tuple[str, tuple]] = []
     for root, path, size, mtime in walk_roots(cfg, junk, failed):
         k = key_of(path)
         seen.add(k)
         old = known.get(k)
         if old is None:
-            con.execute("INSERT INTO files(pkey,path,root,size,mtime,first_seen,last_seen,changed_at) "
-                        "VALUES(?,?,?,?,?,?,?,?)",
-                        (k, path, root, size, mtime, ts, ts, ts if root in listed_roots else None))
+            found.append(("INSERT OR IGNORE INTO files(pkey,path,root,size,mtime,first_seen,last_seen,changed_at) "
+                          "VALUES(?,?,?,?,?,?,?,?)",
+                          (k, path, root, size, mtime, ts, ts, ts if root in listed_roots else None)))
             new += 1
             new_rows.append((k, path, root, size, mtime))
         elif old[0] != size or abs((old[1] or 0) - mtime) > 1:
-            con.execute("""UPDATE files SET path=?, root=?, size=?, mtime=?, last_seen=?, probe_at=NULL,
+            found.append(("""UPDATE files SET path=?, root=?, size=?, mtime=?, last_seen=?, probe_at=NULL,
                            probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
                            deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
-                           user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
+                           user_override=CASE WHEN user_override IS ? THEN NULL ELSE user_override END,
+                           verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
                            hash_detail=NULL, hash_error=NULL, hash_error_at=NULL, hash_again=NULL,
                            deep_bad=NULL, fresh_left=NULL, verdict_before=NULL, meta_status=NULL, meta_detail=NULL,
                            tdarr_note=NULL, changed_at=?
                            WHERE pkey=?""",
-                        (path, root, size, mtime, ts, ts, k))
+                          (path, root, size, mtime, ts, old[3], ts, k)))
             changed += 1
         elif old[2] != root:                  # library folders changed: the file belongs to another one now
-            con.execute("UPDATE files SET root=? WHERE pkey=?", (root, k))
+            found.append(("UPDATE files SET root=? WHERE pkey=?", (root, k)))
         if len(seen) % 2000 == 0:
             ctx.progress("inventory", len(seen), 0, f"Listing library files ({len(seen):,})")
     # files in folders that couldn't be read this time aren't gone
@@ -356,8 +369,10 @@ def sync_inventory(con, ctx: Context) -> dict:
                     100 * len(gone) / len(known))
         gone = []
     ck = cfg.get("checks") or {}
-    moved = _carry_moved(con, new_rows, gone, ts, bool(ck.get("recheck_moved", False)),
-                         ck.get("recheck_moved_days", 30)) if ck.get("follow_renames", True) else set()
+    pairs = _moved_files(con, new_rows, gone) if ck.get("follow_renames", True) else {}
+    for sql, values in found:
+        con.execute(sql, values)
+    moved = _carry_moved(con, pairs, ts, bool(ck.get("recheck_moved", False)), ck.get("recheck_moved_days", 30))
     gone = [k for k in gone if k not in moved]
     new -= len(moved)
     for k in gone:

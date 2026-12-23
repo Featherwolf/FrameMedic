@@ -3,16 +3,18 @@ changed at its path (copied or moved in, with an old modified time) counts as ne
 is checked again."""
 import os
 import shutil
+import sqlite3
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
 
-from framemedic import checks, engine, settings, store  # noqa: E402
+from framemedic import checks, engine, paths, settings, store  # noqa: E402
 from framemedic.util import key_of, quick_id  # noqa: E402
 from test_resume import _HomeCase, fake_probe  # noqa: E402
 
@@ -173,6 +175,81 @@ class TestNewOrChangedAtItsPath(_HomeCase):
         self.assertEqual(st["moved"], 1, st)
         m = con.execute("SELECT * FROM files WHERE pkey=?", (key_of(moved),)).fetchone()
         self.assertEqual((m["deep_status"], m["changed_at"]), ("ok", None))
+        con.close()
+
+    def _while_listing(self, do):
+        """Run do(another connection) while the library is listed: what the window does meanwhile."""
+        real = engine.walk_roots
+
+        def walk(*a, **k):
+            files = list(real(*a, **k))
+            for i, f in enumerate(files):
+                yield f
+                if i == len(files) - 1:
+                    other = sqlite3.connect(paths.db_file(), timeout=0)
+                    try:
+                        do(other)
+                        other.commit()
+                    finally:
+                        other.close()
+        p = mock.patch.object(engine, "walk_roots", walk)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_the_window_can_save_while_files_are_listed(self):
+        """New and changed files used to be written as they were found, so whatever you clicked waited for the whole
+        listing (minutes on a slow disk), and then gave up."""
+        con = store.connect()
+        self._while_listing(lambda other: other.execute("UPDATE files SET deep_detail='saved meanwhile'"))
+        st = engine.sync_inventory(con, engine.Context(settings.load()))
+        self.assertEqual((st["files"], st["new"]), (len(self.files), len(self.files)))
+        with open(self.files[0], "ab") as f:
+            f.write(b"more")
+        st = engine.sync_inventory(con, engine.Context(settings.load()))
+        self.assertEqual((st["new"], st["changed"]), (0, 1))
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM files WHERE deep_detail='saved meanwhile'").fetchone()[0],
+                         len(self.files) - 1)
+        con.close()
+
+    def test_your_mark_on_a_changed_file_counts_when_you_make_it_meanwhile(self):
+        con = store.connect()
+        engine.sync_inventory(con, engine.Context(settings.load()))
+        a, b = self.files[:2]
+        con.execute("UPDATE files SET user_override='ignore', deep_status='ok', deep_at=1")
+        con.commit()
+        for p in (a, b):
+            with open(p, "ab") as f:
+                f.write(b"more")
+        self._while_listing(lambda other: other.execute("UPDATE files SET user_override='replace' WHERE pkey=?",
+                                                        (key_of(b),)))
+        engine.sync_inventory(con, engine.Context(settings.load()))
+        got = {r["pkey"]: (r["user_override"], r["deep_status"]) for r in con.execute("SELECT * FROM files")}
+        self.assertEqual((got[key_of(a)], got[key_of(b)]), ((None, None), ("replace", None)))
+        self.assertEqual(got[key_of(self.files[2])], ("ignore", "ok"))
+        con.close()
+
+    def test_a_moved_file_you_mark_meanwhile_is_checked_as_new(self):
+        con = store.connect()
+        engine.sync_inventory(con, engine.Context(settings.load()))
+        a = self.files[0]
+        self._checked_ok(con, [a])
+        moved = os.path.join(self.lib, "Season 1", os.path.basename(a))
+        os.makedirs(os.path.dirname(moved))
+        os.rename(a, moved)
+        real = engine.quick_id
+
+        def marked(path, *args, **kw):
+            other = sqlite3.connect(paths.db_file(), timeout=0)
+            other.execute("UPDATE files SET user_override='replace' WHERE pkey=?", (key_of(a),))
+            other.commit()
+            other.close()
+            return real(path, *args, **kw)
+        with mock.patch.object(engine, "quick_id", side_effect=marked):
+            st = engine.sync_inventory(con, engine.Context(settings.load()))
+        self.assertEqual((st["moved"], st["new"], st["gone"]), (0, 1, 1), st)
+        m = con.execute("SELECT * FROM files WHERE pkey=?", (key_of(moved),)).fetchone()
+        self.assertEqual((m["deep_status"], m["user_override"]), (None, None))
+        self.assertIsNone(con.execute("SELECT 1 FROM files WHERE pkey=?", (key_of(a),)).fetchone())
         con.close()
 
     def test_a_file_moved_to_another_folder_is_checked_again_in_its_turn(self):
