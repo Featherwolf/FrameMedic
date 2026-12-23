@@ -555,6 +555,37 @@ class TestRestoredFilesStay(_Rules):
         self.assertEqual({o["path"]: o["outcome"] for o in out}[keep[0]], "deferred", out)
         self.assertEqual(self.shown()[0][os.path.basename(keep[0])], "Restored by you")
 
+    def test_an_earlier_restore_renamed_since(self):
+        path = self.one_file()
+        new = path[:-4] + ".renamed.mkv"
+        os.rename(path, new)
+        self.files[self.files.index(path)] = new
+        self.found_corrupt_again(new)                       # (no fingerprint kept with that result)
+        self.assertEqual(self.shown()[1], {os.path.basename(new): True})
+        self.assertEqual(self.shown()[0], {os.path.basename(new): "Restored by you"})
+
+    def test_noting_earlier_restores_holds_nothing_up(self):
+        """The window can write while a file is read, and a stop ends it."""
+        self.restored_rows(self.only(3))
+        real, reads, other = engine.quick_id, [], store.connect()
+        self.addCleanup(other.close)
+        other.execute("PRAGMA busy_timeout=200")
+
+        def read(p):
+            reads.append(p)
+            other.execute("UPDATE files SET last_seen=? WHERE pkey=?", (len(reads), key_of(p)))
+            other.commit()
+            return real(p)
+        with mock.patch.object(engine, "quick_id", read):
+            engine.plan_replacements(self.con, self.ctx, act=False, limit=1)
+            self.assertGreaterEqual(len(reads), 3)
+            self.con.execute("UPDATE files SET restored_check=NULL")
+            self.con.commit()
+            reads.clear()
+            engine.plan_replacements(self.con, self.ctx, act=True, limit=1,
+                                     budget=types.SimpleNamespace(expired=lambda: True, reason="user"))
+        self.assertEqual(reads, [])
+
     def test_a_later_check_or_another_database_ends_the_note(self):
         path = self.one_file()
         self.check()

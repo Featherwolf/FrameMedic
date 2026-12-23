@@ -2722,7 +2722,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     # files you restored from quarantine, by content (so also after a rename): only your own mark replaces them again
     restored = store.restored_ids(con)
     if restored:
-        _note_earlier_restores(con, cands, restored)
+        _note_earlier_restores(con, cands, restored, budget)
     stamp = dt.date.today().isoformat()
     outcomes: list[dict] = []
     done = 0
@@ -2760,6 +2760,9 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             continue
         if restored and f["user_override"] != "replace":
             q = quick_id(f["path"])
+            if q in restored:
+                store.note_restored(con, f["pkey"], True)
+                con.commit()
             if q is None or q in restored:           # (can't tell: left alone, in case it's one of them)
                 outcomes.append({**o, "outcome": "skipped", "note": RESTORED_NOTE if q else UNREADABLE_NOTE})
                 continue
@@ -2871,18 +2874,21 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     return outcomes
 
 
-def _note_earlier_restores(con, cands, restored: set) -> None:
+def _note_earlier_restores(con, cands, restored: set, budget: Budget | None = None) -> None:
     """Results from before 0.4.2 have no note that the file is one you restored: added here, whatever the limits
-    let this scan do. Only likely ones are read (where one was put back, or by the deep check's fingerprint)."""
+    let this scan do. Only likely ones are read (where one was put back, or by the deep check's fingerprint); any
+    other is noted when planning gets to it."""
     keys = {r[0] for r in con.execute("SELECT pkey FROM actions WHERE status='restored' AND imported IS NULL")}
     for f in cands:
         if f["user_override"] == "replace" or \
                 f["restored_check"] == max(f["deep_at"] or 0, f["probe_at"] or 0):        # (noted, and still holds)
             continue
+        if budget is not None and budget.expired():
+            return
         if (f["pkey"] in keys or f["local_deep_qid"] in restored or ".restored" in os.path.basename(f["path"])) \
                 and quick_id(f["path"]) in restored:
             store.note_restored(con, f["pkey"], True)
-    con.commit()
+            con.commit()                 # (each at once: the window isn't kept waiting while the next one is read)
 
 
 def _still_wanted(con, f, o, outcomes) -> bool:
