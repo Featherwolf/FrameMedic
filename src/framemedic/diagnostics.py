@@ -335,6 +335,22 @@ def _secrets(s: dict) -> list[str]:
     return [x for x in out if x]
 
 
+def _drive_ids(con) -> list[str]:
+    """Every serial and id saved for a drive: as it was read, without its separators, and in fours as Windows writes
+    an NVMe drive's."""
+    from . import drives, smart
+    out: set[str] = set()
+    try:
+        out |= {str(r[0]) for r in con.execute("SELECT DISTINCT serial FROM drive_health") if r[0]}
+        for r in smart.latest(con):
+            out |= {v for k in ("ids", "win") for v in r["state"][k].values()}
+    except sqlite3.Error:
+        pass
+    out |= {drives.norm(x) for x in out} | {x.strip().rstrip(".") for x in out}
+    out |= {"_".join(x[i:i + 4] for i in range(0, len(x), 4)) for x in out if re.fullmatch(r"[0-9A-Fa-f]{16,32}", x)}
+    return [x for x in out if x]
+
+
 def deidentifier_for(s: dict, con=None) -> Deidentifier:
     found_paths, names, hosts, sites = _settings_paths(s)
     if con is not None:
@@ -345,10 +361,7 @@ def deidentifier_for(s: dict, con=None) -> Deidentifier:
             except sqlite3.Error:
                 continue
             (names if "label" in sql else found_paths).extend(rows)
-        try:
-            names += [r[0] for r in con.execute("SELECT serial FROM drive_health") if r[0]]
-        except sqlite3.Error:
-            pass
+        names += _drive_ids(con)
     found_paths += [paths.home(), os.path.expanduser("~")]
     return Deidentifier(found_paths, names, hosts, sites, _secrets(s), user=os.environ.get("USERNAME", ""),
                         computer=os.environ.get("COMPUTERNAME", ""))
@@ -360,7 +373,7 @@ _STATUSES = {"pending", "in_progress", "replaced", "verified", "superseded", "pu
              "resolved", "needs_attention", "failed", "held"}
 _RUN_MODES = {"replace", "report", "quick", "deep", "full", "checksums", "sample", "newfiles"}
 _RUN_STATUSES = {"", "running", "completed", "stopped", "interrupted", "paused", "failed"}
-_DRIVE_STATUSES = {"healthy", "warning", "failing", "unknown", "error"}
+_DRIVE_KINDS = {"ok", "basic", "warning", "failing", "missing", "unknown"}
 
 
 def _counted(con, sql: str, allowed: set) -> list[tuple[str, int]]:
@@ -371,8 +384,15 @@ def _counted(con, sql: str, allowed: set) -> list[tuple[str, int]]:
     return sorted(out.items())
 
 
+def _drive_findings(r: dict) -> str:
+    """What was found on a drive, by the names this version gives it: never what the drive itself wrote."""
+    out = [f"{k} {f['level']}" + (f" {f['n']}" if f.get("n") is not None else "")
+           for k, f in sorted(r["state"]["findings"].items()) if re.fullmatch(r"(smartctl|windows):[a-z]+[0-9]{0,3}", k)]
+    return f" ({', '.join(out)})" if out else ""
+
+
 def _summary(s: dict, con, d: Deidentifier, deidentified: bool) -> str:
-    from . import proc, updater
+    from . import proc, smart, updater
     show = d.line if deidentified else d.secrets_only
     lines = [f"FrameMedic {__version__}",
              f"Exported: {datetime.datetime.now():%Y-%m-%d %H:%M}",
@@ -415,11 +435,10 @@ def _summary(s: dict, con, d: Deidentifier, deidentified: bool) -> str:
                     "%Y-%m-%d" if deidentified else "%Y-%m-%d %H:%M") if r["started"] else "?"
                 lines.append(show(f"  {started}  {mode}  {status}  {took}  {nums}"))
             lines.append("Drives:")
-            for r in con.execute("SELECT disk, model, status FROM drive_health WHERE id IN "
-                                 "(SELECT MAX(id) FROM drive_health GROUP BY disk)"):
-                status = r["status"] if r["status"] in _DRIVE_STATUSES else "other"
+            for r in smart.latest(con):
+                status = r["kind"] if r["kind"] in _DRIVE_KINDS else "other"
                 model = "" if deidentified else f"{r['model'] or '?'}: "
-                lines.append(show(f"  {r['disk']}: {model}{status}"))
+                lines.append(show(f"  {r['disk']}: {model}{status}{_drive_findings(r)}"))
         except sqlite3.Error as e:
             lines.append(f"Database: couldn't be read ({e})")
     return "\n".join(lines) + "\n"

@@ -5,7 +5,7 @@ import html
 import os
 import sys
 
-from .. import APP_NAME, __version__, reports
+from .. import APP_NAME, __version__, drives, reports
 from ..util import compact, fmt_ts, human_size
 
 
@@ -89,8 +89,8 @@ def export_pdf(con, path: str, ctx=None) -> str:
         P.append("<h3>Drive health</h3><table cellpadding=3 width=100%><tr><th align=left>Disk</th><th align=left>Model</th>"
                  "<th align=left>Status</th><th align=left>Detail</th></tr>")
         for d in s["drives"]:
-            col = {"healthy": st["ok"], "warning": st["suspect"], "failing": st["corrupt"]}.get(d["status"], "#666")
-            P.append(f"<tr><td>{E(d['disk'])}</td><td>{E(d['model'])}</td><td>{sw(col)} {E(d['status'])}</td>"
+            said, colour = drives.look(d)
+            P.append(f"<tr><td>{E(d['disk'])}</td><td>{E(drives.model_name(d['state']))}</td><td>{sw(st[colour])} {E(said)}</td>"
                      f"<td style='font-size:8pt'>{E(d['detail'])}</td></tr>")
         P.append("</table>")
     doc.setDefaultStyleSheet("body{font-family:'Segoe UI';font-size:9pt;color:#191919} th{color:#666}")

@@ -12,7 +12,7 @@ import re
 import shutil
 import time
 
-from . import active_hours, credstore, proc, scheduler
+from . import active_hours, credstore, drives, proc, scheduler
 
 _task_cache: dict = {"at": 0.0, "value": None}
 
@@ -229,12 +229,12 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True, held_libs: li
         for r in health.failing(s):
             add("problem", f"Can't reach {r['name']}: {r['problem']}.", "connections")
     # --- drives
-    drives = summary.get("drives") or []
+    found = summary.get("drives") or []
 
     def reading(d) -> str:
         """The finding without the readings appended in brackets ("[14.6 TB, 38 C, ...; smartctl]")."""
         return re.sub(r"\s*\[[^\[\]]*\]\s*$", "", str(d.get("detail") or "")).strip().rstrip(".") or "see Drives"
-    for d in drives:
+    for d in found:
         if d["status"] == "failing":
             sm = s.get("smart", {})
             paused = ("replacements and automatic deletions are paused meanwhile"
@@ -242,14 +242,18 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True, held_libs: li
                       else "replacements carry on (drive checks are switched off in Settings > Integrity)"
                       if not sm.get("enabled", True)
                       else "replacements carry on (pausing them is switched off in Settings > Replacement)")
-            add("problem", f"Drive {d['model'] or d['disk']} reports it's failing ({reading(d)}). Back it up; "
-                           f"{paused}.", "drives")
+            if d.get("kind") == "missing":
+                add("problem", f"{drives.title(d)} was failing and isn't connected any more. If it's gone for good, choose "
+                               f"Forget this disk on the Drives page; {paused}.", "drives")
+            else:
+                add("problem", f"{drives.title(d)} reports it's failing ({reading(d)}). Back it up; {paused}.", "drives")
         elif d["status"] == "warning":
-            add("warning", f"Drive {d['model'] or d['disk']} needs watching: {reading(d)}. Back up what's on it.",
-                "drives")
-    if ctx.tools.get("smartctl") and not is_admin() and drives and any("Windows]" in (d["detail"] or "") for d in drives):
-        add_tip("smart_basic", "Some disks only have basic health data. Start FrameMedic as administrator once in a while "
-                   "for full SMART readings.", "drives")
+            add("warning", f"{drives.title(d)} needs watching: {reading(d)}. {drives.warning_advice(d)}", "drives")
+    unread = sum(map(drives.needs_admin, found))
+    if ctx.tools.get("smartctl") and not is_admin() and unread:
+        add_tip("smart_basic", f"{unread} drive{'s' if unread != 1 else ''} had only Windows' basic check in the last 30 "
+                               "days. The Drives page says how to read SMART from "
+                               f"{'them' if unread != 1 else 'it'}.", "drives")
     order = {"problem": 0, "warning": 1, "tip": 2}
     out.sort(key=lambda f: order[f["level"]])
     return out

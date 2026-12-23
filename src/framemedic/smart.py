@@ -178,7 +178,7 @@ def _save(con, states: list[dict], t: float) -> None:
 
 def _state(r: dict) -> dict:
     try:
-        s = json.loads(r["state"])
+        s = json.loads(r.get("state") or "")
         if drives.valid(s):
             return s
     except (TypeError, ValueError, KeyError, RecursionError):
@@ -194,13 +194,13 @@ def _saved(con) -> list[tuple[int | None, float, dict]]:
     mine, newer = [], []
     cur = con.execute("SELECT rowid AS row, * FROM drive_health ORDER BY rowid DESC")
     try:
-        for r in cur:                            # (from the newest back, only as far as needed)
-            if r["state"] is not None:
-                mine.append(dict(r))
+        for r in map(dict, cur):                 # (from the newest back, only as far as needed)
+            if r.get("state") is not None:       # (no such column until this version has opened the database)
+                mine.append(r)
             elif mine:
                 break
             elif not newer or r["at"] == newer[0]["at"]:
-                newer.append(dict(r))
+                newer.append(r)
     finally:
         cur.close()
     return [(r["row"], r["at"], _state(r)) for r in reversed(mine)] + [
@@ -227,6 +227,11 @@ def last_check(con) -> float | None:
 
 def can_forget(r: dict) -> bool:
     return bool(r.get("id")) and drives.can_forget(r.get("state"))
+
+
+def can_see(r: dict) -> bool:
+    """Is there only a warning, to hide with "I've seen this"?"""
+    return bool(r.get("id")) and r["kind"] == "warning"
 
 
 def _change(con, r: dict, change) -> bool:

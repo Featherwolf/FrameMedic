@@ -613,11 +613,21 @@ def _not_here(s: dict, t: float, windows_listed: bool, smart_listed: bool) -> di
 
 # ---------------------------------------------------------------------------- what the user can do
 
+def _lost(s: dict) -> list[str]:
+    """The failing findings that can't be read any more, even with administrator rights."""
+    return [k for k, f in s["findings"].items() if f["level"] == FAILING and f.get("unread")]
+
+
 def can_forget(s: dict | None) -> bool:
-    """A disk that's gone, or a failing finding that can't be read any more even with administrator rights."""
-    if not s or s.get("forgotten"):
-        return False
-    return bool(s.get("missing")) or any(f["level"] == FAILING and f.get("unread") for f in s["findings"].values())
+    """A disk that's gone, or a failing finding that can't be read any more."""
+    return bool(s) and not s.get("forgotten") and bool(s.get("missing") or _lost(s))
+
+
+def to_forget(r: dict) -> str:
+    """What would stop counting, in words ("" when only a disk that's gone would leave the list)."""
+    s = r["state"]
+    keys = [k for k, f in s["findings"].items() if f["level"] != NOTE] if s.get("missing") else _lost(s)
+    return "; ".join(_dated(k, s["findings"][k], r["at"]) for k in keys)
 
 
 def forget(s: dict, t: float) -> None:
@@ -626,7 +636,7 @@ def forget(s: dict, t: float) -> None:
     if s.get("missing"):
         s["forgotten"] = t
         return
-    for key in [k for k, f in s["findings"].items() if f["level"] == FAILING and f.get("unread")]:
+    for key in _lost(s):
         del s["findings"][key]
         s["seen"].pop(key, None)
         if key.startswith("smartctl:"):
@@ -664,6 +674,14 @@ def look(r: dict) -> tuple[str, str]:
     """(words, colour) for a drive's status, the same everywhere. What pauses replacements is always red."""
     said, colour = LOOK.get(r.get("kind"), LOOK["unknown"])
     return said, "corrupt" if r["status"] == FAILING else colour
+
+
+def counts(rows: list[dict]) -> list[tuple[str, str, int]]:
+    """How many drives have each status: (words, colour, how many), the worst first."""
+    n: dict = {}
+    for r in rows:
+        n[look(r)] = n.get(look(r), 0) + 1
+    return [(said, colour, k) for (said, colour), k in n.items()]
 
 
 def level(s: dict) -> str | None:
@@ -737,6 +755,9 @@ def text(key: str, f: dict) -> str:
     return f"{f.get('name') or code} is below the maker's limit"
 
 
+REPLACE = "Copy what's on it to another drive, then replace it."
+
+
 def advice(key: str, f: dict) -> str:
     """What to do about a finding."""
     code, n, bad = key.split(":", 1)[1], f.get("n"), f["level"] == FAILING
@@ -747,7 +768,7 @@ def advice(key: str, f: dict) -> str:
         return ("A full (extended) self-test that passes ends this. " + (
             "Until then, copy what's on it to another drive." if bad else "It failed long ago: keep a backup."))
     if bad:
-        return "Copy what's on it to another drive, then replace it."
+        return REPLACE
     if code == "crc" and f["level"] == WARNING:
         return "Errors between the drive and the PC are going up. Reseat or replace its cable."
     if code == "crc":
@@ -776,19 +797,105 @@ def _day(t: float) -> str:
     return fmt_ts(t, with_time=False)
 
 
-def shown(s: dict) -> list[str]:
-    """The findings to show for a disk, the worst first."""
-    keys = [k for k, f in s["findings"].items() if f["level"] == FAILING] + sorted(warnings(s))
-    return sorted(keys, key=lambda k: -RANK[s["findings"][k]["level"]])
+def _dated(key: str, f: dict, at: float) -> str:
+    """A finding's words, with the day it was read when that wasn't in the check at `at`."""
+    return text(key, f) + ("" if f["at"] == at or f.get("undated") else f" (read {_day(f['at'])})")
+
+
+# the most serious first (a maker's limit comes between these: see _serious)
+_ORDER = ("verdict", "critical", "health", "hardware", "selftest", "pending", "offline", "uncorrect", "endtoend",
+          "media", "unfixed", "grown", "realloc", "errors", "", "legacy", "worn", "wear", "hot", "crc")
+
+
+def _serious(key: str) -> tuple:
+    code = key.split(":", 1)[1]
+    return _ORDER.index(code if code in _ORDER else ""), key
+
+
+def _counting(s: dict) -> list[str]:
+    """The findings that count for a disk, the worst first."""
+    return sorted((k for k, f in s["findings"].items() if f["level"] == FAILING), key=_serious) + sorted(
+        warnings(s), key=_serious)
 
 
 def what_found(s: dict, at: float) -> str:
-    """What's wrong with a disk, with the day of anything not read in the check at `at`; "" for nothing."""
-    out = []
-    for k in shown(s):
+    """What's wrong with a disk; "" for nothing."""
+    return "; ".join(_dated(k, s["findings"][k], at) for k in _counting(s))
+
+
+def findings(r: dict) -> list[tuple[str, str, str]]:
+    """Everything known about a drive as (what, what to do, level), the worst first: also what doesn't count, which
+    is a note or a warning the user has seen."""
+    s, out = r["state"], []
+    first = _counting(s)
+    rest = sorted((k for k in s["findings"] if k not in first),
+                  key=lambda k: (-RANK[s["findings"][k]["level"]], _serious(k)))
+    for k in first + rest:
         f = s["findings"][k]
-        out.append(text(k, f) + ("" if f["at"] == at or f.get("undated") else f" (read {_day(f['at'])})"))
-    return "; ".join(out)
+        seen_it = " (you've seen this)" if k in rest and f["level"] == WARNING else ""
+        out.append((_dated(k, f, r["at"]) + seen_it, "" if s.get("missing") else advice(k, f),
+                    NOTE if k in rest else f["level"]))
+    return out
+
+
+def warning_advice(r: dict) -> str:
+    """What to do about a drive that needs watching, for a short notice."""
+    keys = _counting(r["state"]) if r.get("state") else []
+    if len(keys) == 1:
+        return advice(keys[0], r["state"]["findings"][keys[0]])
+    return "Drives says what to do about each." if keys else "Back up what's on it."
+
+
+def summary(r: dict) -> str:
+    """What was found on a drive, in one line, or how much was checked."""
+    found = what_found(r["state"], r["at"])
+    return found[:1].upper() + found[1:] if found else {
+        "ok": "No problems", "basic": "No problems in Windows' basic check", "missing": "You've seen this warning"}.get(
+            r["kind"], "Windows doesn't say how it is")
+
+
+def smart_read(r: dict) -> str:
+    """When SMART was last read from a drive."""
+    s = r["state"]
+    if s.get("smart_at"):
+        return fmt_ts(s["smart_at"])
+    return "-" if s.get("virtual") else "Can't be read" if s.get("tried") else "Never"
+
+
+def needs_admin(r: dict) -> bool:
+    """Would an administrator's check tell more about this drive? Not when SMART was read in the last 30 days, or when
+    such a check already couldn't read it."""
+    s = r.get("state") or {}
+    read, tried = s.get("smart_at") or 0, s.get("tried") or 0
+    return bool(s) and not s.get("virtual") and not s.get("missing") and abs(r["at"] - read) > FRESH and tried <= read
+
+
+def _failing(r: dict) -> list[tuple[str, dict]]:
+    found = (r.get("state") or {}).get("findings") or {}
+    return [(k, f) for k, f in found.items() if f["level"] == FAILING] if r["status"] == FAILING else []
+
+
+def what_clears_it(r: dict, smartctl: bool = True) -> str:
+    """How a failing drive stops counting when the next check alone can't do that; "" otherwise. smartctl: is it there
+    to use?"""
+    bad = _failing(r)
+    if not bad:
+        return ""
+    if r["state"].get("missing"):
+        return "If it's gone for good, choose Forget this disk."
+    if all(f.get("unread") for _k, f in bad):
+        return "This can't be read again: if you know the drive is fine, choose Forget this finding."
+    if any(k.startswith("smartctl:") and f["at"] != r["at"] for k, f in bad):
+        return "Only a new SMART reading can clear this: " + (
+            "" if smartctl else "choose smartctl.exe in Settings > App > Tools, then ") + (
+            "run FrameMedic as administrator and choose Check now.")
+    return ""
+
+
+def what_ends_it(r: dict, smartctl: bool = True) -> str:
+    """What to do about a failing drive, which ends the pause it causes; "" for one that isn't failing."""
+    do = [] if (r.get("state") or {}).get("missing") else [advice(k, f) for k, f in _failing(r)]
+    return " ".join(x for x in (REPLACE if REPLACE in do else do[0] if do else "", what_clears_it(r, smartctl)) if x)
 
 
 def name(s: dict) -> str:
@@ -796,13 +903,36 @@ def name(s: dict) -> str:
     return n + (" (not connected)" if s.get("missing") else "")
 
 
-def title(s: dict) -> str:
-    """What a disk is called in a message: its number and letters, or for one that's gone its model and serial."""
+def model_name(s: dict) -> str:
+    """A drive's model without what Windows puts around it."""
+    return re.sub(r"^ATA\s+|[\s_]+$", "", s.get("model") or "")
+
+
+def title(r: dict) -> str:
+    """What a drive is called in a sentence: its number, letters and model, or for one that's gone its model and the
+    end of its serial. For the window only: the log leaves models and serials out."""
+    s = r.get("state")
+    if not s:
+        return f"Drive {r.get('model') or r.get('disk')}"
+    model = model_name(s)
     if s.get("missing"):
-        end = f" (serial ending {s['serial'].strip(' .')[-4:]})" if s["serial"].strip(" .") else ""
-        return (s["model"] or name(s)) + end
-    letters = ", ".join(f"{c}:" for c in s.get("letters") or [] if isinstance(c, str))
-    return name(s) + (f" ({letters})" if letters else "")
+        serial = re.sub(r"[^0-9A-Za-z]", "", s["serial"])[-4:]
+        return (model or name({**s, "missing": None})) + (f" (serial ending {serial})" if serial else "")
+    more = [f"{c}:" for c in s.get("letters") or [] if isinstance(c, str)] + ([model] if model else [])
+    return name(s) + (f" ({', '.join(more)})" if more else "")
+
+
+def label(r: dict) -> str:
+    """What a drive is called in a list."""
+    model = model_name(r["state"])
+    return title(r) if r["state"].get("missing") else r["disk"] + (f" \u00b7 {model}" if model else "")
+
+
+def how_many(rows: list[dict]) -> str:
+    """"10 drives and 2 pools"."""
+    pools = sum(bool(r["state"].get("virtual")) for r in rows)
+    n = len(rows) - pools
+    return " and ".join(f"{k} {word}{'' if k == 1 else 's'}" for k, word in ((n, "drive"), (pools, "pool")) if k)
 
 
 def row(s: dict, at: float, t: float) -> dict:

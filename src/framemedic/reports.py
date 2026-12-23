@@ -11,7 +11,7 @@ import time
 import re
 import sqlite3
 
-from . import APP_NAME, __version__, paths, smart, store
+from . import APP_NAME, __version__, drives, paths, smart, store
 from .util import compact, fmt_ts, human_size, now
 
 # Status colours (reserved for state; always shown with a label too) and two categorical slots.
@@ -487,9 +487,10 @@ def build_html(con, ctx=None, title: str = "Library health report") -> str:
     if s["drives"]:
         P.append("<h2>Drive health</h2><div class=card><table><tr><th>Disk</th><th>Model</th><th>Status</th><th>Detail</th></tr>")
         for d in s["drives"]:
-            col = {"healthy": STATUS["ok"], "warning": STATUS["suspect"], "failing": STATUS["corrupt"]}.get(d["status"], "#9c9c9c")
-            P.append(f"<tr><td>{_e(d['disk'])}</td><td>{_e(d['model'])}</td><td><span class=badge style='background:{col};"
-                     f"{'color:#0b0b0b' if d['status'] == 'warning' else ''}'>{_e(d['status'])}</span></td><td>{_e(d['detail'])}</td></tr>")
+            said, colour = drives.look(d)
+            P.append(f"<tr><td>{_e(d['disk'])}</td><td>{_e(drives.model_name(d['state']))}</td><td><span class=badge "
+                     f"style='background:{STATUS[colour]};{'color:#0b0b0b' if colour == 'suspect' else ''}'>{_e(said)}</span>"
+                     f"</td><td>{_e(d['detail'])}</td></tr>")
         P.append("</table></div>")
     if s["runs"]:
         P.append("<h2>Recent runs</h2><div class=card><table><tr><th>Started</th><th>Mode</th><th class=num>Quick</th>"

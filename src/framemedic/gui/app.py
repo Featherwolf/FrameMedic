@@ -172,6 +172,7 @@ class MainWindow(QMainWindow):
         for k in ("files", "replacements", "connections", "settings"):
             self.pages[k].changed.connect(self.settings_changed)
         self.pages["connections"].changed.connect(self.check_connections)
+        self.pages["drives"].changed.connect(self.update_badges)
         self.pages["settings"].theme_changed.connect(self.apply_theme)
         self.pages["settings"].setup_requested.connect(self.run_setup)
         try:      # following Windows: switch when Windows does
@@ -782,7 +783,7 @@ class MainWindow(QMainWindow):
     def page_errors(self) -> dict:
         """{page: [reasons]} for the red "!" in the sidebar. Only cheap, already-known facts: nothing here
         touches the network or runs a tool."""
-        from .. import advisor, health, scheduler, smart
+        from .. import advisor, drives, health, scheduler, smart
         s = settings_mod.load()
         out: dict[str, list[str]] = {}
 
@@ -813,8 +814,9 @@ class MainWindow(QMainWindow):
             if bit:
                 flag("files", f"{bit} file(s) changed silently (bitrot)")
             for d in smart.latest(con):
-                if d.get("status") == "failing":
-                    flag("drives", f"Drive {d.get('model') or d.get('disk')} is failing")
+                if d["status"] == "failing":
+                    flag("drives", drives.title(d) + (" was failing and isn't connected any more" if d["kind"] == "missing"
+                                                      else " is failing"))
         except Exception:
             pass
         try:
@@ -855,7 +857,7 @@ class MainWindow(QMainWindow):
         each drive."""
         import datetime as dt
         import time as _t
-        from .. import active_hours, smart
+        from .. import active_hours, drives, smart
         if not force and _t.monotonic() - self._glance_at < 2:
             return
         self._glance_at = _t.monotonic()
@@ -950,9 +952,11 @@ class MainWindow(QMainWindow):
         if not ds:
             rows.append(("item", "Not checked yet", "note", "Checked at the start of each scan", 0))
         for d in ds:
-            level = {"failing": "bad", "warning": "warn"}.get(d["status"], "ok")
-            name = f"{d['disk']} \u00b7 {d['model']}" if d.get("model") else d["disk"]
-            rows.append(("item", name, level, f"{name}: {d['status']}. {d.get('detail') or ''}".strip(), 0))
+            said, colour = drives.look(d)
+            if d["state"].get("virtual") and colour == "ok":
+                continue                         # (a pool: its own drives are listed)
+            level = {"corrupt": "bad", "suspect": "warn", "ok": "ok"}.get(colour, "unknown")
+            rows.append(("item", drives.label(d), level, f"{drives.title(d)}: {said}. {drives.summary(d)}", 0))
         self.side_status.set_rows(rows)
 
     def refresh_findings(self):

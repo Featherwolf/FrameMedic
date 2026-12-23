@@ -713,6 +713,96 @@ class TestWords(DriveCase):
             self.assertNotIn("None", said + do, code)
             self.assertNotIn("{", said + do, code)
 
+    def test_what_a_drive_is_called(self):
+        d = Disk(5, "ZX10001A", model="ATA Example HD16", letters="DE")
+        pool = Disk(7, "", size=2 * TB, model="COVECUBE CoveFsDisk_____", bus=10, letters=["P"], answer="unsupported",
+                    dock=("", "{0c1d2e3f-0000-4000-8000-00aa00bb00cc}"))
+        self.pc = PC(Disk(0, "ZX10009Z", model=" "), d, pool)
+        self.check()
+        self.assertEqual([drives.title(r) for r in self.rows()],
+                         ["Disk 0", "Disk 5 (D:, E:, Example HD16)", "Disk 7 (P:, COVECUBE CoveFsDisk)"])
+        d.health = 2
+        self.check()
+        self.pc.disks.remove(d)
+        self.check()
+        self.assertEqual(drives.title(self.rows()[0]), "Example HD16 (serial ending 001A)")
+        self.assertEqual([drives.label(r) for r in self.rows()],
+                         ["Example HD16 (serial ending 001A)", "Disk 0", "Disk 7 \u00b7 COVECUBE CoveFsDisk"])
+        self.assertEqual(drives.how_many(self.rows()), "2 drives and 1 pool")
+        self.assertEqual(drives.title({"disk": "Disk 1", "model": "Disk X", "status": "failing"}), "Drive Disk X")
+
+    def test_everything_known_about_a_drive_the_worst_first(self):
+        d = Disk(5, "ZX10001A")
+        d.raw.update({5: 8, 197: 500, 199: 2})
+        self.pc = PC(d)
+        self.check(admin=True)
+        known = drives.findings(self.row(d))
+        self.assertEqual([(said, lv) for said, _do, lv in known],
+                         [("500 pending (unreadable) sectors", "failing"), ("8 reallocated sectors", "warning"),
+                          ("2 cable (interface CRC) errors", "note")])
+        d.raw[197] = 0
+        self.check(admin=True)
+        smart.seen(self.con, self.row(d))
+        self.assertEqual([(said, lv) for said, _do, lv in drives.findings(self.row(d))],
+                         [("8 reallocated sectors (you've seen this)", "note"), ("2 cable (interface CRC) errors", "note")])
+        self.assertEqual(drives.summary(self.row(d)), "No problems")
+
+    def test_the_list_says_how_much_was_checked(self):
+        d, pool, odd = Disk(5, "ZX10001A"), Disk(7, "", size=2 * TB, model="COVECUBE CoveFsDisk", bus=10,
+                                                 answer="unsupported", dock=("", "ab" * 16)), Disk(8, "ZX10008H", health=5)
+        self.pc = PC(d, pool, odd)
+        self.check()
+        self.assertEqual({r["disk"]: drives.summary(r) for r in self.rows()},
+                         {"Disk 5": "No problems in Windows' basic check", "Disk 7": "No problems",
+                          "Disk 8": "Windows doesn't say how it is"})
+        self.assertEqual({r["disk"]: drives.smart_read(r) for r in self.rows()},
+                         {"Disk 5": "Never", "Disk 7": "-", "Disk 8": "Never"})
+        pool.windows, d.answer = False, "unsupported"
+        d.health = 2
+        self.check(admin=True)
+        self.assertEqual({r["disk"]: drives.smart_read(r) for r in self.rows()},
+                         {"Disk 5": "Can't be read", "Disk 8": drives.fmt_ts(self.t)})
+        self.assertEqual(drives.summary(self.row(d)), "Windows reports it's unhealthy")
+        self.pc.disks.remove(d)
+        self.check()
+        self.assertRegex(drives.summary(self.row(d)), r"^Windows reports it's unhealthy \(read \d{4}-\d\d-\d\d\)$")
+
+    def test_what_ends_a_pause(self):
+        d = Disk(5, "ZX10001A")
+        d.raw[5] = 500
+        self.pc = PC(Disk(0, "ZX10009Z"), d)
+        self.check(admin=True)
+        self.assertIn("replace it", drives.what_ends_it(self.row(d)))
+        self.assertEqual(drives.what_ends_it(self.rows()[1]), "")
+        self.check()                                              # (SMART's finding, not read in this check)
+        self.assertIn("as administrator", drives.what_ends_it(self.row(d)))
+        self.assertNotIn("Tools", drives.what_ends_it(self.row(d)))
+        self.assertIn("Settings > App > Tools", drives.what_ends_it(self.row(d), smartctl=False))
+        d.answer = "unsupported"
+        self.check(admin=True)
+        self.assertIn("Forget this finding", drives.what_ends_it(self.row(d)))
+        self.pc.disks.remove(d)
+        self.check()
+        self.assertEqual(drives.what_ends_it(self.row(d)), "If it's gone for good, choose Forget this disk.")
+        self.assertEqual([do for _said, do, _lv in drives.findings(self.row(d))], [""])        # (nothing to copy)
+
+    def test_what_ends_a_pause_fits_what_was_found(self):
+        hot = Disk(0, "ZX10009Z", kind="nvme", critical=2)
+        self.pc = PC(hot)
+        self.check()
+        self.assertIn("Improve its cooling", drives.what_ends_it(self.row(hot)))
+        self.assertNotIn("replace", drives.what_ends_it(self.row(hot)))
+        hot.critical = 6                                          # (too hot, and no longer reliable)
+        self.check()
+        self.assertEqual(drives.what_ends_it(self.row(hot)), drives.REPLACE)
+        test = Disk(5, "ZX10001A", tests=[entry(result=7, hours=19900)])
+        self.pc = PC(test)
+        self.check(admin=True)
+        self.assertIn("extended) self-test that passes ends this", drives.what_ends_it(self.row(test)))
+        test.raw[5] = 500                                         # (a passed test wouldn't end this one)
+        self.check(admin=True)
+        self.assertEqual(drives.what_ends_it(self.row(test)), drives.REPLACE)
+
     def test_a_status_has_words_and_a_colour(self):
         self.pc = PC(Disk(0, "ZX10009Z"), Disk(5, "ZX10001A", health=2))
         self.check()
@@ -721,6 +811,7 @@ class TestWords(DriveCase):
         self.pc.disks.pop()
         self.check()
         self.assertEqual(drives.look(self.rows()[0]), ("Not connected", "corrupt"))        # (it still pauses)
+        self.assertEqual(drives.counts(self.rows()), [("Not connected", "corrupt", 1), ("Basic check only", "pending", 1)])
 
 
 class TestWhatsSaidAboutThePause(DriveCase):

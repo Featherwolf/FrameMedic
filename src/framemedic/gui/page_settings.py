@@ -122,7 +122,9 @@ SPEC = {
         ("replace", "brake_same_message_files", "int", "Files failing the same way",
          "This many files flagged only for the same kind of error message: a damaged batch, or a checking problem. "
          "Replacements pause until you've looked at a few and released the brake.", (2, 100000)),
-        ("smart", "pause_replacements_if_failing", "bool", "Pause replacements while a disk reports failing", "A failing disk can make good files look corrupt.", None),
+        ("smart", "pause_replacements_if_failing", "bool", "Pause replacements while a disk reports failing",
+         "A failing disk can make good files look corrupt. One that isn't connected any more counts until you choose "
+         "Forget this disk on the Drives page.", None),
     ],
     "Sonarr/Radarr": [
         ("arr", "restore_monitoring", "bool", "Put monitoring back after a replacement",
@@ -153,7 +155,9 @@ SPEC = {
     # --- Integrity: the library and the drives over time
     "Silent corruption (checksums)": CHECKSUMS,
     "Drive health": [
-        ("smart", "enabled", "bool", "Check drive health at the start of each scan", "Uses smartctl, or Windows' own disk health without it.", None),
+        ("smart", "enabled", "bool", "Check drive health at the start of each scan",
+         "Windows' own basic check each time. Full SMART readings need smartctl and, for most drives, administrator "
+         "rights.", None),
     ],
     "Junk & leftovers": JUNK,
     # --- App: the window, updates and tools

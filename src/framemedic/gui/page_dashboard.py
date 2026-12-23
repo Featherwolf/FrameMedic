@@ -169,6 +169,7 @@ class DashboardPage(QWidget):
         go = QPushButton("Open Drives")
         go.clicked.connect(lambda: self.navigate.emit("drives"))
         self.drive_card.add(go)
+        self.drive_card.lay.addStretch(1)            # (the card beside it can be taller)
         row2.addWidget(self.attn_card, 2)
         row2.addWidget(self.drive_card, 1)
         lay.addLayout(row2)
@@ -494,13 +495,12 @@ class DashboardPage(QWidget):
                 self.attn.setItem(i, j, it)
         self.attn_card.setVisible(bool(s["attention"]))
 
-        drives = s["drives"]
-        if drives:
-            n = {k: sum(1 for d in drives if d["status"] == k) for k in ("healthy", "warning", "failing", "unknown")}
-            col = {"healthy": "ok", "warning": "suspect", "failing": "corrupt", "unknown": "pending"}
+        found = s["drives"]
+        if found:
+            from .. import drives
             from . import theme
-            items = [f"<span style='color:{theme.current['status'][col[k]]}'>●</span> {v} {k}"
-                     for k, v in n.items() if v]
-            self.drive_lbl.setText(f"{len(drives)} disks, checked {fmt_ts(drives[0]['at'])}<br>" + "&nbsp;&nbsp; ".join(items))
+            items = [f"<span style='color:{theme.current['status'][colour]}'>●</span> {n} {said}"
+                     for said, colour, n in drives.counts(found)]
+            self.drive_lbl.setText(f"{drives.how_many(found)}, checked {fmt_ts(found[0]['at'])}<br>" + "<br>".join(items))
         else:
             self.drive_lbl.setText("No drive check yet. Each scan checks drive health first, or use Drives > Check now.")

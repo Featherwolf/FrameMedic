@@ -4,7 +4,7 @@ from __future__ import annotations
 import html
 
 from PySide6.QtCore import QEvent, QObject, QRect, Qt
-from PySide6.QtGui import QColor, QCursor, QFont, QPainter
+from PySide6.QtGui import QColor, QCursor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPushButton,
                                QScrollArea, QSizePolicy, QStyledItemDelegate, QToolTip, QVBoxLayout, QWidget)
 
@@ -243,8 +243,19 @@ def banner(text: str, kind: str = "warn", rich: bool = False) -> QLabel:
         lb.setOpenExternalLinks(True)
         lb.setTextInteractionFlags(Qt.TextBrowserInteraction)
     else:
+        lb.setTextFormat(Qt.PlainText)           # (never HTML: a name can come from a server or a drive)
         lb.setTextInteractionFlags(Qt.TextSelectableByMouse)
     return lb
+
+
+def swatch(colour: str) -> QIcon:
+    """A status colour for a list, the same in a selected row (where Qt would tint it)."""
+    pm = QPixmap(16, 16)
+    pm.fill(QColor(colour))
+    icon = QIcon()
+    for mode in (QIcon.Normal, QIcon.Selected):
+        icon.addPixmap(pm, mode)
+    return icon
 
 
 class InfoHint(QLabel):
@@ -312,10 +323,13 @@ class NavDelegate(QStyledItemDelegate):
         painter.restore()
 
 
-def confirm(parent, title: str, text: str, ok: str = "Continue") -> bool:
+def confirm(parent, title: str, text: str, ok: str = "Continue", plain: bool = False) -> bool:
+    """plain: show the text exactly as text (for anything that came from outside FrameMedic)."""
     box = QMessageBox(parent)
     box.setIcon(QMessageBox.Warning)
     box.setWindowTitle(title)
+    if plain:
+        box.setTextFormat(Qt.PlainText)
     box.setText(text)
     b_ok = box.addButton(ok, QMessageBox.AcceptRole)
     box.addButton("Cancel", QMessageBox.RejectRole)
