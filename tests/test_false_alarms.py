@@ -426,16 +426,20 @@ class TestConfirmation(unittest.TestCase):
         cmds = []
 
         def tool(cmd, *a, **k):
+            if cmd[0] == "ffprobe":
+                return 0, "0\n" if "format=start_time" in cmd else "", "", False
             if "null" not in cmd:
                 return 1, "", OPENED, False
             cmds.append(cmd)
-            if "concat" in cmd:
-                return 0, "", TestDamageStillCounts.HEVC.replace("[error] ", ""), False
+            if "concat" in cmd:                      # (damaged everywhere: the longer, the more errors)
+                with open(cmd[cmd.index("-i") + 1], encoding="utf-8") as f:
+                    lo, hi = (float(ln.split()[1]) for ln in f.read().splitlines()[-2:])
+                return 0, "", TestDamageStillCounts.HEVC.replace("[error] ", "") * int((hi - lo) // 6), False
             return 0, "", "[hevc @ 0000000002b801c0] PPS id out of range: 0\n" * 40, False
         with mock.patch.object(checks, "run_tool", tool), mock.patch.object(os.path, "isfile", return_value=True):
             n = checks.confirm_errors(cfg, "x.mp4", 1800.0, 0, info={"video": ["hevc 3840x2160"]})
         self.assertEqual(n, 4 * 3)
-        self.assertEqual(sum(1 for c in cmds if "concat" in c), 4)
+        self.assertEqual(["concat" in c for c in cmds], [False, True] * (len(cmds) // 2))
 
     def test_sound_errors_alone_dont_confirm(self):
         cfg = _cfg()

@@ -478,14 +478,51 @@ class TestConfirmingWhereItWasFound(_Files):
         cmds = []
 
         def tool(cmd, *a, **k):
+            if "-ss" not in cmd:
+                return 0, "0\n" if "format=start_time" in cmd else "", "", False
             cmds.append(cmd)
-            return 0, "", ("[h264 @ 0] error while decoding MB 1 1\n" * 40 if "1000.00" in cmd else ""), False
+            start, length = (float(cmd[cmd.index(x) + 1]) for x in ("-ss", "-t"))
+            return 0, "", "[h264 @ 0] error while decoding MB 1 1\n" * 40 * (start <= 1000.5 < start + length), False
         opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
         with mock.patch.object(checks, "run_tool", tool), mock.patch.object(checks, "open_report", return_value=opened):
             self.assertEqual(checks.confirm_errors(self.cfg, "x.mkv", 3600.0, 0, info=INFO), 0)
             self.assertEqual(checks.confirm_errors(self.cfg, "x.mkv", 3600.0, 0, info=INFO, at=[1000.0]), 40)
             self.assertEqual(checks.confirm_errors(self.cfg, "x.mkv", 3600.0, 0, info=INFO, at=[2000.0]), 0)
         self.assertTrue(all("repeat+error" in c for c in cmds))     # (a repeated message counts each time)
+
+    def confirmed(self, says, keyframes=10, **kw):
+        """The second count of a film. says(from where it's decoded, its first time shown, the last): its errors."""
+        def tool(cmd, *a, **k):
+            if "-read_intervals" in cmd:
+                at = float(cmd[cmd.index("-read_intervals") + 1].split("%")[0])
+                return 0, f"0,{at // keyframes * keyframes},{at // keyframes * keyframes},900,5,K_\n", "", False
+            if "-ss" not in cmd:
+                return 0, "0\n" if "format=start_time" in cmd else "", "", False
+            start, length = (float(cmd[cmd.index(x) + 1]) for x in ("-ss", "-t"))
+            return 0, "", "[h264 @ 0] error while decoding MB 1 1\n" * says(start // keyframes * keyframes, start + length), False
+        opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
+        with mock.patch.object(checks, "run_tool", tool), mock.patch.object(checks, "open_report", return_value=opened):
+            return checks.confirm_errors(self.cfg, self.write(media(MB)), 3600.0, 0, info=INFO, **kw)
+
+    def test_what_is_only_said_after_a_jump_confirms_nothing(self):
+        """Some good files give errors after every jump into them, and none when they're played."""
+        self.assertEqual(self.confirmed(lambda begin, end: 9 if begin else 0), 0)
+        self.assertEqual(self.confirmed(lambda begin, end: 9 if begin else 0, at=[1003.0, 7.0]), 0)
+
+    def test_damage_right_before_the_place_still_confirms(self):
+        """A jump starts at the keyframe before the place: the errors can lie between the two."""
+        for damage in (1000.0, 1001.0, 1004.0, 1008.9):
+            self.assertGreaterEqual(self.confirmed(lambda begin, end: 9 * (begin > 0) + 8 * (begin <= damage < end),
+                                                   at=[1003.0]), 8, damage)
+
+    def test_a_count_that_cant_be_made_confirms_nothing(self):
+        def tool(cmd, *a, **k):
+            if "-ss" in cmd:
+                return 0, "", "[h264 @ 0] error while decoding MB 1 1\n" * 9, False
+            return 1, "", "", True
+        opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
+        with mock.patch.object(checks, "run_tool", tool), mock.patch.object(checks, "open_report", return_value=opened):
+            self.assertIsNone(checks.confirm_errors(self.cfg, self.write(media(MB)), 3600.0, 0, info=INFO))
 
 
 def avi_with_index(sizes, gone=(), base="movi", index=True, start=2000, between=b""):

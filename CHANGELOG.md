@@ -18,7 +18,8 @@
 - Good recordings that are joined, start between two keyframes or have keyframes far apart, some H.264 and HEVC films,
   and videos whose picture starts late or stands still for a while, are no longer called corrupt.
 - What a full read of a file found stays until it's read again. Before, **Check again** could turn a damaged file OK.
-- Before a file is replaced, its damage is checked again where it was found.
+- Before a file is replaced, its damage is checked again where it was found, also without jumping there: after a jump
+  some good films give errors.
 - **Stop now** also ends the check made right before a replacement, and leaves that file where it is.
 - **Check now** no longer says OK for a file it couldn't read.
 

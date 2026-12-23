@@ -1718,9 +1718,9 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
     plain error output (no level tags), where the damage was found (at) and at distinct fixed points, within an
     overall time limit.
     Counts the picture's errors (audio errors alone never make a file corrupt), leaving out what ffmpeg says
-    while opening the file (once per sample otherwise). A sample whose decoder lacked its setup is decoded again
-    with the start of the file first. Returns the number of error lines, or None when it couldn't tell (a read
-    failed or took too long)."""
+    while opening the file (once per sample otherwise), and what's only said after a jump to that place, not when the
+    file plays on to it. A sample whose decoder lacked its setup is decoded again with the start of the file first.
+    Returns the number of error lines, or None when it couldn't tell (a read failed or took too long)."""
     import time as _time
     c, seg = cfg["checks"], float(cfg["checks"]["segment_seconds"])
     vcodec = (((info or {}).get("video") or [""])[0].split() or [""])[0].lower()
@@ -1735,11 +1735,12 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
     pre = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-v", "repeat+error", "-threads",
            str(c["decode_threads"])]                 # (repeat: a message said again counts again)
     outs = ["-map", f"0:{vidx}", *_audio_maps(opened["audio"]), "-f", "null", "-"]
-    for start in starts:
+
+    def count(start: float, length: float) -> int | None:
         left = deadline_s - (_time.monotonic() - t0)
         if left <= 5:
             return None
-        cmd = pre + ["-ss", f"{start:.2f}", "-i", path, "-t", f"{seg:.2f}"] + outs
+        cmd = pre + [*_jump(start), "-i", path, "-t", f"{length:.2f}"] + outs
         rc, out, err, to = run_tool(cmd, min(c["segment_timeout"], left), max_err=MAX_MESSAGES)
         if to or access_problem(err) or (rc != 0 and readable(path)):
             return None                       # a read that failed says nothing either way
@@ -1752,7 +1753,7 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
             e = ffconcat_escape(path)
             with open(lst, "w", encoding="utf-8") as fh:
                 fh.write(f"ffconcat version 1.0\nfile {e}\ninpoint 0.00\noutpoint 0.50\n"
-                         f"file {e}\ninpoint {start:.2f}\noutpoint {start + seg:.2f}\n")
+                         f"file {e}\ninpoint {start:.2f}\noutpoint {start + length:.2f}\n")
             try:
                 rc, out, err, to = run_tool(pre + ["-f", "concat", "-safe", "0", "-i", lst] + outs,
                                             min(c["segment_timeout"], left), max_err=MAX_MESSAGES)
@@ -1764,5 +1765,22 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
             if to or access_problem(err) or (rc != 0 and readable(path)):
                 return None
             err = without(without(err, known), known)     # the list opens the file twice
-        total += len(tally(err, cfg, vcodec, streams, jumped=start > 0)["video"])
+        return len(tally(err, cfg, vcodec, streams, jumped=start > 0)["video"])
+
+    for start in starts:
+        n = count(start, seg)
+        if n and start > 0 and total < cfg["thresholds"]["deep_errors_suspect"]:
+            deadline_s += 240                        # (enough so far? Then there's no need to look twice)
+            clock = _start_time(cfg, path)
+            first = _packets(cfg, path, vidx, f"{start + clock:.3f}%+#1") if clock is not None else None
+            if first is None:
+                return None
+            key = min(start, first[0][0] - clock) if first else start     # (the keyframe the jump went to)
+            since = max(0.0, key - RUN_UP)
+            if key - since > 3:                      # (the first part ends early: ffmpeg reads ahead)
+                before, both = count(since, key - 2 - since), count(since, start + seg - since)
+                n = None if before is None or both is None else min(n, max(0, both - before))
+        if n is None:
+            return None
+        total += n
     return total
