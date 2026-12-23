@@ -404,21 +404,52 @@ class TestSampledZeros(_Files):
 
 
 class TestConfirmingWhereItWasFound(_Files):
-    def deep(self, errors_at, **kw):
-        """A deep check of a file whose picture has errors only around one time."""
+    def deep(self, errors_at, new=True, **kw):
+        """A deep check of a file whose picture has 40 errors around one time (or errors_at(start) errors, None: no
+        picture)."""
         opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
         self.asked = []
 
         def decode(cfg, p, start, length, vidx, **k):
             self.asked.append(start)
-            n = 40 if start <= errors_at < start + length else 0
-            return {"start": start, "frames": int(24 * length), "errors": n, "video": n, "audio": 0, "resync": 0,
+            n = errors_at(start) if callable(errors_at) else 40 if start <= errors_at < start + length else 0
+            gone, n = n is None, n or 0
+            return {"start": start, "frames": 0 if gone else int(24 * length), "errors": n, "video": n, "audio": 0,
+                    "resync": 0,
                     "sample": ["[h264] error while decoding MB 1 1"] * min(n, 3), "rc": 0, "timeout": False,
                     "flooded": False, "primed": False, "setup_missing": False, "setup_lines": 0, "open": "",
                     "detect": None}
         with mock.patch.object(checks, "open_report", return_value=opened), \
+                mock.patch.object(checks, "_stands_still", return_value=False), \
                 mock.patch.object(checks, "decode_segment", decode):
-            return checks.deep_check(self.cfg, self.write(media(MB)), 3600.0, dict(INFO), True, **kw)
+            return checks.deep_check(self.cfg, self.write(media(MB)), 3600.0, dict(INFO), new, **kw)
+
+    def test_a_few_errors_here_and_there_never_add_up(self):
+        """Each check also looks where the one before met errors. Together those places came to more and more, until
+        a file with a few errors in some spots was called corrupt."""
+        for each in (4, 8):
+            for seed in range(20):
+                random.seed(seed)
+                at, seen = [], []
+                for n in range(30):
+                    r = self.deep(lambda start: each if int(start / 60) in (5, 25) else 0, new=n == 0, at=at)
+                    at = r["bad_at"]
+                    seen.append(r["status"])
+                self.assertNotIn("corrupt", seen, (each, seed, seen))
+                if each == 8 and "suspect" in seen:         # (enough at one place: once found, it stays found)
+                    self.assertNotIn("ok", seen[seen.index("suspect"):], (seed, seen))
+                elif each == 4:
+                    self.assertLess(seen.count("suspect"), 5, (seed, seen))
+
+    def test_a_place_that_is_broken_by_itself_still_counts(self):
+        r = self.deep(1000.5, at=[1000.0, 2000.0])
+        self.assertEqual((r["status"], r["basis"]), ("corrupt", "errors"))
+
+    def test_places_without_a_picture_are_kept_before_ones_with_errors(self):
+        with mock.patch.object(checks.random, "uniform", lambda a, b: a):
+            r = self.deep(lambda start: None if 1000 < start < 1100 else 3)
+        self.assertEqual(r["status"], "corrupt", r)
+        self.assertTrue(1000 < r["bad_at"][0] < 1100, r)
 
     def test_the_place_is_kept_and_looked_at_again(self):
         with mock.patch.object(checks.random, "uniform", lambda a, b: a):
@@ -1079,6 +1110,15 @@ class TestChecksumResults(_Scan):
         with mock.patch.object(checks, "deep_check", lambda *a: asked.append(a) or dict(OK)):
             self.scan()
         self.assertEqual(asked[0][-1], [75.5])
+
+    def test_a_check_that_could_not_read_the_file_keeps_the_places(self):
+        self.put(media(3 * MB))
+        for res, kept in (({"status": "error", "detail": "couldn't read the file"}, [75.5]), (dict(OK, bad_at=[]), [])):
+            self.con.execute("UPDATE files SET deep_bad='[75.5]', deep_at=NULL, deep_status=NULL")
+            self.con.commit()
+            with mock.patch.object(checks, "deep_check", return_value=res):
+                self.scan()
+            self.assertEqual(json.loads(self.row()["deep_bad"]), kept, res)
 
     def test_a_read_error_goes_when_checksums_are_switched_off(self):
         self.put(media(3 * MB))

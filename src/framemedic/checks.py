@@ -86,8 +86,9 @@ RESYNC = re.compile(r"^\[mp[123](?:float|adu\w*)? @ [^\]]*\] Header missing")
 # recording's last picture. What's missing shows in the pictures themselves, or in their absence
 LOST_SYNC = re.compile(r"^\[mpegts @ [^\]]*\] max resync size reached")
 # H.264 right after a jump: a picture's instructions refer to pictures from before the jump (measured on a real
-# Blu-ray remux: 0-2 per jump). Forgiven up to JUMP_VIDEO_ALLOWANCE times in a sample that jumped; counted in
-# full anywhere else (without a jump it means pictures are missing).
+# Blu-ray remux: 0-2 per jump; up to 9 in good files with open GOPs and many reference frames). In a sample that jumped,
+# JUMP_VIDEO_ALLOWANCE of them are forgiven, and more can make a file suspect but never corrupt. Counted in full
+# anywhere else (without a jump it means pictures are missing).
 JUMP_VIDEO = re.compile(r"^\[h264 @ [^\]]*\] mmco: unref short failure")
 JUMP_VIDEO_ALLOWANCE = 2
 # stream tags of DRM-protected media: iTunes FairPlay (drms/drmi/drac) and encrypted MP4 (encv/enca)
@@ -966,9 +967,10 @@ def _kind(ln: str, src: str | None, streams: dict | None, vcodec: str) -> str:
 def tally(err: str, cfg: dict, vcodec: str = "", streams: dict | None = None,
           allowance: int | None = None, jumped: bool = False) -> dict:
     """The error lines that count as evidence of damage: {"video": [...], "audio": [...], "kept": all in order,
-    "resync": how many of the counted audio lines are of the "lost its place" kind (see RESYNC)} ("video": the
-    picture and the container; "audio" also holds messages that can't be placed, which like sound errors can
-    make a file suspect but never corrupt). Not counted:
+    "resync": how many of the counted audio lines are of the "lost its place" kind (see RESYNC), "jump": how many of
+    them a jump into the file can cause (see JUMP_VIDEO)} ("video": the picture and the container; "audio" also holds
+    those of a jump and messages that can't be placed, which like sound errors can make a file suspect but never
+    corrupt). Not counted:
       * ffmpeg's echo of a decoder's failure right after the decoder said why (one failure, one line)
       * messages about streams FrameMedic doesn't check: subtitles, and pictures (cover art) unless the file's
         video itself is a picture format
@@ -981,7 +983,7 @@ def tally(err: str, cfg: dict, vcodec: str = "", streams: dict | None = None,
     jump_forgive = JUMP_VIDEO_ALLOWANCE if jumped else 0
     prev = None                    # the decoder whose own message came right before, not yet echoed
     video, audio, kept = [], [], []
-    resynced = 0
+    resynced = jumps = 0
     for ln in error_lines(err):
         if ln.startswith(proc.FLOODED) or LOST_SYNC.match(ln):
             continue
@@ -1002,10 +1004,13 @@ def tally(err: str, cfg: dict, vcodec: str = "", streams: dict | None = None,
         low = ln.lower()
         if any(p in low for p in ign):
             continue
-        if kind == "video" and jump_forgive > 0 and JUMP_VIDEO.match(ln):
-            jump_forgive -= 1
-            continue
-        if kind == "unknown":
+        if kind == "video" and jumped and JUMP_VIDEO.match(ln):
+            if jump_forgive > 0:
+                jump_forgive -= 1
+                continue
+            audio.append(ln)
+            jumps += 1
+        elif kind == "unknown":
             audio.append(ln)
         elif kind == "audio":
             if forgive > 0:
@@ -1017,7 +1022,7 @@ def tally(err: str, cfg: dict, vcodec: str = "", streams: dict | None = None,
         else:
             video.append(ln)
         kept.append(ln)
-    return {"video": video, "audio": audio, "kept": kept, "resync": resynced}
+    return {"video": video, "audio": audio, "kept": kept, "resync": resynced, "jump": jumps}
 
 
 def count_errors(err: str, cfg: dict, vcodec: str = "", streams: dict | None = None) -> list[str]:
@@ -1142,6 +1147,7 @@ def _merge_primed(plain: dict, primed: dict) -> dict:
     sample = primed["sample"] or [s for s in plain["sample"] if not SETUP_MISSING.search(s)]
     # frames: never fewer than the plain decode found (a primed decode that stopped early proves nothing)
     return {**primed, "frames": max(primed["frames"], plain["frames"]), "video": v, "audio": a, "errors": v + a,
+            "jump": max(primed.get("jump", 0), plain.get("jump", 0)),
             "sample": sample, "flooded": bool(primed.get("flooded") or plain.get("flooded")),
             "detect": primed.get("detect") or plain.get("detect"), "primed": True}
 
@@ -1305,7 +1311,8 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
     t = tally(decoding, cfg, vcodec, streams, jumped=start > 0 or primed)
     elines = error_lines(decoding)
     return {"start": start, "frames": frames, "errors": len(t["kept"]), "video": len(t["video"]),
-            "audio": len(t["audio"]), "resync": t["resync"], "primed": primed, "sample": t["kept"][:3], "rc": rc,
+            "audio": len(t["audio"]), "resync": t["resync"], "jump": t["jump"], "primed": primed,
+            "sample": (t["video"] + t["audio"])[:3], "rc": rc,
             "timeout": to and not flooded,
             "flooded": flooded,
             "setup_missing": any(SETUP_MISSING.search(ln) for ln in elines), "open": opening,
@@ -1342,6 +1349,22 @@ def content_problems(cfg: dict, results) -> list[str]:
     return out
 
 
+def _errors_of(samples: list[dict], th: dict) -> dict:
+    """What the messages of some samples come to: how many ("errors"), in words ("detail"), and what they make of the
+    file ("level": 2 corrupt, 1 suspect, 0 neither). The picture's own errors must be enough to call it corrupt: those
+    of the sound alone, or of a jump into the file, make it suspect at most."""
+    errors = sum(r["errors"] for r in samples)
+    video = sum(r.get("video", r["errors"]) for r in samples)
+    jump = sum(r.get("jump", 0) for r in samples)
+    most, some = th["deep_errors_corrupt"], th["deep_errors_suspect"]
+    level = 2 if video >= most or (video >= some and errors - jump >= most) else 1 if errors >= some else 0
+    first = next((r["sample"][0] for r in sorted(samples, key=lambda r: not r.get("video")) if r["sample"]), "")
+    return {"errors": errors, "level": level,
+            "detail": f"{errors} {'' if video or jump else 'audio '}decode errors" + (
+                f" e.g. {first[:160]}" if first else "") + (
+                " (good files can have these too)" if jump and not video else "")}
+
+
 def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, at=()) -> dict:
     """Decode samples spread through the file. at: times to look at as well (where an earlier check found damage).
     "bad_at" in the result: where this one found any."""
@@ -1369,6 +1392,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
         return _damage(path, cut)
     opened = open_report(cfg, path, vidx)
     tail = max(0.0, duration - float(c["tail_offset_seconds"]))
+    again = range(0)                     # which samples are of the places in `at`
     if duration <= seg * (n + 1) * 1.5:
         segs = [(0.0, duration + 5, False)]
     else:
@@ -1377,6 +1401,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
             lo, hi = tail * i / n, tail * (i + 1) / n - seg
             segs.append((random.uniform(lo, max(lo, hi)), seg, False))
         segs += [(float(s), seg, False) for s in list(at)[:MAX_BAD_AT] if 0 <= s < tail]
+        again = range(n, len(segs))
         segs.append((tail, seg, True))
     height = max([int(m.group(1)) for v in info.get("video", []) for m in [re.search(r"x(\d+)", v)] if m] or [0])
     hw = height >= int(c.get("hwaccel_min_height", 1080))
@@ -1467,13 +1492,13 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
             for i, (r, length, is_tail) in enumerate(results):
                 if r.get("resync") and r["start"] > 0 and not r.get("primed") and not r.get("flooded") \
                         and not r["timeout"]:
-                    again = _audio_again(cfg, path, r["start"], length, checked_audio, streams, vcodec)
-                    if again.get("access"):
-                        raise _Unreadable(again["access"])
-                    if again["resync"] is not None and again["resync"] < r["resync"]:
-                        drop = r["resync"] - again["resync"]
+                    alone = _audio_again(cfg, path, r["start"], length, checked_audio, streams, vcodec)
+                    if alone.get("access"):
+                        raise _Unreadable(alone["access"])
+                    if alone["resync"] is not None and alone["resync"] < r["resync"]:
+                        drop = r["resync"] - alone["resync"]
                         results[i] = ({**r, "audio": r["audio"] - drop, "errors": r["errors"] - drop,
-                                       "resync": again["resync"]}, length, is_tail)
+                                       "resync": alone["resync"]}, length, is_tail)
     except _Unreadable as e:
         return _unread(str(e))
     blocked = next((r["access"] for r, _, _ in results if r.get("access")), None)
@@ -1482,19 +1507,22 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
     # what was said while opening the file is the same for every sample: it counts once (for a file decoded
     # whole, within that decode)
     once = tally(opened["err"] if opened["ok"] and not whole else "", cfg, vcodec, streams)
-    vid_err = len(once["video"]) + sum(r.get("video", r["errors"]) for r, _, _ in results)
-    aud_err = len(once["audio"]) + sum(r.get("audio", 0) for r, _, _ in results)
-    samples = once["kept"] + [s for r, _, _ in results for s in r["sample"]]
+    # Errors add up over this check's own samples, which are taken at random. The places looked at again were kept for
+    # their errors: in the same sum, a few errors here and there would come to more with every check, until a good file
+    # was called corrupt. So what each of those shows counts by itself.
+    own = [{"errors": len(once["kept"]), "video": len(once["video"]), "sample": once["kept"][:3]}]
+    own += [r for i, (r, _, _) in enumerate(results) if i not in again]
     nowhere = [r["start"] for r, length, _t in results if r["start"] in no_start and
                r["frames"] < expected_frames(r["start"], length) * th["min_frame_ratio"]]
     still = [r["start"] for r, length, is_tail in results if not is_tail and not whole and not r["errors"] and
              not r["timeout"] and not r.get("flooded") and r["start"] not in nowhere and dead(r, length) and
              _stands_still(cfg, path, vidx, r, length, info)]
     problems, hard = ([cut["detail"]] if cut and cut["status"] == "suspect" else []), []
-    bad = [(r["errors"], round(r["start"], 2)) for r, length, is_tail in results if not whole and not is_tail and (
-        r["errors"] or r["timeout"] or r.get("flooded") or
-        r["frames"] < expected_frames(r["start"], length) * th["min_frame_ratio"])]
-    bad_at = [s for _n, s in sorted(bad, key=lambda b: -b[0])[:MAX_BAD_AT]]
+    bad = [(dead(r, length) and r["start"] not in nowhere + still, r["errors"], round(r["start"], 2))
+           for r, length, is_tail in results if not whole and not is_tail and (
+               r["errors"] or r["timeout"] or r.get("flooded") or
+               r["frames"] < expected_frames(r["start"], length) * th["min_frame_ratio"])]
+    bad_at = [s for _gone, _n, s in sorted(bad, key=lambda b: (not b[0], -b[1]))[:MAX_BAD_AT]]   # (no picture: first)
     for r, length, is_tail in results:
         where = f"{r['start'] / 60:.1f}min"
         if r["timeout"]:
@@ -1539,9 +1567,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
                     hard.append(f"video won't decode near its end ({lv / 60:.1f}min)")
                 elif r2["frames"] < expected_frames(r2["start"], seg) * th["min_frame_ratio"]:
                     problems.append(f"only {r2['frames']} frames decode near the video's end ({lv / 60:.1f}min)")
-                vid_err += r2.get("video", r2["errors"])
-                aud_err += r2.get("audio", 0)
-                samples += r2["sample"]
+                own.append(r2)
             continue
         if dead(r, length):
             if not is_tail:
@@ -1554,23 +1580,19 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
     if still:
         problems.append(f"no new picture for a while near {', '.join(f'{s / 60:.1f}' for s in sorted(still))}min (it may "
                         "just stand still)")
-    problems += content_problems(cfg, results)
-    total_err = vid_err + aud_err
-    audio_only = total_err and not vid_err
-    detail_err = f"{total_err} {'audio ' if audio_only else ''}decode errors" + \
-        (f" e.g. {samples[0][:160]}" if samples else "")
+    problems += content_problems(cfg, [x for i, x in enumerate(results) if i not in again])
+    err = max((_errors_of(g, th) for g in [own] + [[results[i][0]] for i in again]),
+              key=lambda e: (e["level"], e["errors"]))
+    total_err = err["errors"]
     notes = opened["notes"]
     if hard:
-        return _damage(path, {"status": "corrupt", "detail": "; ".join(hard + ([detail_err] if total_err else [])),
+        return _damage(path, {"status": "corrupt", "detail": "; ".join(hard + ([err["detail"]] if total_err else [])),
                               "errors": total_err, "bad_at": bad_at})
-    # judged on the number of error messages alone (no sample failed outright): the picture's own errors must be
-    # enough to say so. Audio errors alone (a damaged or unusual sound track) make a file suspect, never corrupt.
-    if vid_err >= th["deep_errors_corrupt"] or (vid_err >= th["deep_errors_suspect"] and
-                                                 total_err >= th["deep_errors_corrupt"]):
-        return _damage(path, {"status": "corrupt", "detail": detail_err, "errors": total_err, "basis": "errors",
+    if err["level"] == 2:                # judged on the error messages alone (no sample failed outright)
+        return _damage(path, {"status": "corrupt", "detail": err["detail"], "errors": total_err, "basis": "errors",
                               "bad_at": bad_at})
-    if total_err >= th["deep_errors_suspect"]:
-        problems.insert(0, detail_err)
+    if err["level"]:
+        problems.insert(0, err["detail"])
     if problems == [END_UNREAD]:
         # the only problem was a read that failed: that says nothing about the file, try again later
         return {"status": "error", "detail": problems[0], "errors": total_err}

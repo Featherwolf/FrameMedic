@@ -1094,12 +1094,13 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     else:
                         t_here = now()
                         seq = store.next_seq(con)
-                        con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, deep_bad=?, "
-                                    "imported=NULL, "
+                        # (a check that couldn't read the file says nothing about the places kept from the last one)
+                        con.execute("UPDATE files SET deep_at=?, deep_status=?, deep_detail=?, deep_errors=?, "
+                                    "deep_bad=COALESCE(?, deep_bad), imported=NULL, "
                                     "local_deep_at=?, local_deep_qid=?, local_deep_seq=?, local_deep_proof=?, "
                                     "local_deep_fid=? WHERE pkey=?",
                                     (t_here, res["status"], res["detail"], res.get("errors"),
-                                     json.dumps(res.get("bad_at") or []), t_here, res.get("qid"),
+                                     json.dumps(res["bad_at"]) if "bad_at" in res else None, t_here, res.get("qid"),
                                      seq, store.check_proof(seq, res.get("qid"), res["status"]) if res.get("qid")
                                      else None, _file_id(r["path"]) if res.get("qid") else None, k))
                         stats["deep_checked"] += 1

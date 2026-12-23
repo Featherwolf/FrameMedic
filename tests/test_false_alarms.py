@@ -925,8 +925,20 @@ class TestH264AfterAJump(unittest.TestCase):
 
     def test_forgiven_twice_in_a_sample_that_jumped(self):
         cfg = _cfg()
-        self.assertEqual(checks.tally(self.MMCO * 2, cfg, "h264", None, jumped=True)["video"], [])
-        self.assertEqual(len(checks.tally(self.MMCO * 3, cfg, "h264", None, jumped=True)["video"]), 1)
+        self.assertEqual(checks.tally(self.MMCO * 2, cfg, "h264", None, jumped=True)["kept"], [])
+        # one more counts, but some good files say it many times after a jump: it's never proof of damage
+        t = checks.tally(self.MMCO * 3 + "[h264 @ 0] [error] error while decoding MB 1 1\n", cfg, "h264", None, jumped=True)
+        self.assertEqual((len(t["kept"]), len(t["video"])), (2, 1))
+
+    def test_many_of_them_make_a_file_suspect_at_most(self):
+        opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
+        info = {"video_index": 0, "fps": 24.0, "video": ["h264 1280x720"], "audio": ["aac 2ch"], "container": "matroska"}
+        with mock.patch.object(checks, "open_report", return_value=opened), \
+                mock.patch.object(checks, "run_tool", return_value=(0, "frame=144\n", OPENED + self.MMCO * 12, False)):
+            r = checks.deep_check(_cfg(), "x.mkv", 3600.0, info, True)
+        self.assertEqual(r["status"], "suspect", r)
+        self.assertIn(" decode errors e.g. [h264", r["detail"])
+        self.assertNotIn("audio", r["detail"])
 
     def test_counted_without_a_jump(self):
         # decoded from the start of the file it means pictures are missing (seven of them in a damaged clip)
