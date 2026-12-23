@@ -1458,8 +1458,10 @@ class TestWhatsSaidAboutThePause(DriveCase):
                 engine.notify_run(self.con, ctx, {}, self.t)
         self.assertEqual(len(told), 3)
         self.assertIn("1 drive reports failing", told[0])
-        self.assertIn("isn't connected any more", told[2])
+        self.assertIn("A failing drive isn't connected any more", told[2])
         self.assertNotIn("reports failing", told[2])
+        self.assertIn("2 failing drives aren't connected any more. Replacements stay paused",
+                      notify.run_message({}, 0, 0, {}, gone_drives=2, paused=True)[1])
 
     def test_your_phone_hears_of_it_whoever_noticed_and_only_whats_true(self):
         told = []

@@ -901,13 +901,21 @@ def text(key: str, f: dict) -> str:
 
 
 REPLACE = "Copy what's on it to another drive, then replace it."
-POOL = "Back up what's on it, then find out which of its drives needs replacing (Windows' Storage Spaces settings say so)."
+SPACES = "Back up what's on it, then find out which of its drives needs replacing (see Windows' Storage Spaces settings)."
+POOL = "Back up what's on it. The program that made this pool or virtual disk can say what's wrong with it."
 AS_ADMIN = ("quit FrameMedic (right-click its icon near the clock), start it again with Run as administrator, "
             "and choose Check now")
 
 
-def advice(key: str, f: dict, pool: bool = False) -> str:
-    """What to do about a finding on a drive, or on a pool of them."""
+def _pool(s: dict) -> str:
+    """What to do about a failing pool or virtual disk; "" for a real drive."""
+    if not s.get("virtual"):
+        return ""
+    return SPACES if number(s.get("bus")) == 16 or "storage space" in s["model"].lower() else POOL
+
+
+def advice(key: str, f: dict, pool: str = "") -> str:
+    """What to do about a finding on a drive. pool: what to do when a pool or virtual disk is failing (see _pool)."""
     code, n, bad = key.split(":", 1)[1], f.get("n"), f["level"] == FAILING
     if code == "critical" and n == 2:
         return ("It's far too hot, or its sensor is wrong. Improve its cooling: this ends when the drive says it's back "
@@ -917,7 +925,7 @@ def advice(key: str, f: dict, pool: bool = False) -> str:
             " A full (extended) self-test that passes ends this: run one with the drive maker's tool, or with smartctl "
             "-t long.")
     if bad:
-        return POOL if pool else REPLACE
+        return pool or REPLACE
     if f.get("wrong"):
         return "Some drives' counters go below zero and then show this. Keep a backup, and watch its other values."
     if code == "crc" and f["level"] == WARNING:
@@ -991,7 +999,7 @@ def findings(r: dict) -> list[tuple[str, str, str]]:
     for k in first + rest:
         f = s["findings"][k]
         seen_it = " (you've seen this)" if k in rest and f["level"] == WARNING else ""
-        out.append((_dated(k, f, r["at"]) + seen_it, "" if s.get("missing") else advice(k, f, bool(s.get("virtual"))),
+        out.append((_dated(k, f, r["at"]) + seen_it, "" if s.get("missing") else advice(k, f, _pool(s)),
                     NOTE if k in rest else f["level"]))
     return out
 
@@ -1000,7 +1008,7 @@ def warning_advice(r: dict) -> str:
     """What to do about a drive that needs watching, for a short notice."""
     keys = _counting(r["state"]) if r.get("state") else []
     if len(keys) == 1:
-        return advice(keys[0], r["state"]["findings"][keys[0]], bool(r["state"].get("virtual")))
+        return advice(keys[0], r["state"]["findings"][keys[0]], _pool(r["state"]))
     return "Drives says what to do about each." if keys else "Back up what's on it."
 
 
@@ -1082,7 +1090,7 @@ def what_clears_it(r: dict, smartctl: bool = True, admin: bool = False) -> str:
 def what_ends_it(r: dict, smartctl: bool = True, admin: bool = False) -> str:
     """What to do about a failing drive, which ends the pause it causes; "" for one that isn't failing."""
     s = r.get("state") or {}
-    do = [] if s.get("missing") else [advice(k, f, bool(s.get("virtual"))) for k, f in _failing(r)]
+    do = [] if s.get("missing") else [advice(k, f, _pool(s)) for k, f in _failing(r)]
     return " ".join(x for x in (REPLACE if REPLACE in do else do[0] if do else "",
                                 what_clears_it(r, smartctl, admin)) if x)
 

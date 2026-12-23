@@ -67,6 +67,8 @@ class DrivesPage(QWidget):
         from .tables import setup_table
         self.t_cw = setup_table(self.t, "drives_2", gives=1)       # ("drives" were the columns before 0.4.2)
         self.t.itemSelectionChanged.connect(self._picked)
+        self.held = False                        # is a mouse button down over the list?
+        self.t.viewport().installEventFilter(self)
         c.add(self.t)
         row = QHBoxLayout()
         self.btn = QPushButton("Check now")
@@ -179,6 +181,10 @@ class DrivesPage(QWidget):
     def eventFilter(self, obj, ev):
         if ev.type() == QEvent.Resize and obj is self.room:
             self.fit_soon.start()                # (once the list has its new width)
+        elif ev.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease) and obj is not self.room:
+            self.held = ev.type() == QEvent.MouseButtonPress
+            if not self.held:
+                self.fit_soon.start()
         return False
 
     def _when(self) -> str:
@@ -215,10 +221,12 @@ class DrivesPage(QWidget):
     # ---- the drive that's picked
     def _picked(self):
         self._show_picked()
-        self._fit()
+        if not self.held:                        # (else another drive would move under the mouse, and be picked instead)
+            self._fit()
 
     def _show_picked(self):
-        i = self.t.currentRow()
+        rows = self.t.selectionModel().selectedRows()
+        i = rows[0].row() if rows else self.t.currentRow()       # (the current row can still be the one before)
         r = self.lines[i] if 0 <= i < len(self.lines) else None
         if r is None and self.lines:             # (the pools' heading)
             return
@@ -240,7 +248,10 @@ class DrivesPage(QWidget):
         if r["kind"] == "missing":
             first += f" since {fmt_ts(s['missing'], with_time=False)}"
         elif r["kind"] == "basic":
-            first += ". Windows reports no problems, but it can miss a failing drive. SMART tells more."
+            seen = any(k.startswith("windows:") and f["level"] != drives.NOTE for k, f in s["findings"].items())
+            first += ". It can miss a failing drive." if seen else \
+                ". Windows reports no problems, but it can miss a failing drive."
+            first += " SMART tells more." if drives.smart_read(r) != "Can't be read" else ""
         elif r["kind"] == "unknown":
             first += f". {e(drives.summary(r))}."
         out = [first]
@@ -305,12 +316,13 @@ class DrivesPage(QWidget):
     def check_now(self):
         self.btn.setEnabled(False)
         self.btn.setText("Checking...")
-        tools = proc.find_tools(settings_mod.load()["tools"])
+        tools, win = proc.find_tools(settings_mod.load()["tools"]), self.window()
 
         def work():
             con = store.connect()
             try:
-                return smart.check_and_record(con, tools["smartctl"])     # the same check as each run
+                return smart.check_and_record(con, tools["smartctl"],     # the same check as each run
+                                              stop=lambda: getattr(win, "_shut_down", False))
             finally:
                 con.close()
 

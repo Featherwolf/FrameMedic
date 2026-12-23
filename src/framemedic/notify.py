@@ -73,8 +73,8 @@ def run_message(stats: dict, attention: int, failing_drives: int, wanted: dict,
         lines.append("1 drive reports failing: back up what's on it." if failing_drives == 1 else
                      f"{failing_drives} drives report failing: back up what's on them.")
     if gone_drives and wanted.get("on_drive", True):
-        lines.append("A failing drive isn't connected any more" + (
-            ". Replacements stay paused: see Drives." if paused else ": see Drives."))
+        lines.append(("A failing drive isn't" if gone_drives == 1 else f"{gone_drives} failing drives aren't") +
+                     " connected any more" + (". Replacements stay paused: see Drives." if paused else ": see Drives."))
     if not lines:
         return None
     return "FrameMedic: " + lines[0].rstrip("."), "\n".join(lines) + "\nOpen FrameMedic for details."

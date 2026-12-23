@@ -269,6 +269,53 @@ class TestTheDrivesPage(_Window):
             p.reload()
         again.assert_not_called()
 
+    def test_the_details_are_of_the_highlighted_drive(self):
+        """Pressing on one drive and letting go on the next highlighted that one, but showed the first one's details
+        (and its buttons)."""
+        ds = [Disk(i, f"ZX1000{i}{i}") for i in range(5)]
+        ds[2].raw[5], ds[3].raw[5] = 8, 24
+        self.pc = PC(*ds)
+        self.check(admin=True)
+        p = self.page()
+        p.resize(1000, 900)
+        p.show()
+        self.app.processEvents()
+        vp = p.t.viewport()
+
+        def at(i):
+            return p.t.visualItemRect(p.t.item(i, 1)).center()
+        for a, b in ((0, 1), (1, 3), (3, 0)):
+            QTest.mousePress(vp, Qt.LeftButton, Qt.NoModifier, at(a))
+            QTest.mouseMove(vp, at(a) + QPoint(3, 3))
+            QTest.mouseMove(vp, at(b))
+            QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, at(b))
+            self.app.processEvents()
+            row = p.t.selectionModel().selectedRows()[0].row()
+            self.assertTrue(p.t.item(row, 1).text().startswith(p.name.text().split(" (")[0]), (a, b, p.name.text()))
+
+    def test_the_list_stays_put_while_the_mouse_is_down(self):
+        """Choosing a drive changes how high the list is: with the button still down, the drive under the mouse would
+        become another one."""
+        self.pc = PC(*[Disk(i, f"ZX1000{i:02}") for i in range(16)])
+        self.pc.disks[3].raw[5] = 8
+        self.check(admin=True)
+        p = self.page()
+        p.resize(1000, 700)
+        p.show()
+        self.app.processEvents()
+        p.t.scrollToBottom()
+        self.app.processEvents()
+        vp, last = p.t.viewport(), p.t.rowCount() - 1
+        spot = p.t.visualItemRect(p.t.item(last, 1)).center()
+        with mock.patch.object(p.t_cw, "fit", side_effect=p.t_cw.fit) as fitted:
+            QTest.mousePress(vp, Qt.LeftButton, Qt.NoModifier, spot)
+            self.app.processEvents()
+            self.assertEqual(fitted.call_count, 0)
+            QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, spot)
+            self.app.processEvents()
+            self.assertGreater(fitted.call_count, 0)
+        self.assertEqual(p.t.currentRow(), last)
+
     def test_forgetting_a_disk_thats_gone(self):
         d = Disk(5, "ZX10001A", health=2)
         self.pc = PC(Disk(0, "ZX10009Z"), d)
@@ -349,6 +396,36 @@ class TestTheDrivesPage(_Window):
         p.reload()
         self.assertEqual(self.table(p)[0][0], "Keep an eye on it")
         self.assertTrue(self.shown(p.seen_btn))
+
+    def test_a_warning_of_windows_youve_seen_isnt_no_problems(self):
+        d = Disk(1, "ZX10001A", health=1)
+        self.pc = PC(Disk(0, "ZX10009Z"), d)
+        self.check()
+        p = self.page()
+        self.assertIn("Windows reports no problems, but it can miss a failing drive. SMART tells more.",
+                      self.pick(p, "Disk 0"))
+        self.pick(p, "Disk 1")
+        p.seen_btn.click()
+        text = self.pick(p, "Disk 1")
+        self.assertIn("Basic check only", text)
+        self.assertIn("(you've seen this)", text)
+        self.assertNotIn("no problems", text)
+        self.assertIn("SMART tells more", text)
+        d.answer = "unsupported"
+        self.check(admin=True)
+        p.reload()
+        self.assertIn("Can't be read", self.table(p)[-1] + self.table(p)[0])
+        self.assertNotIn("SMART tells more", self.pick(p, "Disk 1"))
+
+    def test_quitting_ends_a_check_thats_running(self):
+        self.pc = PC(Disk(0, "ZX10009Z"))
+        p = self.page()
+        with mock.patch.object(self.mod.smart, "check_and_record", return_value=([], True)) as check:
+            p.check_now()
+        stop = check.call_args.kwargs["stop"]
+        self.assertFalse(stop())
+        p.window()._shut_down = True
+        self.assertTrue(stop())
 
     def test_a_drives_own_words_are_never_html(self):
         d = Disk(5, "<b>ZX</b>1A", model="<img src='x'>HD")
