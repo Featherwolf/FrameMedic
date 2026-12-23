@@ -95,37 +95,75 @@ def _all_parts(fh, size: int) -> Iterator[tuple[bool, int, int]]:
 
 
 def unwritten_from(path: str, least: int = 1 << 20) -> int | None:
-    """Where a Matroska file that knows its own length has `least` zero bytes or more in place of its next part. No part
-    starts with a zero byte, so that's never room somebody left: this was not written, or it was lost."""
+    """Where a Matroska file that knows its own length has `least` zero bytes or more in place of its next part, or an
+    MP4 made of fragments has any with more data after them. No part starts like that and nothing plays past it, so it's
+    never room somebody left: this was not written, or it was lost."""
     with open(path, "rb") as fh:
         size = os.fstat(fh.fileno()).st_size
         seg = _segment(fh)
-        if not seg or seg[2] is None:
+        if seg and seg[2] is None:
             return None
-        at, end = seg[1], min(size, seg[1] + seg[2])
-        for _media, _start, at in _parts(fh, end):
+        at, end = (seg[1], min(size, seg[1] + seg[2])) if seg else (0, size)
+        fragments = False
+        for media, start, at in _parts(fh, end):
             if proc.ABORT.is_set():
                 raise proc.Aborted()
-        if at + least > end:
+            if not seg and not media and not fragments:
+                fh.seek(start + 4)
+                fragments = fh.read(4) == b"moof"
+        if not seg:
+            least = 4 << 10
+        if at + least > end or not (seg or fragments):
             return None
         fh.seek(at)
-        return None if fh.read(least).strip(b"\0") else at
+        if fh.read(least).strip(b"\0") or (fragments and _only_zeros(fh, at, end)):
+            return None
+        return at
+
+
+def _only_zeros(fh, start: int, end: int) -> bool:
+    """Is there nothing but zero bytes from here to there?"""
+    fh.seek(start)
+    while start < end:
+        if proc.ABORT.is_set():
+            raise proc.Aborted()
+        b = fh.read(min(1 << 20, end - start))
+        if not b:
+            break
+        if b.strip(b"\0"):
+            return False
+        start += len(b)
+    return True
 
 
 def beside_media(path: str, until: int) -> list[tuple[int, int]]:
     """The parts of the file up to `until` that hold no picture or sound: headers, indexes, attachments and room
-    left free, which may all hold zeros. Empty for a file whose layout can't be followed."""
-    out = []
+    left free, which may all hold zeros, and what follows the end of a complete file. Empty for a file whose layout
+    can't be followed."""
+    out: list[tuple[int, int]] = []
+
+    def add(start: int, end: int) -> None:
+        if out and out[-1][1] == start:
+            out[-1] = (out[-1][0], end)
+        else:
+            out.append((start, end))
     with open(path, "rb") as fh:
-        for media, start, end in _parts(fh, os.fstat(fh.fileno()).st_size):
+        size, end, seen = os.fstat(fh.fileno()).st_size, 0, set()
+        for media, start, end in _parts(fh, size):
             if proc.ABORT.is_set():
                 raise proc.Aborted()
             if start >= until:
-                break
-            if not media and out and out[-1][1] == start:
-                out[-1] = (out[-1][0], end)
-            elif not media:
-                out.append((start, end))
+                return out
+            if not media:
+                add(start, end)
+            if len(seen) < 3:
+                fh.seek(start + 4)
+                seen |= {fh.read(4)} & {b"moov", b"mdat", b"moof"}
+        if end < min(until, size):
+            seg = _segment(fh)
+            if seg[2] is not None and end == seg[1] + seg[2] if seg else \
+                    seen == {b"moov", b"mdat"} and _only_zeros(fh, end, size):
+                add(end, size)
     return out
 
 

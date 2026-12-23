@@ -64,6 +64,12 @@ def box(kind: bytes, body: bytes, large=False) -> bytes:
 FTYP = box(b"ftyp", b"isom\0\0\2\0isomiso2")
 
 
+def fragments(n: int, gone=()) -> bytes:
+    """An MP4 made of fragments of 300 KB, with zero bytes in place of the ones in `gone`."""
+    parts = [box(b"moof", media(2000, i)) + box(b"mdat", media(300 * KB, i + 1)) for i in range(n)]
+    return FTYP + box(b"moov", media(3000)) + b"".join(bytes(len(p)) if i in gone else p for i, p in enumerate(parts))
+
+
 class _Files(unittest.TestCase):
     def setUp(self):
         self.cfg = engine.Context(settings.load()).cfg
@@ -88,6 +94,8 @@ class TestZerosInTheWholeFile(_Files):
                 "a mp4 free box": FTYP + box(b"free", bytes(5 * MB)) + box(b"mdat", media(MB)),
                 "a mp4 skip box": FTYP + box(b"moov", media(5000)) + box(b"mdat", media(MB)) +
                 box(b"skip", bytes(3 * MB)),
+                "room behind a mkv's end": mkv(cluster(media(MB)), cluster(media(MB, 2))) + bytes(3 * MB + 700),
+                "room behind a mp4's end": FTYP + box(b"mdat", media(MB)) + box(b"moov", media(5000)) + bytes(3 * MB),
                 "tables of zeros in the header": FTYP + box(b"moov", box(b"sdtp", bytes(300 * KB))) +
                 box(b"mdat", media(MB), large=True),
                 "an avi junk chunk": avi(riff(b"JUNK", bytes(3 * MB)), riff(b"LIST", b"movi" + media(MB)))}
@@ -103,6 +111,9 @@ class TestZerosInTheWholeFile(_Files):
                "over the start of a cluster": mkv(cluster(media(MB)), bytes(3 * MB), cluster(media(MB))),
                "after a cluster of unknown size": mkv(el("1F43B675", hole, unknown=True), unknown=True),
                "in mdat": FTYP + box(b"free", bytes(MB)) + box(b"mdat", hole),
+               "a mp4 that ends before its index": FTYP + box(b"mdat", media(MB)) + bytes(3 * MB),
+               "after a fragment (more may have followed)": fragments(4) + bytes(3 * MB),
+               "over the start of a fragment": fragments(4)[:-900 * KB] + bytes(3 * MB) + fragments(4)[-100 * KB:],
                "in an avi": avi(riff(b"LIST", b"movi" + hole)),
                "in a file of another kind": b"OggS" + hole}
         for what, data in bad.items():
@@ -751,6 +762,23 @@ class TestWhereThePictureIsBroken(_Files):
     def test_playing_at_some_places_is_no_proof_for_all(self):
         self.assertIsNone(self.look(5_000, 605_000, gone=range(0, 60)))
         self.assertIsNone(self.look(*range(100_000, 1_100_000, 50_000)))            # (too many to look at)
+
+    def test_a_missing_part_is_told_by_the_layout(self):
+        """Players stop where the next part should start."""
+        parts = [cluster(media(300 * KB, i)) for i in range(9)]
+        for what, data, gone in (("mkv", mkv(*parts[:3], bytes(1200 * KB), *parts[7:]), True),
+                                 ("mkv, its end unknown", mkv(*parts[:3], bytes(1200 * KB), *parts[7:], unknown=True), False),
+                                 ("mkv, whole", mkv(*parts), False),
+                                 ("mp4", fragments(9, gone=(3,)), True),
+                                 ("mp4, from the middle of one", fragments(9)[:700 * KB] + bytes(500 * KB) + fragments(9)[-900 * KB:], True),
+                                 ("mp4, whole", fragments(9), False),
+                                 ("mp4, room behind it", fragments(9) + bytes(2 * MB), False),
+                                 ("mp4, zeros in a picture", fragments(1) + box(b"mdat", media(9000) + bytes(2 * MB) + media(9000)), False),
+                                 ("mp4 in one piece", FTYP + box(b"moov", media(9000)) + box(b"mdat", media(MB)) +
+                                  bytes(2 * MB) + media(9000), False),
+                                 ("avi", avi(riff(b"LIST", b"movi" + media(MB)), bytes(2 * MB), media(9000)), False)):
+            with self.subTest(what):
+                self.assertEqual(layout.unwritten_from(self.write(data)) is not None, gone)
 
     def test_when_it_cant_be_told(self):
         self.assertIsNone(self.look(605_000, access="in use"))
