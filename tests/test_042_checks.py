@@ -812,6 +812,29 @@ class TestChecksumResults(_Scan):
         self.assertIn("Don't delete the original", todo)
         self.assertFalse(final)
 
+    def test_a_long_reason_isnt_cut_off(self):
+        self.put(media(3 * MB))
+        long = "The request could not be performed because of an I/O device error"
+        with mock.patch.object(checks, "fingerprint", side_effect=OSError(23, long)):
+            self.scan()
+        a = {"id": 1, "pkey": "x", "new_path": self.path, "arrived_at": 1, "updated": 1}
+        why, _todo, _final = engine._new_copy_trouble(self.con, a, True)
+        self.assertTrue(why.endswith(long + ")"), why)
+
+    def test_a_recheck_that_cant_read_the_file_reads_it_once(self):
+        self.put(media(3 * MB))
+        self.scan()
+        for again in (None, 1):
+            store.queue_recheck(self.con, [key_of(self.path)])
+            store.start_queued_rechecks(self.con)
+            self.con.execute("UPDATE files SET hash_error=NULL, hash_error_at=NULL, hash_again=?, hash_status=?",
+                             (again, "corrupt" if again else "ok"))
+            self.con.commit()
+            with mock.patch.object(checks, "fingerprint", side_effect=OSError(23, "bad")) as read:
+                self.scan()
+            store.finish_rechecks(self.con)
+            self.assertEqual(read.call_count, 1, again)
+
     def test_the_log_says_still_corrupt_only_when_it_was_found_again(self):
         self.put(TestDamageOnlyTheFullReadFinds.HOLE)
         self.scan()
@@ -822,6 +845,25 @@ class TestChecksumResults(_Scan):
         still = [m for m in logs.output if "STILL CORRUPT" in m]
         self.assertEqual(len(still), 1, logs.output)
         self.assertIn("zero bytes", still[0])
+
+    def test_file_details_say_why_and_when(self):
+        self.put(TestDamageOnlyTheFullReadFinds.HOLE)
+        self.scan()
+        self.con.execute("UPDATE files SET hash_at=1000000000")
+        self.con.commit()
+        text = "\n".join(reports.whole_file_lines(self.row()))
+        self.assertIn("zero bytes", text)
+        self.assertIn(reports.fmt_ts(1000000000), text)
+        self.con.execute("UPDATE files SET hash_error=?, hash_error_at=1700000000",
+                         ("couldn't read the file (bad sector). This isn't damage",))
+        self.con.commit()
+        first, second = reports.whole_file_lines(self.row())
+        self.assertIn("zero bytes", first)
+        self.assertIn(reports.fmt_ts(1000000000), first)
+        self.assertIn(reports.fmt_ts(1700000000), second)
+        self.assertIn("bad sector", second)
+        self.con.execute("UPDATE files SET hash_status=NULL, hash_detail=NULL, hash_at=NULL, hash_error=NULL")
+        self.assertEqual(reports.whole_file_lines(self.row()), ["Whole file: not yet"])
 
     def test_two_checks_finding_the_same_say_it_once(self):
         self.put(media(3 * MB))
@@ -892,6 +934,27 @@ class TestKnownBefore(_Scan):
         self.con.execute("UPDATE files SET verdict_before='corrupt', hash_again=1")
         self.con.commit()
         self.assertEqual(self.find(), 1)
+
+    def test_a_scan_without_quick_checks_leaves_the_results(self):
+        """Files waiting for a re-check keep their results until a scan that does it."""
+        self.put(media(3 * MB))
+        self.con.execute("UPDATE files SET verdict='corrupt', probe_status='corrupt', probe_detail='x', "
+                         "queued='recheck'")
+        self.con.commit()
+        self.ctx.cfg["smart"]["enabled"] = False
+        with mock.patch.object(engine.store, "connect", side_effect=lambda *a, **k: self.fresh_con()), \
+                mock.patch.object(engine, "sync_inventory", return_value={}), \
+                mock.patch.object(engine, "sync_plex", return_value=0), \
+                mock.patch.object(engine, "notify_run"), mock.patch.object(reports, "write_latest", return_value=""):
+            for only, verdict in (("checksums", "corrupt"), ("deep", "corrupt"), ("quick", "pending")):
+                engine.run(self.ctx, report_only=True, respect_hours=False, only=only)
+                self.assertEqual(self.row()["verdict"], verdict, only)
+
+    def fresh_con(self):
+        import sqlite3
+        con = sqlite3.connect(self.con.execute("PRAGMA database_list").fetchone()[2])
+        con.row_factory = sqlite3.Row
+        return con
 
     def test_an_ignored_file_is_not_read_again(self):
         self.put(media(3 * MB))

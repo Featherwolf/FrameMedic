@@ -879,7 +879,9 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         return keys
 
     # (one that couldn't be read is tried again after 6 hours, like the other checks)
-    readable_again = f"(hash_error IS NULL OR hash_error_at < {now() - 6 * 3600} OR queued='rechecking')"
+    began = now()
+    readable_again = f"(hash_error IS NULL OR hash_error_at < {began - 6 * 3600} OR " \
+                     f"(queued='rechecking' AND hash_error_at < {began}))"
     if not fp_on:                            # (nothing would try those again, so they say nothing any more)
         left = [r[0] for r in con.execute("SELECT pkey FROM files WHERE hash_error IS NOT NULL AND "
                                           "COALESCE(hash_again, 0)=0")]
@@ -1667,7 +1669,7 @@ def _new_copy_trouble(con, a, checked_after: bool) -> tuple[str | None, str, boo
             and (f["deep_at"] or 0) >= (a["arrived_at"] or a["updated"] or 0):
         failed = "it changed or was in use meanwhile"
     if failed is None and store.read_error(f):
-        return (f"{UNCHECKABLE} to its end: {store.read_error(f)[:200]}",
+        return (f"{UNCHECKABLE} to its end: {store.read_error(f).split(". This isn't damage")[0]}",
                 "Don't delete the original yet: this copy may not be readable", False)
     if failed is not None:
         return f"{UNCHECKABLE}: {failed[:200]}", yours, False
@@ -4374,7 +4376,9 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             # Replace what earlier runs found first, so a window that's full of checks can't starve them.
             if mode == "replace":
                 check_unbraked_runs(con, ctx, rec.id)  # before any replacement: findings no brake has seen
-            n = 0 if newfiles else store.start_queued_rechecks(con)   # before any replacement: a re-check wins
+            n = 0
+            if checks_quick and not newfiles:    # before any replacement: a re-check wins. (A scan without quick checks,
+                n = _start_rechecks(con, keys)   # or of a sample without these files, would only drop their results)
             if n:
                 log.info("%d file(s) you asked to check again go first", n)
             if mode != "replace" and not budget.expired():
@@ -4466,6 +4470,13 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
             proc.ABORT.clear()
             clear_stop_request()
             con.close()
+
+
+def _start_rechecks(con, sample: list[str] | None) -> int:
+    if sample is None:
+        return store.start_queued_rechecks(con)
+    return sum(store.start_queued_rechecks(con, f"pkey IN ({','.join('?' * len(part))})", part)
+               for part in (sample[i:i + 500] for i in range(0, len(sample), 500)))
 
 
 # ---- new downloads checked soon after Sonarr/Radarr import them (arr.new_imports_minutes, while the app is open)

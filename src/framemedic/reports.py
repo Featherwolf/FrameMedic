@@ -199,6 +199,17 @@ def flagged_rows(con, verdicts=("corrupt", "suspect"), limit: int | None = None)
     return out
 
 
+def whole_file_lines(r) -> list[str]:
+    """What reading the whole file found, and when; and why the last read failed, if it did."""
+    out = []
+    if r["hash_status"]:
+        when = fmt_ts(r["hash_at"]) if r["hash_at"] else "to be read again"
+        out.append(f"Whole file ({when}): {r['hash_status']} {r['hash_detail'] or ''}".rstrip())
+    if store.read_error(r):
+        out.append(f"Whole file ({fmt_ts(r['hash_error_at'])}): {store.read_error(r)}")
+    return out or ["Whole file: not yet"]
+
+
 def problem_text(r) -> str:
     parts = []
     if r["probe_status"] not in (None, "ok"):
