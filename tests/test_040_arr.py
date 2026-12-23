@@ -772,6 +772,80 @@ class TestRenamedFilesKeepTheirResults(_HomeCase):
             self.assertIsNone(con.execute("SELECT deep_status FROM files WHERE pkey=?", (key_of(n),)).fetchone()[0])
         con.close()
 
+    def _marked(self, con, path):
+        """A file the quick check finds fault with, marked as fine."""
+        from framemedic.util import key_of
+        con.execute("UPDATE files SET probe_status='corrupt', probe_at=1, probe_detail='no video stream' WHERE pkey=?",
+                    (key_of(path),))
+        self.assertEqual(store.set_override(con, key_of(path), "ignore"), "ignored")
+
+    def _row(self, con, path):
+        from framemedic.util import key_of
+        return con.execute("SELECT verdict, user_override FROM files WHERE pkey=?", (key_of(path),)).fetchone()
+
+    def test_a_file_marked_as_fine_keeps_its_mark(self):
+        """A deep check notes which file it read, but one the quick check finds fault with never gets one: renamed, it
+        lost your mark, and Auto-replace could replace it."""
+        con = store.connect()
+        self._sync(con)
+        a = self.files[0]
+        self._marked(con, a)
+        self._sync(con)                               # (any scan notes which file that is)
+        for new in (a[:-4] + " - Pilot.mkv", os.path.join(self.lib, "Pilot.mkv")):
+            os.rename(a, new)
+            self.assertEqual(self._sync(con)["moved"], 1)
+            self.assertEqual(tuple(self._row(con, new)), ("ignored", "ignore"))
+            a = new
+        data, t = open(a, "rb").read(), os.stat(a).st_mtime
+        os.remove(a)                                  # another copy of it is another file
+        new = a[:-4] + " - Copy.mkv"
+        with open(new, "wb") as fh:
+            fh.write(data)
+        os.utime(new, (t, t))
+        self.assertEqual(self._sync(con)["moved"], 0)
+        self.assertEqual(tuple(self._row(con, new)), (None, None))
+        con.close()
+
+    def test_a_marked_file_on_a_drive_thats_offline_isnt_asked_for(self):
+        from unittest import mock
+        con = store.connect()
+        self._sync(con)
+        self._marked(con, self.files[0])
+        con.execute("UPDATE files SET path='Z:' || substr(path, 3), pkey='z:' || substr(pkey, 3), root='Z:\\TV' "
+                    "WHERE user_override='ignore'")
+        con.commit()
+        s = settings.load()
+        s["folders"].append({"path": "Z:\\TV", "enabled": True})
+        settings.save(s)
+        real, asked = os.stat, []
+        with mock.patch.object(engine.os, "stat", side_effect=lambda p, *a, **k: asked.append(str(p)) or real(p, *a, **k)):
+            self._sync(con)
+        self.assertEqual([p for p in asked if p.lower().endswith(".mkv") and p.lower().startswith("z:")], [])
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM files WHERE user_override='ignore'").fetchone()[0], 1)
+        con.close()
+
+    def test_the_mark_is_of_the_file_thats_there_now(self):
+        con = store.connect()
+        self._sync(con)
+        a, b = self.files[0], self.files[1]
+        self._checked(con, a)
+        self._marked(con, a)
+        self._sync(con)
+        os.replace(b, a)                              # another file comes in its place, and is marked as well
+        self._sync(con)
+        self.assertEqual(tuple(self._row(con, a)), (None, None))
+        self._marked(con, a)
+        self._sync(con)
+        new = a[:-4] + " - Pilot.mkv"
+        os.rename(a, new)
+        self._sync(con)
+        self.assertEqual(tuple(self._row(con, new)), ("ignored", "ignore"))
+        store.set_override(con, engine.key_of(new), None)      # the mark cleared: nothing of it is left
+        os.rename(new, a)
+        self._sync(con)
+        self.assertEqual(tuple(self._row(con, a)), (None, None))
+        con.close()
+
     def test_a_new_download_of_the_same_release_is_never_taken_for_it(self):
         from framemedic.util import key_of
         con = store.connect()

@@ -81,7 +81,9 @@ _MIGRATIONS = {
               ("hash_again", "INTEGER"),
               ("fresh_left", "REAL"),            # when a long read of it before a scan's checks began or was cut off (0.4.2)
               ("verdict_before", "TEXT"),        # its verdict before a re-check: still corrupt isn't a new find (0.4.2)
-              ("restored_check", "REAL")],       # the time of the check that found a file you restored (0.4.2)
+              ("restored_check", "REAL"),        # the time of the check that found a file you restored (0.4.2)
+              # which file is marked as fine (its volume and file ID, its fingerprint): a rename keeps the mark (0.4.2)
+              ("mark_fid", "TEXT"), ("mark_qid", "TEXT")],
 }
 
 
@@ -365,7 +367,7 @@ def _repair_v17(con) -> None:
 # never copied from another database: they record what was done on this PC
 LOCAL_ONLY = {"release_group", "tdarr_note", "changed_at", "restored_check", "hash_error", "hash_error_at",
               "fresh_left", "verdict_before", "local_deep_at", "local_deep_qid", "local_deep_fid", "local_deep_seq",
-              "local_deep_proof", "arrival_seq",
+              "local_deep_proof", "mark_fid", "mark_qid", "arrival_seq",
               "verified_proof", "verified_seq", "wait_reason", "wait_kind", "wait_since", "restore_unmonitored"}
 
 
@@ -597,7 +599,8 @@ def set_override(con, pkey: str, value: str | None, seen: tuple | None = None) -
     """Save (or clear) your mark on a file. Returns its verdict. seen: the size and modified time of the file you were
     shown: when there's another one at its path by now, nothing is saved (None)."""
     same = " AND size IS ? AND mtime IS ?" if seen else ""
-    cur = con.execute("UPDATE files SET user_override=? WHERE pkey=?" + same, (value, pkey, *(seen or ())))
+    cur = con.execute("UPDATE files SET user_override=?, mark_fid=NULL, mark_qid=NULL WHERE pkey=?" + same,
+                      (value, pkey, *(seen or ())))
     v = refresh_verdict(con, pkey) if cur.rowcount else None
     con.commit()
     return v

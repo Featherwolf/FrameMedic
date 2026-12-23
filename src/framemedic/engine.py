@@ -207,8 +207,8 @@ def _moved_files(con, new_rows: list, gone: list) -> dict:
     """Files renamed or moved since the last listing (by Sonarr/Radarr, another program or you), to keep their check
     results instead of being checked again as new. Never by name: a true rename or move keeps a file's volume
     and file ID and its modified time, so the new file needs the file ID, size, modified time (1 s) and
-    fingerprint its deep check recorded, matched one-to-one (a file checked before 0.4.0-beta.2 has no ID
-    recorded: it's checked again). A copy to another
+    fingerprint its deep check recorded, or a scan after you marked it as fine (see _marked_files), matched
+    one-to-one (a file checked before 0.4.0-beta.2 has no ID recorded: it's checked again). A copy to another
     drive, a new download of the same release (same size and ends, new time) or a file you marked "Replace on
     next run" is checked as new; a file with a replacement under way is left as it is. Returns the new files whose
     content matches, by the old key; saves nothing."""
@@ -223,9 +223,9 @@ def _moved_files(con, new_rows: list, gone: list) -> dict:
     by_size: dict = {}
     for i in range(0, len(gone), 500):
         part = gone[i:i + 500]
-        for r in con.execute(f"SELECT pkey, path, size, mtime, local_deep_qid, local_deep_fid, user_override FROM files "
-                             f"WHERE pkey IN ({','.join('?' * len(part))}) AND local_deep_qid IS NOT NULL "
-                             "AND local_deep_fid IS NOT NULL", part):
+        for r in con.execute("SELECT pkey, path, size, mtime, local_deep_qid, local_deep_fid, mark_qid, mark_fid, "
+                             f"user_override FROM files WHERE pkey IN ({','.join('?' * len(part))}) AND "
+                             "(local_deep_qid IS NOT NULL AND local_deep_fid IS NOT NULL OR mark_fid IS NOT NULL)", part):
             if r["pkey"] not in busy and r["user_override"] != "replace":
                 by_size.setdefault(r["size"], []).append(r)
     pairs: dict = {}                       # gone key -> the new files whose content matches it
@@ -240,14 +240,34 @@ def _moved_files(con, new_rows: list, gone: list) -> dict:
         if not cands:
             continue
         fid = _file_id(path)                  # the same file on its volume: a copy or new download has a new ID
-        cands = [g for g in cands if fid and g["local_deep_fid"] == fid]
+        cands = [g for g in cands if fid and fid in (g["local_deep_fid"], g["mark_fid"])]
         if not cands:
             continue
         q = quick_id(path)
-        hits = [g for g in cands if q and g["local_deep_qid"] == q]
+        hits = [g for g in cands if q and (fid, q) in ((g["local_deep_fid"], g["local_deep_qid"]),
+                                                       (g["mark_fid"], g["mark_qid"]))]
         if len(hits) == 1:
             pairs.setdefault(hits[0]["pkey"], []).append(row)
     return pairs
+
+
+def _marked_files(con, listed) -> list[tuple]:
+    """(file ID, fingerprint, key, size, modified time) of each listed file marked as fine since the last time: what
+    tells it when it's renamed. A deep check notes that too, but one the quick check finds fault with never gets one."""
+    out = []
+    for r in con.execute("SELECT pkey, path, size, mtime FROM files WHERE user_override='ignore' AND "
+                         "mark_fid IS NULL").fetchall():
+        if r["pkey"] not in listed:
+            continue
+        try:
+            st = os.stat(r["path"])
+        except OSError:
+            continue
+        if (st.st_size, st.st_mtime) == (r["size"], r["mtime"]):      # (else it's another file by now)
+            fid, q = _file_id(r["path"]), quick_id(r["path"])
+            if fid and q:
+                out.append((fid, q, r["pkey"], r["size"], r["mtime"]))
+    return out
 
 
 def _carry_moved(con, pairs: dict, ts: float, recheck_moved: bool = False, recheck_days: float = 30) -> set:
@@ -368,9 +388,12 @@ def sync_inventory(con, ctx: Context) -> dict:
                     100 * len(gone) / len(known))
         gone = []
     ck = cfg.get("checks") or {}
-    pairs = _moved_files(con, new_rows, gone) if ck.get("follow_renames", True) else {}
+    follow = ck.get("follow_renames", True)
+    pairs, marked = (_moved_files(con, new_rows, gone), _marked_files(con, seen)) if follow else ({}, [])
     for sql, values in found:
         con.execute(sql, values)
+    con.executemany("UPDATE files SET mark_fid=?, mark_qid=? WHERE pkey=? AND user_override='ignore' AND size=? AND "
+                    "mtime=?", marked)
     moved = _carry_moved(con, pairs, ts, bool(ck.get("recheck_moved", False)), ck.get("recheck_moved_days", 30))
     gone = [k for k in gone if k not in moved]
     new -= len(moved)

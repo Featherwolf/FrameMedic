@@ -8,6 +8,7 @@
 **Safer**
 - **Files:** sorting the list keeps the same files highlighted, and a file that changed since the list was loaded isn't
   marked. Before, *Replace on next run* could go to a different file.
+- A file you marked as fine keeps its mark when it's renamed. Before, it could be found corrupt again and replaced.
 - A file on a failing drive or a dropped share is no longer called corrupt: FrameMedic first makes sure all of it can
   be read.
 - A file you restore from quarantine isn't replaced again unless you mark it *Replace on next run*. **Files** shows it
