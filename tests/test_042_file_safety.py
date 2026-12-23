@@ -3,6 +3,7 @@ restore from quarantine isn't replaced again unless you ask."""
 import os
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -209,6 +210,41 @@ class TestNothingMovesOnAReadError(_Rules):
     def nothing_moved(self):
         self.assertTrue(all(os.path.exists(f) for f in self.files))
         self.assertEqual(self.arr.writes, [])
+
+    def budget(self):
+        stop = threading.Event()
+        return stop, types.SimpleNamespace(expired=stop.is_set, reason="user")
+
+    def test_stop_now_ends_the_fresh_check(self):
+        stop, budget = self.budget()
+        self.confirm(CORRUPT)
+
+        def slow(*a):
+            stop.set()
+            self.ctx.stop_now.set()
+            if proc.ABORT.wait(20):
+                raise proc.Aborted()
+            return dict(CORRUPT)
+        checks.deep_check = slow
+        out = engine.plan_replacements(self.con, self.ctx, act=True, limit=1, budget=budget)
+        self.assertEqual({o["outcome"] for o in out}, {"deferred"}, out)
+        self.assertFalse(proc.ABORT.is_set())
+        self.nothing_moved()
+
+    def test_a_stop_during_the_fresh_check_leaves_the_file(self):
+        stop, budget = self.budget()
+        self.confirm(CORRUPT)
+        checks.deep_check = lambda *a: (stop.set(), dict(CORRUPT))[1]
+        out = engine.plan_replacements(self.con, self.ctx, act=True, limit=1, budget=budget)
+        self.assertEqual({o["outcome"] for o in out}, {"deferred"}, out)
+        self.assertFalse(proc.ABORT.is_set())
+        self.nothing_moved()
+
+    def test_a_tool_that_cant_start_leaves_the_file(self):
+        checks.probe = mock.Mock(side_effect=FileNotFoundError(2, "not found"))
+        self.assertEqual(self.plan()[0]["outcome"], "skipped")
+        self.nothing_moved()
+
 
 class TestCheckNow(_Rules):
     def result(self, res):

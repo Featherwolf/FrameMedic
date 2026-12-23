@@ -2619,6 +2619,43 @@ def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             _save_health_waits(ctx.health_waiting)    # a New files only run sees only some files: kept as they were)
 
 
+class _StopFreshCheck:
+    """While a fresh check runs before a replacement (the run's own thread is busy with it): Stop now, or a stop
+    whose grace time is over, abandons it (proc.ABORT), as for any other check."""
+
+    def __init__(self, ctx: Context, budget: Budget | None):
+        self.ctx, self.budget = ctx, budget
+        self.over, self.aborted, self.t = threading.Event(), False, None
+
+    def __enter__(self):
+        if self.budget is not None:
+            self.t = threading.Thread(target=self._watch, name="framemedic-fresh-check", daemon=True)
+            self.t.start()
+        return self
+
+    def _watch(self):
+        grace = 60 * float(self.ctx.cfg["schedule"].get("grace_minutes", 3))
+        since = None
+        while not self.over.wait(0.5):
+            if not self.budget.expired():
+                continue
+            since = since or time.monotonic()
+            if stop_now_requested():
+                self.ctx.stop_now.set()
+            if (self.ctx.stop_now.is_set() or time.monotonic() - since >= grace) and not proc.ABORT.is_set():
+                log.info("abandoning the check before a replacement; the file stays where it is")
+                self.aborted = True
+                proc.ABORT.set()
+                return
+
+    def __exit__(self, *exc):
+        self.over.set()
+        if self.t is not None:
+            self.t.join()
+        if self.aborted:
+            proc.ABORT.clear()
+
+
 def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                        budget: Budget | None = None, new_since: float | None = None) -> list[dict]:
     """Decide (and, if act, perform) up to `limit` replacements. When the budget expires it stops
@@ -2709,7 +2746,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             continue
         if not settings_mod.connected(conn):
             if act and rc.get("without_arr") == "quarantine":
-                qid = _still_same_and_broken(con, ctx, f, o, outcomes)
+                qid = _still_same_and_broken(con, ctx, f, o, outcomes, budget)
                 if not qid or not _still_wanted(con, f, o, outcomes):
                     continue
                 res = hold_one(con, ctx, f, reason, stamp, auto=f["user_override"] != "replace", checked_qid=qid)
@@ -2795,7 +2832,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                                      + (" (and blocklist the bad release when it's clearly the one)" if strikes or
                                         (cfg.get("arr") or {}).get("blocklist_first", True) else "")})
             continue
-        qid = _still_same_and_broken(con, ctx, f, o, outcomes)
+        qid = _still_same_and_broken(con, ctx, f, o, outcomes, budget)
         if not qid or not _still_wanted(con, f, o, outcomes):
             continue
         res = replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp,
@@ -2841,10 +2878,28 @@ def _unchanged(f, o, outcomes) -> bool:
     return True
 
 
-def _still_same_and_broken(con, ctx, f, o, outcomes):
+def _still_same_and_broken(con, ctx, f, o, outcomes, budget=None):
     """Fresh evidence before anything is moved: the file must be unchanged since it was checked, and a
     new check must find the damage again (unless you marked it for replacement yourself). Returns the
-    fingerprint of the very file the fresh check read (the only one that may then be moved), or False."""
+    fingerprint of the very file the fresh check read (the only one that may then be moved), or False. Told to
+    stop meanwhile: nothing is moved, and the next run starts over with this file."""
+    try:
+        with _StopFreshCheck(ctx, budget):
+            qid = _fresh_check(con, ctx, f, o, outcomes)
+    except proc.Aborted:
+        qid = None
+    except OSError as e:                         # (ffmpeg or ffprobe couldn't be started)
+        log.warning("NOT replaced, its fresh check couldn't run (%s): %s", e, f["path"])
+        outcomes.append({**o, "outcome": "skipped", "note": f"the check before replacing it couldn't run "
+                                                            f"({e.strerror or e}); trying again next run"})
+        return False
+    if qid is None or (qid and budget is not None and budget.expired()):
+        outcomes.append({**o, "outcome": "deferred", "note": "paused: continues next run"})
+        return False
+    return qid
+
+
+def _fresh_check(con, ctx, f, o, outcomes):
     if not _unchanged(f, o, outcomes):
         return False
     qid = quick_id(f["path"])               # taken before the fresh check: the file it is about to read
