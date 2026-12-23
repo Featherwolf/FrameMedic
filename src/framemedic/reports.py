@@ -214,7 +214,10 @@ def problem_text(r) -> str:
     parts.append(store.read_error(r))
     if r["user_override"] == "replace":
         parts.append("marked for replacement by you")
-    return "; ".join(p for p in parts if p)
+    said: list = []                   # (two checks can find the same thing: said once)
+    for p in parts:
+        said += [s for s in (p or "").split("; ") if s and s not in said]
+    return "; ".join(said)
 
 
 # ---------------------------------------------------------------------------- CSV

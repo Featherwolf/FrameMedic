@@ -1319,6 +1319,8 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
     vid_err = len(once["video"]) + sum(r.get("video", r["errors"]) for r, _, _ in results)
     aud_err = len(once["audio"]) + sum(r.get("audio", 0) for r, _, _ in results)
     samples = once["kept"] + [s for r, _, _ in results for s in r["sample"]]
+    nowhere = [r["start"] for r, length, _t in results if r["start"] in no_start and
+               r["frames"] < expected_frames(r["start"], length) * th["min_frame_ratio"]]
     problems, hard = ([cut["detail"]] if cut and cut["status"] == "suspect" else []), []
     bad = [(r["errors"], round(r["start"], 2)) for r, length, is_tail in results if not whole and not is_tail and (
         r["errors"] or r["timeout"] or r.get("flooded") or
@@ -1334,8 +1336,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
             # frame count is cut short too, so it says nothing about frames either
             problems.append(f"ffmpeg kept reporting errors at {where}")
             continue
-        if r["start"] in no_start and r["frames"] < expected_frames(r["start"], length) * th["min_frame_ratio"]:
-            problems.append(f"no keyframe near {where}, so it couldn't be checked there")
+        if r["start"] in nowhere:
             continue
         expected = expected_frames(r["start"], length)
         if is_tail and r["frames"] < expected * th["min_frame_ratio"]:
@@ -1376,6 +1377,9 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
                 hard.append(f"no frames decode at {where}" + (f" ({r['sample'][0][:120]})" if r["sample"] else ""))
         elif expected > 0 and r["frames"] < expected * th["min_frame_ratio"]:
             problems.append(f"only {r['frames']}/{int(expected)} frames decode at {where}")
+    if nowhere:
+        problems.append(f"no keyframe near {', '.join(f'{s / 60:.1f}' for s in sorted(nowhere))}min, so it couldn't be "
+                        "checked there")
     problems += content_problems(cfg, results)
     total_err = vid_err + aud_err
     audio_only = total_err and not vid_err

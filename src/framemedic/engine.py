@@ -1660,6 +1660,9 @@ def _new_copy_trouble(con, a, checked_after: bool) -> tuple[str | None, str, boo
     if failed is None and f["deep_status"] and not f["local_deep_qid"] and not f["imported"] \
             and (f["deep_at"] or 0) >= (a["arrived_at"] or a["updated"] or 0):
         failed = "it changed or was in use meanwhile"
+    if failed is None and store.read_error(f):
+        return (f"{UNCHECKABLE} to its end: {store.read_error(f)[:200]}",
+                "Don't delete the original yet: this copy may not be readable", False)
     if failed is not None:
         return f"{UNCHECKABLE}: {failed[:200]}", yours, False
     if checked_after and f["verdict"] == "suspect":

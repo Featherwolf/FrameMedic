@@ -407,7 +407,7 @@ class TestJumpsBetweenKeyframes(_Files):
     def test_one_without_keyframes_to_start_from_is_never_corrupt(self):
         r = self.deep(range(1200), {0})
         self.assertEqual(r["status"], "suspect", r)
-        self.assertIn("no keyframe near", r["detail"])
+        self.assertEqual(r["detail"].count("no keyframe near"), 1)
 
     def test_missing_data_is_still_damage(self):
         gap = [t for t in range(1200) if not 300 <= t < 700]
@@ -656,6 +656,24 @@ class TestChecksumResults(_Scan):
         self.con.commit()
         self.assertEqual(store.refresh_verdict(self.con, key_of(self.path)), "ok")
         self.assertEqual(reports.problem_text(self.row()), "")
+
+    def test_a_new_copy_that_cant_be_read_says_so(self):
+        self.put(media(3 * MB))
+        with mock.patch.object(checks, "fingerprint", side_effect=OSError(23, "cyclic redundancy check")):
+            self.scan()
+        a = {"id": 1, "pkey": "x", "new_path": self.path, "arrived_at": 1, "updated": 1}
+        why, todo, final = engine._new_copy_trouble(self.con, a, True)
+        self.assertIn("cyclic redundancy check", why)
+        self.assertNotIn("media server", why)
+        self.assertIn("Don't delete the original", todo)
+        self.assertFalse(final)
+
+    def test_two_checks_finding_the_same_say_it_once(self):
+        self.put(media(3 * MB))
+        same = "cut off: 200.0 KB of its 291.7 MB are missing at the end"
+        self.con.execute("UPDATE files SET probe_status='suspect', probe_detail=?, deep_status='suspect', deep_detail=?",
+                         (same, same + "; only 3/144 frames decode at 1.0min"))
+        self.assertEqual(reports.problem_text(self.row()), same + "; only 3/144 frames decode at 1.0min")
 
 
 class TestKnownBefore(_Scan):
