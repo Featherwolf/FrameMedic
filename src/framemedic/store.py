@@ -77,6 +77,7 @@ _MIGRATIONS = {
               ("hash_error", "TEXT"), ("hash_error_at", "REAL"),
               # 1: what reading the whole file found stands until it's read again, whatever the settings (0.4.2)
               ("hash_again", "INTEGER"),
+              ("fresh_left", "INTEGER"),         # 1: reading it again before a replacement was cut off by a stop (0.4.2)
               ("verdict_before", "TEXT"),        # its verdict before a re-check: still corrupt isn't a new find (0.4.2)
               ("restored_check", "REAL")],       # the time of the check that found a file you restored (0.4.2)
 }

@@ -474,6 +474,22 @@ class TestDamageOnlyTheFullReadFinds(_Scan):
         self.assertEqual((self.arr.writes, os.path.exists(self.path)), ([], True))
         self.assertEqual(self.row()["hash_status"], "suspect")          # (what this read found counts now)
 
+    def test_a_long_read_waits_for_the_checks(self):
+        """Reading a big file again before the checks could take a whole scan, every scan."""
+        self.put(self.HOLE)
+        self.scan()
+
+        def first(minutes):
+            return engine.plan_replacements(self.con, self.ctx, True, 5, engine.Budget(self.ctx, minutes=minutes),
+                                            before_checks=True)[0]
+        with mock.patch.object(engine, "SLOW_READ", 1000.0):
+            self.assertEqual(first(10)["outcome"], "deferred")
+        with mock.patch.object(checks, "full_read", side_effect=engine.proc.Aborted):       # (cut off by a stop)
+            self.assertEqual(self.plan()[0]["outcome"], "deferred")
+        self.assertEqual(self.row()["fresh_left"], 1)
+        self.assertEqual(first(600)["outcome"], "deferred")
+        self.assertEqual(self.plan()[0]["outcome"], "replaced")          # (after the checks it goes ahead)
+
     def test_a_changed_checksum_has_to_be_the_same_again(self):
         self.put(media(3 * MB))
         self.scan()

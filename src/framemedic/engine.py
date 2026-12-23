@@ -339,7 +339,7 @@ def sync_inventory(con, ctx: Context) -> dict:
                            deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
                            user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
                            hash_detail=NULL, hash_error=NULL, hash_error_at=NULL, hash_again=NULL,
-                           deep_bad=NULL, verdict_before=NULL, meta_status=NULL, meta_detail=NULL,
+                           deep_bad=NULL, fresh_left=NULL, verdict_before=NULL, meta_status=NULL, meta_detail=NULL,
                            tdarr_note=NULL, changed_at=?
                            WHERE pkey=?""",
                         (path, root, size, mtime, ts, ts, k))
@@ -1128,8 +1128,8 @@ def _apply_fingerprint(con, r, res: dict, fp: dict) -> dict:
     k = r["pkey"]
     if res["size"] != r["size"] or res["changed_at"] is None or abs(res["changed_at"] - (r["mtime"] or 0)) > 1:
         return {"status": "ok", "detail": ""}       # modified since the listing: the next one resets it
-    if r["hash_error"] or r["hash_again"]:
-        con.execute("UPDATE files SET hash_error=NULL, hash_error_at=NULL, hash_again=NULL "
+    if r["hash_error"] or r["hash_again"] or r["fresh_left"]:
+        con.execute("UPDATE files SET hash_error=NULL, hash_error_at=NULL, hash_again=NULL, fresh_left=NULL "
                     "WHERE pkey=?", (k,))
     st, detail = res["status"], res["detail"]
     if st == "corrupt":
@@ -2674,11 +2674,12 @@ def apply_brake(ctx: Context, new_corrupt: int) -> bool:
 
 
 def plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
-                      budget: Budget | None = None, new_since: float | None = None) -> list[dict]:
+                      budget: Budget | None = None, new_since: float | None = None,
+                      before_checks: bool = False) -> list[dict]:
     if not getattr(ctx, "health_run", False):     # (a scan's two planning passes add up: run() sets this)
         ctx.health_waiting, ctx.health_keys = {}, {}
     try:
-        return _plan_replacements(con, ctx, act, limit, budget, new_since)
+        return _plan_replacements(con, ctx, act, limit, budget, new_since, before_checks)
     finally:
         if act and new_since is None:     # the latest Auto-replace scan's waits, for the Dashboard (none: cleared;
             _save_health_waits(ctx.health_waiting)    # a New files only run sees only some files: kept as they were)
@@ -2722,7 +2723,8 @@ class _StopFreshCheck:
 
 
 def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
-                       budget: Budget | None = None, new_since: float | None = None) -> list[dict]:
+                       budget: Budget | None = None, new_since: float | None = None,
+                       before_checks: bool = False) -> list[dict]:
     """Decide (and, if act, perform) up to `limit` replacements. When the budget expires it stops
     between files, never in the middle of one.
 
@@ -2778,6 +2780,10 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     for f in cands:
         if act and budget is not None and budget.expired():
             outcomes.append({"path": f["path"], "outcome": "deferred", "note": "paused: continues next run"})
+            continue
+        if act and before_checks and _too_long_now(f, budget):
+            outcomes.append({"path": f["path"], "outcome": "deferred",
+                             "note": "the whole file has to be read again first: that's done after this scan's checks"})
             continue
         if done >= limit:
             outcomes.append({"path": f["path"], "outcome": "deferred", "note": "per-run limit reached"})
@@ -2980,6 +2986,9 @@ def _still_same_and_broken(con, ctx, f, o, outcomes, budget=None, restored=()):
             qid = _fresh_check(con, ctx, f, o, outcomes)
     except proc.Aborted:
         qid = None
+        if _only_full_read(f):
+            con.execute("UPDATE files SET fresh_left=1 WHERE pkey=?", (f["pkey"],))
+            con.commit()
     except OSError as e:                         # (ffmpeg or ffprobe couldn't be started)
         log.warning("NOT replaced, its fresh check couldn't run (%s): %s", e, f["path"])
         outcomes.append({**o, "outcome": "skipped", "note": f"the check before replacing it couldn't run "
@@ -3034,6 +3043,17 @@ def _only_full_read(f) -> bool | None:
     if "hash_status" not in keys or f["hash_status"] != "corrupt":
         return None
     return "corrupt" not in (f["probe_status"], f["deep_status"])
+
+
+def _too_long_now(f, budget) -> bool:
+    """Before a scan's checks: reading this whole file again could take most of the time there is (or a stop cut it
+    off last time), and the scan would never get to its checks. It's done after them."""
+    if not _only_full_read(f) or f["user_override"] == "replace" or budget is None or budget.deadline is None:
+        return False
+    return bool(f["fresh_left"]) or (f["size"] or 0) / SLOW_READ > (budget.deadline - now()) / 4
+
+
+SLOW_READ = 30e6         # bytes a second: a careful guess for a busy drive read in the background
 
 
 def _full_read_again(con, ctx, f, p, qid, o, outcomes):
@@ -4339,7 +4359,7 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                     start_followed_rechecks(con, ctx)
                 try:
                     ctx.progress("replace", 0, 0, "Replacing corrupt files found earlier")
-                    outcomes += plan_replacements(con, ctx, True, limit, budget, new_since)
+                    outcomes += plan_replacements(con, ctx, True, limit, budget, new_since, before_checks=True)
                 except ApiError as e:
                     outcomes.append({"outcome": "braked", "note": f"Sonarr/Radarr error: {e}"})
             rec.save(stats, force=True)
@@ -4571,7 +4591,7 @@ def sync_paths(con, ctx, paths_: list[str]) -> list[str]:
                            deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
                            user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
                            hash_detail=NULL, hash_error=NULL, hash_error_at=NULL, hash_again=NULL,
-                           deep_bad=NULL, verdict_before=NULL, meta_status=NULL, meta_detail=NULL,
+                           deep_bad=NULL, fresh_left=NULL, verdict_before=NULL, meta_status=NULL, meta_detail=NULL,
                            tdarr_note=NULL, changed_at=?
                            WHERE pkey=?""",
                         (p, root, st.st_size, st.st_mtime, ts, found, k))
