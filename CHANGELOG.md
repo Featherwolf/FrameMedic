@@ -3,70 +3,54 @@
 ## 0.4.2
 
 **New**
-- Replacements › Quarantine has a **Deleted** column: when each original will be deleted ("In 3 days (…)"), or
-  why it won't be.
+- Replacements › Quarantine has a **Deleted** column: when each original will be deleted, or why it won't be.
 
 **Safer**
-- **Files:** sorting the list keeps the same files highlighted. Before, the highlight stayed on the row, so *Replace on
-  next run* and the other actions could go to a different file.
-- A file on a failing drive or a dropped share is no longer called corrupt: before a file that won't decode counts
-  as damaged, FrameMedic makes sure all of it can be read.
+- **Files:** sorting the list keeps the same files highlighted. Before, *Replace on next run* could go to a different
+  file.
+- A file on a failing drive or a dropped share is no longer called corrupt: FrameMedic first makes sure all of it can
+  be read.
 - A file you restore from quarantine isn't replaced again unless you mark it *Replace on next run*. **Files** shows it
-  as *Restored by you*, and restored files alone don't set off the safety brake for the same error message.
-- **Stop now** also stops the check made right before a replacement, and that file is then left where it is.
+  as *Restored by you*.
+- Zeros in a file only count as damage where the picture is broken or missing, not where a program left room free.
+  Files called damaged for zero bytes are looked at again, and stay marked until then.
+- Good `.ts` recordings with keyframes far apart or joined from several, and videos whose picture stands still for a
+  while, are no longer called corrupt.
+- What a full read of a file found stays until it's read again. Before, **Check again** could turn a damaged file OK.
+- Before a file is replaced, its damage is checked again where it was found.
+- **Stop now** also ends the check made right before a replacement, and leaves that file where it is.
 - **Check now** no longer says OK for a file it couldn't read.
-- A good `.ts` or `.m2ts` recording with keyframes far apart, or joined from several, is no longer called corrupt.
-- Zeros in a file only count as damage where the picture is broken or missing, or when they fill the last quarter of a
-  recording that doesn't store its length. Room a program left free no longer makes a file corrupt; at most it's
-  suspect, when that room is among the picture's own data. Files called damaged for zero bytes are looked at again,
-  and stay marked until that's done.
-- A video whose picture stands still for a while, such as a slideshow, is no longer called corrupt for having no
-  frames there.
-- What a full read of a file found stays until the file is read again. Before, **Check again** could turn a damaged
-  file OK, for example with *Re-verify checksums* set to 0.
-- Damage is checked again where it was found before a file is replaced. If only reading the whole file showed it, the
-  whole file is read again. Before, such a file could be checked again every scan and never replaced.
 
 **Drive health**
-- **Drives** lists the worst drive first, with what to do about it, which library folders are on it and when SMART was
-  last read. A drive only Windows' basic check has looked at is grey (*Basic check only*) instead of green.
+- **Drives** lists the worst drive first, with what to do about it, the library folders on it and when SMART was last
+  read. A drive only Windows' basic check has looked at is grey (*Basic check only*) instead of green.
 - What SMART found stays until SMART reads that value again. Before, a check without administrator rights put a drive
   with a warning back to "healthy".
 - Failed self-tests, errors a drive couldn't correct, many unreadable sectors and values below the maker's limit now
-  count. An old count of cable errors doesn't any more: only one that's rising does.
-- Each drive is listed once, by its own serial, and what was found follows it when Windows gives it another number.
-- A failing drive that isn't connected any more is shown, and keeps replacements paused until you choose **Forget this
-  disk**. Before, only what SMART had found was kept.
+  count. An old count of cable errors doesn't any more, unless it's rising.
+- Each drive is listed once, and what was found follows it when Windows gives it another number.
+- A failing drive that isn't connected any more keeps replacements paused until you choose **Forget this disk**.
 - **I've seen this** hides a drive's warning until it gets worse.
 - **Stop** also ends the drive check at the start of a scan.
 
 **More thorough**
 - A missing ending is found even when only a few seconds are gone, in MKV and MP4 files that record their size.
 - Checksums notice much smaller gaps (from 128 KB in most files) and make the file suspect.
-- A file that can't be read to the end for its checksum is now suspect, says where the read stopped, and is tried
-  again. Before, nothing showed it.
+- A file that can't be read to the end for its checksum is now suspect and tried again. Before, nothing showed it.
 
 **Fixed**
 - Files with a modified time in the future are checked like any other. Before, no scan ever checked them.
 - A file edited during a long scan is no longer reported as silent corruption.
-- A replacement you picked yourself is followed. If a download times out and you grab one later, or you swap the
-  new copy for another file in Sonarr/Radarr (before or after its check), FrameMedic checks the file Sonarr/Radarr
-  has now, and the quarantine period starts again once it passes. Before, the original could stay in quarantine
-  for good.
-- The new copy a replacement is waiting on is checked in the same full or New files only scan, if it hasn't
-  changed for an hour (the minimum file age). Before, an older file waited for the next full scan.
-- No replacement waits without saying why. If its download can't be noticed, or its new copy is missing, can't be
-  checked or didn't check clean, Replacements gives the reason and then lists it under *Needs attention*. It's
-  still followed there. Before, it could stay at "waiting" for good, and an unexpected Sonarr/Radarr answer about
-  one item could stop the scan.
-- **Replace on next run** works on any new copy that needs attention (at the next full scan), also past *Give up after this many bad
-  copies*, which now limits automatic tries only.
-- The scan panel shows the stage the scan is really in. New files only and new-download checks go through Quick
-  checks, Deep checks and Checksums; a full scan says which check its new files are on ("New and flagged files:
-  checksums").
-- A quarantined original that isn't deleted when its quarantine period ends now says why on Replacements, and in
-  the log. Originals quarantined by versions before 0.2.0 are never deleted automatically, since those versions
-  didn't record which file they moved: tick them and use **Ready to delete**.
+- A replacement you picked yourself, or swapped in Sonarr/Radarr, is followed and checked. Before, the original could
+  stay in quarantine for good.
+- The new copy a replacement is waiting on is checked in the same full or New files only scan, if it hasn't changed
+  for an hour (the minimum file age).
+- No replacement waits without saying why, and one that's stuck is listed under *Needs attention*.
+- **Replace on next run** works on any new copy that needs attention. *Give up after this many bad copies* now limits
+  automatic tries only.
+- The scan panel shows the stage the scan is really in.
+- An original that isn't deleted when its quarantine period ends says why. Originals quarantined by versions before
+  0.2.0 are never deleted automatically: tick them on Replacements and use **Ready to delete**.
 
 ## 0.4.1
 
