@@ -446,9 +446,7 @@ def picture_broken_at(cfg: dict, path: str, duration: float, info: dict | None, 
         at = layout.unwritten_from(path)
     except OSError:
         at = None
-    if at is not None:
-        if broken is not None:
-            broken.append(max((p for p in places if p <= at), default=places[0]))
+    if at is not None:                   # (nothing is said of the other places: they may be missing as well)
         return True
     try:
         clock = _start_time(cfg, path)

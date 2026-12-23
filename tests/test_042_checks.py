@@ -124,10 +124,18 @@ class TestZerosInTheWholeFile(_Files):
                                   ("a hole inside a cluster", mkv(cluster(media(MB) + bytes(3 * MB))), False)):
             with self.subTest(what), mock.patch.object(checks, "run_tool", side_effect=FileNotFoundError("no ffprobe")):
                 path = self.write(data)
-                hurt = []
                 self.assertIs(checks.picture_broken_at(self.cfg, path, 1200.0, info, [MB]), True if found else None)
-                checks.picture_broken_at(self.cfg, path, 1200.0, info, [5, MB], hurt)
-                self.assertEqual(hurt, [MB] if found else [])
+
+    def test_several_holes_where_zeros_can_be_normal(self):
+        """One of them over the start of a cluster proves the damage; the others are missing too."""
+        info = {**INFO, "video": ["mpeg2video 1920x1080"], "video_duration": 1200.0}
+        hole = bytes(1900 * KB)
+        path = self.write(mkv(cluster(media(MB) + hole + media(MB)), cluster(media(MB)), hole, cluster(media(MB))))
+        with mock.patch.object(checks, "run_tool", side_effect=FileNotFoundError("no ffprobe")):
+            r = checks.full_read(self.cfg, path, 1200.0, info)
+        self.assertEqual(r["status"], "corrupt", r)
+        self.assertIn("3.7 MB of the file are zero bytes (in 2 places", r["detail"])
+        self.assertIn("at one of them or more", r["detail"])
 
     def test_zeros_never_belong_in_a_broadcast_format(self):
         """Every packet of a .ts and every pack of an .mpg starts with a mark of its own, whatever is in it."""
