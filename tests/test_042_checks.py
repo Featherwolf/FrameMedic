@@ -623,7 +623,7 @@ class TestAPictureThatStandsStill(_Files):
 class TestJumpsBetweenKeyframes(_Files):
     """A recording (.ts) has no index: a jump can land between two keyframes, and nothing decodes until the next."""
 
-    def deep(self, packets, keys, clock=50000.0, sound_to=0, **info):
+    def deep(self, packets, keys, clock=50000.0, sound_to=0, broken=None, **info):
         """packets: the picture's times; keys: the keyframes among them. A decode shows frames from a keyframe on."""
         def tool(cmd, *a, **k):
             if "format=start_time" in cmd:
@@ -638,7 +638,8 @@ class TestJumpsBetweenKeyframes(_Files):
             else:
                 first = min((t for t in keys if t >= start - 0.2), default=1e9)
                 n = sum(1 for t in packets if max(start, first) <= t < start + length) * 24
-            return {"start": start, "frames": n, "errors": 0, "video": 0, "audio": 0, "resync": 0, "sample": [],
+            bad = int(broken is not None and n > 0 and start <= broken < start + length)
+            return {"start": start, "frames": n, "errors": bad, "video": bad, "audio": 0, "resync": 0, "sample": [],
                     "rc": 0, "timeout": False, "flooded": False, "primed": bool(k.get("primed")),
                     "setup_missing": False, "setup_lines": 0, "open": "", "detect": None}
         opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
@@ -666,6 +667,15 @@ class TestJumpsBetweenKeyframes(_Files):
         r = self.deep(range(1200), {0})
         self.assertEqual(r["status"], "suspect", r)
         self.assertEqual(r["detail"].count("no keyframe near"), 1)
+
+    def test_two_recordings_joined(self):
+        """The clock jumps a few seconds where the second one starts; a sample can land just before that."""
+        joined = [t for t in range(1200) if not 658 <= t < 663]
+        keys = {t for t in range(1200) if t % 25 == 0 and t < 658 or t >= 663 and (t - 663) % 25 == 0}
+        with mock.patch.object(checks.random, "uniform", lambda a, b: 655.0 if a < 655 < b else a):
+            self.assertEqual(self.deep(joined, keys)["status"], "suspect")
+            # (a hole with a broken picture before it)
+            self.assertEqual(self.deep(joined, keys, broken=657)["status"], "corrupt")
 
     def test_missing_data_is_still_damage(self):
         gap = [t for t in range(1200) if not 300 <= t < 700]

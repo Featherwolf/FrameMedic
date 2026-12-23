@@ -15,7 +15,7 @@
   as *Restored by you*, and restored files alone don't set off the safety brake for the same error message.
 - **Stop now** also stops the check made right before a replacement, and that file is then left where it is.
 - **Check now** no longer says OK for a file it couldn't read.
-- A good `.ts` or `.m2ts` recording with keyframes far apart is no longer called corrupt.
+- A good `.ts` or `.m2ts` recording with keyframes far apart, or joined from several, is no longer called corrupt.
 - Zeros in a file only count as damage where the picture is broken or missing, or when they fill the last quarter of a
   recording that doesn't store its length. Room a program left free no longer makes a file corrupt; at most it's
   suspect, when that room is among the picture's own data. Files called damaged for zero bytes are looked at again,

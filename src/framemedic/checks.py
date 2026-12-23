@@ -1180,6 +1180,23 @@ def _next_keyframe(cfg, path: str, vidx: int, start: float, clock: float, left: 
     return False if before - lo > min(KEYFRAME_SECONDS, left) - 2 else None
 
 
+def _plays_up_to_a_jump(cfg, path: str, vidx: int, start: float, clock: float, dec) -> bool:
+    """A sample that shows nothing because the clock jumps before the next keyframe, as where two recordings are joined:
+    do the pictures up to that jump decode without errors from the keyframe before? (A stretch cut out without a trace
+    looks the same, so this is never more than a reason not to call the file corrupt.)"""
+    got = _packets(cfg, path, vidx, f"{start + clock:.3f}%{start + clock + KEYFRAME_SECONDS:.3f}")
+    last = start
+    for t in (t - clock for t, _key, _pos in got or [] if t - clock >= start):
+        if t - last > 1.0:
+            break
+        last = t
+    keys = _keyframes(cfg, path, vidx, start - KEYFRAME_SECONDS, start, clock)
+    if last == start or not keys:
+        return False
+    r = dec(cfg, path, keys[-1], last - keys[-1] + 0.5, vidx)
+    return r["frames"] > 0 and not (r["errors"] or r["timeout"] or r.get("flooded") or r.get("access"))
+
+
 def _stands_still(cfg, path: str, vidx: int, r: dict, length: float, info: dict) -> bool:
     """A sample (almost) without frames, decoded without errors: does the file just have no more pictures there? Yes when
     it has some before and after it, all it lists in between were decoded (but one: at the edges the count can be off),
@@ -1396,7 +1413,8 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
                 if clock is None:
                     break
             key = _next_keyframe(cfg, path, vidx, r["start"], clock, duration - r["start"])
-            if key is False:
+            if key is False or (key is None and not is_tail and r["frames"] == 0 and not r["errors"] and
+                                _plays_up_to_a_jump(cfg, path, vidx, r["start"], clock, dec)):
                 no_start.append(r["start"])
             elif key is not None and key > r["start"] + 0.1 and key < duration - 1:
                 results[i] = (_merge_primed(r, dec(cfg, path, key, length, vidx)), length, is_tail)
