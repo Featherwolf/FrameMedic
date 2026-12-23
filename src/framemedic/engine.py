@@ -682,6 +682,7 @@ def check_unbraked_runs(con, ctx: Context, current_id: int | None = None) -> int
             end = nxt or now()
             n = max(n, con.execute("SELECT COUNT(*) FROM files WHERE verdict='corrupt' AND "
                                    "(imported IS NULL OR imported=2) AND "
+                                   f"NOT ({KNOWN_SQL}) AND "
                                    "(verdict_at BETWEEN ? AND ? "
                                    "OR deep_at BETWEEN ? AND ? OR probe_at BETWEEN ? AND ? OR hash_at BETWEEN ? AND ?)",
                                    (r["started"], end) * 4).fetchone()[0])
@@ -1094,13 +1095,18 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     v = store.refresh_verdict(con, k)
                     if v == "corrupt" and "restored" in res:
                         store.note_restored(con, k, res["restored"])
-                    # (known before the re-check that's going on now: not a new find)
-                    known = v == r["verdict_before"] == "corrupt" and (
+                    # what an earlier full read found, and no other check here: it counts once it's read again
+                    standing = r["hash_again"] and r["hash_status"] == v and \
+                        v not in (r["probe_status"], r["deep_status"])
+                    known = v == r["verdict_before"] and (          # (before the re-check that's going on now)
                         r["queued"] == "rechecking" or (r["hash_again"] and r["hash_status"] in ("corrupt", "suspect")))
                     if known:
-                        if res["status"] == "corrupt":
-                            log.warning("STILL CORRUPT after a re-check [%s] %s: %s", task, r["path"], res.get("detail", ""))
-                    elif v != before and v in ("corrupt", "suspect"):
+                        if res["status"] == v == "corrupt":
+                            log.warning("STILL CORRUPT after a re-check [%s] %s: %s", task, r["path"],
+                                        res.get("detail", ""))
+                    elif standing and res["status"] != v:
+                        pass
+                    elif (v != before or standing) and v in ("corrupt", "suspect"):
                         stats["new_" + v].append(r["path"])
                         found_new = True
                         log.warning("%s [%s] %s: %s", v.upper(), task, r["path"], res.get("detail", ""))
@@ -3049,6 +3055,11 @@ def _fresh_check(con, ctx, f, o, outcomes, turns=None):
     if full and p["status"] in ("ok", "suspect"):
         return _full_read_again(con, ctx, f, p, qid, o, outcomes, turns)
     return _not_confirmed(con, f, fresh["status"], o, outcomes)
+
+
+# known to be corrupt before a re-check that isn't over yet (see run_checks: not a new find)
+KNOWN_SQL = ("COALESCE(verdict_before, '')='corrupt' AND (COALESCE(queued, '')='rechecking' OR "
+             "(COALESCE(hash_again, 0)=1 AND COALESCE(hash_status, '') IN ('corrupt','suspect')))")
 
 
 def _only_full_read(f) -> bool | None:

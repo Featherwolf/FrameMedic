@@ -326,7 +326,8 @@ def _repair_v17(con) -> None:
     """Once: files called damaged for zero bytes are looked at again. Earlier versions also counted the room some
     programs leave free inside a good file. What reading the whole file found stays until it's read again, and a file
     whose deep check found damage of its own keeps that."""
-    con.execute("UPDATE files SET hash_again=1 WHERE hash_status IN ('corrupt','suspect') AND "
+    con.execute("UPDATE files SET hash_again=1, verdict_before=CASE WHEN COALESCE(imported, 0)!=1 AND "
+                "user_override IS NULL THEN verdict END WHERE hash_status IN ('corrupt','suspect') AND "
                 "hash_detail LIKE '%zero bytes%'")
     con.execute("UPDATE files SET queued='recheck', queued_at=? WHERE queued IS NULL AND user_override IS NULL AND "
                 "COALESCE(deep_status, '')!='corrupt' AND probe_status IN ('corrupt','suspect') AND "
@@ -515,8 +516,10 @@ def reset_checks(con, where: str, params=()) -> int:
                           hash_status=CASE WHEN hash_status IN ('corrupt','suspect') THEN hash_status
                                            WHEN hash IS NOT NULL THEN 'ok' END,
                           hash_at=CASE WHEN hash IS NOT NULL THEN 0 ELSE hash_at END,
-                          verdict_before=CASE WHEN imported IS NULL AND COALESCE(user_override, '')!='replace'
-                                              THEN COALESCE(verdict, verdict_before) END, verdict=NULL WHERE {where}""",
+                          verdict_before=CASE WHEN imported=1 THEN NULL WHEN user_override='replace' THEN
+                                              CASE WHEN 'corrupt' IN (COALESCE(probe_status, ''), COALESCE(deep_status,
+                                              ''), COALESCE(hash_status, '')) THEN 'corrupt' END
+                                              ELSE COALESCE(verdict, verdict_before) END, verdict=NULL WHERE {where}""",
                       params)
     con.commit()
     return cur.rowcount

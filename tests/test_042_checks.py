@@ -896,6 +896,7 @@ class TestChecksumResults(_Scan):
             for asked in (False, True):
                 with self.subTest(setting=setting, asked=asked):
                     self.ctx.cfg["fingerprint"].update({"enabled": True, "verify_days": 90, **setting})
+                    self.con.execute("DELETE FROM files")
                     self.old_finding(hole + bytes([1 + asked]) * (1 + len(setting)))
                     if asked:
                         store.queue_recheck(self.con, [key_of(self.path)])
@@ -1047,6 +1048,72 @@ class TestKnownBefore(_Scan):
             else:
                 store.queue_recheck(self.con, [key_of(self.path)])
                 store.start_queued_rechecks(self.con)
+
+    def again(self, **cols):
+        """A re-check of the file starts."""
+        for col, v in cols.items():
+            self.con.execute(f"UPDATE files SET {col}=?", (v,))
+        store.queue_recheck(self.con, [key_of(self.path)])
+        store.start_queued_rechecks(self.con)
+
+    def test_a_finding_that_waits_to_be_read_again_is_no_news(self):
+        """From another PC, or an earlier version: what counts is what this read finds."""
+        for data, found in ((media(3 * MB), 0), (TestDamageOnlyTheFullReadFinds.HOLE, 1)):
+            self.put(data)
+            self.again(verdict="corrupt", probe_status="ok", deep_status="ok", hash_status="corrupt", queued=None,
+                       hash_detail="5 MiB of the file are zero bytes", imported=1, hash=None)
+            with self.assertLogs(engine.log, "INFO") as logs:
+                stats = self.scan()
+            self.assertEqual((len(stats["new_corrupt"]), len(stats["new_suspect"])), (found, 0))
+            self.assertEqual([m for m in logs.output if m.endswith(": ")], [])
+            self.assertEqual(self.row()["verdict"], "corrupt" if found else "ok")
+            store.finish_rechecks(self.con)
+            self.con.execute("DELETE FROM files")
+
+    def test_a_suspect_file_stays_old_news(self):
+        self.put(media(4 * MB) + bytes(MB) + media(3 * MB))
+        self.assertEqual(len(self.scan()["new_suspect"]), 1)
+        self.again()
+        with self.assertLogs(engine.log, "INFO") as logs:
+            self.assertEqual(self.scan()["new_suspect"], [])
+        self.assertEqual([m for m in logs.output if "SUSPECT" in m], [])
+        self.assertEqual(self.row()["verdict"], "suspect")
+
+    def test_damage_known_before_you_marked_it(self):
+        self.put(TestDamageOnlyTheFullReadFinds.HOLE)
+        self.scan()
+        store.set_override(self.con, key_of(self.path), "replace")
+        self.again()
+        store.set_override(self.con, key_of(self.path), None)
+        self.assertEqual(self.scan()["new_corrupt"], [])
+
+    def test_a_find_of_an_imported_file_made_here(self):
+        """imported=2: a quick check on this PC found it, so a re-check doesn't find it for the first time."""
+        self.put(media(3 * MB))
+        self.again(verdict="corrupt", probe_status="corrupt", imported=2)
+        self.assertEqual(self.row()["verdict_before"], "corrupt")
+
+    def test_a_scan_cut_short_while_checking_again(self):
+        """What was corrupt before doesn't set off the safety brake afterwards."""
+        self.put(media(3 * MB))
+        self.assertEqual(self.find(), 1)
+        for known, counted in ((True, 0), (False, 1)):
+            self.con.execute("DELETE FROM runs")
+            self.con.execute("INSERT INTO runs(id, started, updated, status, stats) VALUES(1, ?, ?, 'interrupted', '{}')",
+                             (now() - 60, now()))
+            if known:
+                self.again()
+                self.find()
+            else:
+                store.finish_rechecks(self.con)
+            self.assertEqual(engine.check_unbraked_runs(self.con, self.ctx), counted)
+
+    def test_a_sample_leaves_other_files_waiting(self):
+        self.put(media(3 * MB))
+        self.con.execute("UPDATE files SET queued='recheck'")
+        self.assertEqual(engine._start_rechecks(self.con, ["another"]), 0)
+        self.assertEqual(self.row()["queued"], "recheck")
+        self.assertEqual(engine._start_rechecks(self.con, ["another", key_of(self.path)]), 1)
 
     BROKEN = {"status": "corrupt", "detail": "no frames decode at 1.1min", "errors": 9}
 
