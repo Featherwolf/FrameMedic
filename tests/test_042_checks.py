@@ -578,16 +578,61 @@ class TestDamageOnlyTheFullReadFinds(_Scan):
         self.put(self.HOLE)
         self.scan()
 
-        def first(minutes):
-            return engine.plan_replacements(self.con, self.ctx, True, 5, engine.Budget(self.ctx, minutes=minutes),
-                                            before_checks=True)[0]
-        with mock.patch.object(engine, "SLOW_READ", 1000.0):
-            self.assertEqual(first(10)["outcome"], "deferred")
-        with mock.patch.object(checks, "full_read", side_effect=engine.proc.Aborted):       # (cut off by a stop)
-            self.assertEqual(self.plan()[0]["outcome"], "deferred")
-        self.assertEqual(self.row()["fresh_left"], 1)
-        self.assertEqual(first(600)["outcome"], "deferred")
-        self.assertEqual(self.plan()[0]["outcome"], "replaced")          # (after the checks it goes ahead)
+        with self.long_one_done_lately(), mock.patch.object(engine, "SLOW_READ", 1000.0):
+            self.assertIn("read again", self.first(10)["note"])
+            self.assertEqual(self.plan()[0]["outcome"], "replaced")      # (after the checks it goes ahead)
+
+    def long_one_done_lately(self):
+        """Another file had this week's turn."""
+        self.con.execute("INSERT INTO files(pkey, path, fresh_left) VALUES('other','other',?)", (now(),))
+        self.con.commit()
+        return mock.MagicMock()
+
+    def test_it_isnt_put_off_for_ever(self):
+        """Where the checks fill every scan, a long read goes first once a week."""
+        self.put(self.HOLE)
+        self.scan()
+        self.week_later(0)
+        with mock.patch.object(engine, "SLOW_READ", 1000.0), \
+                mock.patch.object(checks, "full_read", side_effect=engine.proc.Aborted):
+            self.assertIn("paused", self.first(10)["note"])                # (tried, and cut off by the end of the hours)
+            self.assertIn("read again", self.first(10)["note"])
+        self.assertIn("read again", self.first(600)["note"])               # (also when it should fit: it didn't)
+        self.week_later(8)
+        self.assertEqual(self.first(600)["outcome"], "replaced")
+
+    def test_a_stop_of_yours_doesnt_put_it_off(self):
+        self.put(self.HOLE)
+        self.scan()
+        budget = engine.Budget(self.ctx, minutes=600)
+
+        def stopped(*a, **k):
+            budget.reason = "user"
+            raise engine.proc.Aborted
+        with mock.patch.object(checks, "full_read", stopped):
+            engine.plan_replacements(self.con, self.ctx, True, 5, budget, before_checks=True)
+        self.assertEqual(self.first(600)["outcome"], "replaced")
+
+    def first(self, minutes):
+        return engine.plan_replacements(self.con, self.ctx, True, 5, engine.Budget(self.ctx, minutes=minutes),
+                                        before_checks=True)[0]
+
+    def week_later(self, days):
+        self.con.execute("UPDATE files SET fresh_left=fresh_left-?", (days * 86400,))
+        self.con.commit()
+
+    def test_a_finding_too_big_to_read_again_doesnt_stop_the_checks(self):
+        """It's due to be read again and doesn't fit in a scan: the other files are still checked."""
+        self.put(self.HOLE)
+        self.scan()
+        self.con.execute("UPDATE files SET hash_again=1, fresh_left=?", (now(),))
+        self.con.commit()
+        budget = engine.Budget(self.ctx, minutes=1)
+        with self.assertLogs(engine.log, "INFO") as logs:
+            engine.run_checks(self.con, self.ctx, budget)
+        phases = [m.split("phase: ")[1] for m in logs.output if "phase: " in m]
+        self.assertEqual(phases, ["hash backlog files: 1"])                # (after everything else, not first)
+        self.assertIsNone(self.row()["hash_again"])
 
     def test_a_changed_checksum_has_to_be_the_same_again(self):
         self.put(media(3 * MB))

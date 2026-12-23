@@ -889,10 +889,14 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
         con.commit()
 
     def hash_queue(new_only: bool) -> list[str]:
-        # what an earlier full read found stands until the file is read again: first, and whatever the settings
+        # what an earlier full read found stands until the file is read again, whatever the settings: first, as far as
+        # that leaves time for the other checks; the rest after them
         again = q("SELECT pkey FROM files WHERE hash_again=1 AND hash_status IN ('corrupt','suspect') AND probe_status IS NOT NULL AND "
                   f"COALESCE(verdict, '')!='ignored' AND {readable_again}" +
-                  (f" AND {followed_sql}" if only_new_files else ""), followed) if new_only else []
+                  (f" AND {followed_sql}" if only_new_files else ""), followed)
+        if new_only and not only_new_files:
+            turns = _LongReads(con, budget)
+            again = [k for k in again if turns.first(con.execute("SELECT * FROM files WHERE pkey=?", (k,)).fetchone())]
         if not fp_on:
             return again
         extra = (f" AND ({NEW_SQL} OR {followed_sql})", (newcut, *followed)) if new_only else ("", ())
@@ -1036,6 +1040,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         res = fut.result()
                     except proc.Aborted:
                         stats["abandoned"] += 1         # not recorded: stays unchecked
+                        if task == "hash" and r["hash_again"] and budget.reason != "user":
+                            con.execute("UPDATE files SET fresh_left=? WHERE pkey=?", (now(), k))
                         continue
                     except Exception as e:
                         res = {"status": "error", "detail": f"check failed: {e}"}
@@ -1129,9 +1135,8 @@ def _apply_fingerprint(con, r, res: dict, fp: dict) -> dict:
     k = r["pkey"]
     if res["size"] != r["size"] or res["changed_at"] is None or abs(res["changed_at"] - (r["mtime"] or 0)) > 1:
         return {"status": "ok", "detail": ""}       # modified since the listing: the next one resets it
-    if r["hash_error"] or r["hash_again"] or r["fresh_left"]:
-        con.execute("UPDATE files SET hash_error=NULL, hash_error_at=NULL, hash_again=NULL, fresh_left=NULL "
-                    "WHERE pkey=?", (k,))
+    if r["hash_error"] or r["hash_again"]:
+        con.execute("UPDATE files SET hash_error=NULL, hash_error_at=NULL, hash_again=NULL WHERE pkey=?", (k,))
     st, detail = res["status"], res["detail"]
     if st == "corrupt":
         con.execute("UPDATE files SET hash_status='corrupt', hash_detail=?, hash_at=? WHERE pkey=?", (detail, now(), k))
@@ -2781,13 +2786,10 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     stamp = dt.date.today().isoformat()
     outcomes: list[dict] = []
     done = 0
+    turns = _LongReads(con, budget) if act and before_checks else None
     for f in cands:
         if act and budget is not None and budget.expired():
             outcomes.append({"path": f["path"], "outcome": "deferred", "note": "paused: continues next run"})
-            continue
-        if act and before_checks and _too_long_now(f, budget):
-            outcomes.append({"path": f["path"], "outcome": "deferred",
-                             "note": "the whole file has to be read again first: that's done after this scan's checks"})
             continue
         if done >= limit:
             outcomes.append({"path": f["path"], "outcome": "deferred", "note": "per-run limit reached"})
@@ -2827,7 +2829,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                 continue
         if not settings_mod.connected(conn):
             if act and rc.get("without_arr") == "quarantine":
-                qid = _still_same_and_broken(con, ctx, f, o, outcomes, budget, restored)
+                qid = _still_same_and_broken(con, ctx, f, o, outcomes, budget, restored, turns)
                 if not qid or not _still_wanted(con, f, o, outcomes):
                     continue
                 res = hold_one(con, ctx, f, reason, stamp, auto=f["user_override"] != "replace", checked_qid=qid)
@@ -2913,7 +2915,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                                      + (" (and blocklist the bad release when it's clearly the one)" if strikes or
                                         (cfg.get("arr") or {}).get("blocklist_first", True) else "")})
             continue
-        qid = _still_same_and_broken(con, ctx, f, o, outcomes, budget, restored)
+        qid = _still_same_and_broken(con, ctx, f, o, outcomes, budget, restored, turns)
         if not qid or not _still_wanted(con, f, o, outcomes):
             continue
         res = replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp,
@@ -2980,18 +2982,18 @@ UNREADABLE_NOTE = "can't read the file right now; trying again next run"
 RESTORED_NOTE = "you restored this file from quarantine, so it's replaced only if you mark it: Replace on next run"
 
 
-def _still_same_and_broken(con, ctx, f, o, outcomes, budget=None, restored=()):
+def _still_same_and_broken(con, ctx, f, o, outcomes, budget=None, restored=(), turns=None):
     """Fresh evidence before anything is moved: the file must be unchanged since it was checked, and a
     new check must find the damage again (unless you marked it for replacement yourself). Returns the
     fingerprint of the very file the fresh check read (the only one that may then be moved), or False. Told to
     stop meanwhile: nothing is moved, and the next run starts over with this file."""
     try:
         with _StopFreshCheck(ctx, budget):
-            qid = _fresh_check(con, ctx, f, o, outcomes)
+            qid = _fresh_check(con, ctx, f, o, outcomes, turns)
     except proc.Aborted:
         qid = None
-        if _only_full_read(f):
-            con.execute("UPDATE files SET fresh_left=1 WHERE pkey=?", (f["pkey"],))
+        if _only_full_read(f) and (budget is None or budget.reason != "user"):
+            con.execute("UPDATE files SET fresh_left=? WHERE pkey=?", (now(), f["pkey"]))
             con.commit()
     except OSError as e:                         # (ffmpeg or ffprobe couldn't be started)
         log.warning("NOT replaced, its fresh check couldn't run (%s): %s", e, f["path"])
@@ -3007,7 +3009,7 @@ def _still_same_and_broken(con, ctx, f, o, outcomes, budget=None, restored=()):
     return qid
 
 
-def _fresh_check(con, ctx, f, o, outcomes):
+def _fresh_check(con, ctx, f, o, outcomes, turns=None):
     if not _unchanged(f, o, outcomes):
         return False
     qid = quick_id(f["path"])               # taken before the fresh check: the file it is about to read
@@ -3023,6 +3025,11 @@ def _fresh_check(con, ctx, f, o, outcomes):
     if p["status"] in ("ok", "suspect"):
         if _only_full_read(f):
             # only reading the whole file showed it: samples would most likely miss it, so it's read again
+            if turns is not None and f["user_override"] != "replace" and not turns.first(f):
+                outcomes.append({**o, "outcome": "deferred", "note": "the whole file has to be read again first: when a "
+                                                                     "scan has time left after its checks, or within "
+                                                                     "about a week"})
+                return False
             return _full_read_again(con, ctx, f, p, qid, o, outcomes)
         fresh = checks.deep_check(ctx.cfg, f["path"], p["duration"], p["info"], True, *found_at)
     if fresh["status"] == "corrupt" and fresh.get("basis") == "errors":
@@ -3049,12 +3056,31 @@ def _only_full_read(f) -> bool | None:
     return "corrupt" not in (f["probe_status"], f["deep_status"])
 
 
-def _too_long_now(f, budget) -> bool:
-    """Before a scan's checks: reading this whole file again could take most of the time there is (or a stop cut it
-    off last time), and the scan would never get to its checks. It's done after them."""
-    if not _only_full_read(f) or f["user_override"] == "replace" or budget is None or budget.deadline is None:
-        return False
-    return bool(f["fresh_left"]) or (f["size"] or 0) / SLOW_READ > (budget.deadline - now()) / 4
+class _LongReads:
+    """Whole files that have to be read again before a scan's checks. They get up to a quarter of the time it has, so
+    the checks always get their turn; and about once a week one that needs longer (or that the end of a scan cut off
+    lately) goes first as well, so it isn't put off for ever where the checks fill every scan."""
+
+    def __init__(self, con, budget: Budget | None):
+        self.con = con
+        self.left = (budget.deadline - now()) / 4 if budget is not None and budget.deadline is not None else None
+        self.week = now() - 7 * DAY
+        self.had_turn = con.execute("SELECT 1 FROM files WHERE fresh_left > ? LIMIT 1", (self.week,)).fetchone()
+
+    def first(self, f) -> bool:
+        """Does this one go before the checks?"""
+        if self.left is None:
+            return True
+        need = (f["size"] or 0) / SLOW_READ
+        if (f["fresh_left"] or 0) <= self.week and need <= self.left:
+            self.left -= need
+            return True
+        if self.had_turn:
+            return False
+        self.had_turn, self.left = True, 0.0
+        self.con.execute("UPDATE files SET fresh_left=? WHERE pkey=?", (now(), f["pkey"]))
+        self.con.commit()
+        return True
 
 
 SLOW_READ = 30e6         # bytes a second: a careful guess for a busy drive read in the background
