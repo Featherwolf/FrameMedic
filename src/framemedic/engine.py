@@ -569,12 +569,20 @@ class Budget:
 
 # A file counts as new when it was modified, or a listing found it new or changed at its path (a file copied or
 # moved in from another drive keeps its old modified time), within "A file counts as new for".
-NEW_SQL = "MAX(COALESCE(mtime, 0), COALESCE(changed_at, 0)) >= ?"
-SETTLED_SQL = "MAX(COALESCE(mtime, 0), COALESCE(changed_at, 0)) < ?"   # (not changed, or found changed, lately)
+# A modified time over a day ahead (a wrong clock, or a program that writes odd dates) says nothing: such a file goes
+# by when a listing found it. Otherwise it would be new, and never settled, for ever.
+FILE_TIME_SQL = ("MAX(CASE WHEN mtime > CAST(strftime('%s', 'now') AS REAL) + 86400 THEN COALESCE(changed_at, "
+                 "first_seen, 0) ELSE COALESCE(mtime, 0) END, COALESCE(changed_at, 0))")
+NEW_SQL = FILE_TIME_SQL + " >= ?"
+SETTLED_SQL = FILE_TIME_SQL + " < ?"         # (not changed, or found changed, lately)
 
 
 def is_new_row(r, newcut: float) -> bool:
-    return max(r["mtime"] or 0, (r["changed_at"] if "changed_at" in r.keys() else None) or 0) >= newcut
+    keys = r.keys()
+    changed, mtime = (r["changed_at"] if "changed_at" in keys else None) or 0, r["mtime"] or 0
+    if mtime > time.time() + 86400:
+        mtime = changed or (r["first_seen"] if "first_seen" in keys else None) or 0
+    return max(mtime, changed) >= newcut
 
 
 DAY = 86400.0
@@ -2707,7 +2715,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         "SELECT pkey FROM actions WHERE status IN ('pending','failed','in_progress','held')")}
     paused_keys = {r[0] for r in con.execute("SELECT pkey FROM actions WHERE status='needs_attention'")}
     cands = [r for r in con.execute(
-        "SELECT * FROM files WHERE verdict='corrupt' AND MAX(COALESCE(mtime, 0), COALESCE(changed_at, 0)) < ? "
+        f"SELECT * FROM files WHERE verdict='corrupt' AND {SETTLED_SQL} "
         "AND queued IS NULL AND "
         "(imported IS NULL OR (imported=2 AND user_override='replace')) "
         "ORDER BY (user_override IS NULL), mtime DESC", (agecut,))
@@ -4442,7 +4450,7 @@ def poll_new_imports(ctx) -> list[str]:
             continue
         if p in st["done"] and abs(st["done"][p][0] - mtime) <= 1:
             continue                               # already handed over, unchanged since
-        if now() - mtime >= age and len(ready) < NEW_IMPORTS_PER_RUN:
+        if now() - (seen if mtime > now() + DAY else mtime) >= age and len(ready) < NEW_IMPORTS_PER_RUN:
             ready.append(p)
             st["done"][p] = [mtime, now()]
         elif now() - seen < 2 * 86400:

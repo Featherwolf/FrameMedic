@@ -17,6 +17,7 @@
 - **Check now** no longer says OK for a file it couldn't read.
 
 **Fixed**
+- Files with a modified time in the future are checked like any other. Before, no scan ever checked them.
 - A replacement you picked yourself is followed. If a download times out and you grab one later, or you swap the
   new copy for another file in Sonarr/Radarr (before or after its check), FrameMedic checks the file Sonarr/Radarr
   has now, and the quarantine period starts again once it passes. Before, the original could stay in quarantine
