@@ -282,7 +282,7 @@ def _probe(cfg: dict, path: str) -> dict:
                             picture_broken_at(cfg, path, duration, info, zb.get("at") or [], limit=120.0)):
         return {**res, "status": "corrupt", "read_directly": True,
                 "detail": f"{zb['zero']} of {zb['sampled']} sampled blocks are all zero "
-                          f"bytes (unwritten data: an incomplete download or copy)"}
+                          f"bytes (missing data, often from an incomplete download or copy)"}
     if drm:
         info["drm"] = True
         return {**res, "status": "suspect",
@@ -729,7 +729,7 @@ def _edges(path: str, runs: list) -> list[tuple[int, int]]:
     return out
 
 
-FROM_DOWNLOAD = ", from an incomplete download or copy"
+NEVER_WRITTEN = ": data that was never written, from an incomplete download or copy"
 
 
 def full_read(cfg: dict, path: str, duration: float, info: dict | None, background: bool = True) -> dict:
@@ -766,7 +766,7 @@ def full_read(cfg: dict, path: str, duration: float, info: dict | None, backgrou
         if broken:
             there = "there" if len(odd) == 1 or len(hurt) == len(odd) else "at one of them or more"
             r.update(status="corrupt" if clear else "suspect",
-                     detail=f"{detail} and the picture is broken {there}: data that was never written" + FROM_DOWNLOAD)
+                     detail=f"{detail} and the picture is broken {there}{NEVER_WRITTEN}")
         elif hurt:
             r.update(status="suspect", detail=f"{detail}, and the picture doesn't decode cleanly there")
         elif broken is False and {at for at, _n in odd} <= {at for at, _n in look}:

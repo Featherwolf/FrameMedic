@@ -1177,6 +1177,28 @@ class TestChecksumResults(_Scan):
             store.start_queued_rechecks(self.con)
             self.assertIn("to be read again", reports.whole_file_lines(self.row())[0])
 
+    def test_a_change_found_after_a_recheck_has_no_date_before(self):
+        self.put(media(3 * MB))
+        self.scan()
+        self.changed_on_disk()
+        self.con.execute("UPDATE files SET hash_at=0")
+        self.scan()
+        self.assertNotIn("last verified", self.row()["hash_detail"])
+        self.ctx.cfg["fingerprint"]["changed_verdict"] = "corrupt"
+        self.con.execute("UPDATE files SET hash_status='corrupt', verdict='corrupt'")
+        self.con.commit()
+        with mock.patch.object(engine, "_same_after_check", return_value=False) as confirmed:
+            self.plan()
+        confirmed.assert_called_once()
+        self.assertNotIn("last verified", self.row()["hash_detail"])
+
+    def test_a_changed_checksum_from_an_earlier_version(self):
+        """It kept the date of the last good read; when the file's result changed is closer."""
+        self.old_finding(media(3 * MB), hash_status="suspect", verdict="suspect", hash_at=1000000000, verdict_at=1700000000,
+                         hash_detail="checksum changed (last verified x) although the file wasn't modified: silent "
+                                     "corruption (bitrot)")
+        self.assertIn(reports.fmt_ts(1700000000), reports.whole_file_lines(self.row())[0])
+
     def test_a_good_file_nothing_will_read_again(self):
         self.put(media(3 * MB))
         self.scan()
@@ -1194,6 +1216,7 @@ class TestChecksumResults(_Scan):
         self.assertIn("3.0 MB of the file are zero bytes", r["hash_detail"])
         self.assertIn("bitrot", r["hash_detail"])
         self.assertNotIn("download", r["hash_detail"])
+        self.assertNotIn("never written", r["hash_detail"])
         self.assertEqual(self.con.execute(reports.BITROT_SQL).fetchone()[0], 1)
 
     def test_reasons_about_a_new_copy_end_where_a_part_ends(self):

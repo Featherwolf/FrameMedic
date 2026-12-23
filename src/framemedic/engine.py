@@ -1156,11 +1156,12 @@ def _apply_fingerprint(con, r, res: dict, fp: dict) -> dict:
     same = r["hash"] is None or res["hash"] == r["hash"]
     # (when it was last fine: also after a re-check, which clears the date but not what was found)
     said = re.search(r" \(last verified [^)]*\)", r["hash_detail"] or "")
-    when = said.group(0) if said else f" (last verified {fmt_ts(r['hash_at'])})" if r["hash_at"] else ""
+    when = said.group(0) if said else (
+        f" (last verified {fmt_ts(r['hash_at'])})" if r["hash_at"] and r["hash_status"] == "ok" else "")
     changed = f"checksum changed{when} although the file wasn't modified: silent corruption (bitrot)"
     if st == "corrupt":
         if not same:                                # (it was whole once: the download isn't to blame)
-            detail = detail.replace(checks.FROM_DOWNLOAD, "") + "; " + changed
+            detail = detail.replace(checks.NEVER_WRITTEN, "") + "; " + changed
             log.error("BITROT %s: %s", r["path"], detail)
         con.execute("UPDATE files SET hash_status='corrupt', hash_detail=?, hash_at=?, hash_seen=? WHERE pkey=?",
                     (detail, now(), None if same else res["hash"], k))
