@@ -203,7 +203,7 @@ def whole_file_lines(r) -> list[str]:
     """What reading the whole file found, and when; and why the last read failed, if it did."""
     out = []
     if r["hash_status"]:
-        when = fmt_ts(r["hash_at"]) if r["hash_at"] else "to be read again"
+        when = fmt_ts(r["hash_at"]) if r["hash_at"] else "to be read again" if r["hash_again"] else "read earlier"
         out.append(f"Whole file ({when}): {r['hash_status']} {r['hash_detail'] or ''}".rstrip())
     if store.read_error(r):
         out.append(f"Whole file ({fmt_ts(r['hash_error_at'])}): {store.read_error(r)}")

@@ -1151,20 +1151,27 @@ def _apply_fingerprint(con, r, res: dict, fp: dict) -> dict:
     if r["hash_error"] or r["hash_again"]:
         con.execute("UPDATE files SET hash_error=NULL, hash_error_at=NULL, hash_again=NULL WHERE pkey=?", (k,))
     st, detail = res["status"], res["detail"]
+    same = r["hash"] is None or res["hash"] == r["hash"]
+    # (when it was last fine: also after a re-check, which clears the date but not what was found)
+    said = re.search(r" \(last verified [^)]*\)", r["hash_detail"] or "")
+    when = said.group(0) if said else f" (last verified {fmt_ts(r['hash_at'])})" if r["hash_at"] else ""
+    changed = f"checksum changed{when} although the file wasn't modified: silent corruption (bitrot)"
     if st == "corrupt":
-        con.execute("UPDATE files SET hash_status='corrupt', hash_detail=?, hash_at=? WHERE pkey=?", (detail, now(), k))
-        return {"status": "corrupt", "detail": detail}
-    if r["hash"] is None or res["hash"] == r["hash"]:
+        if not same:                                # (it was whole once: the download isn't to blame)
+            detail = detail.replace(checks.FROM_DOWNLOAD, "") + "; " + changed
+            log.error("BITROT %s: %s", r["path"], detail)
+        con.execute("UPDATE files SET hash_status='corrupt', hash_detail=?, hash_at=?, hash_seen=? WHERE pkey=?",
+                    (detail, now(), None if same else res["hash"], k))
+        return {"status": "corrupt", "detail": detail, "bitrot": 0 if same else 1}
+    if same:
         con.execute("UPDATE files SET hash=?, hash_at=?, hash_status=?, hash_detail=? WHERE pkey=?",
                     (res["hash"], now(), st, detail or None, k))
         return {"status": st, "detail": detail}
     level = "corrupt" if fp.get("changed_verdict") == "corrupt" else "suspect"
-    when = f" (last verified {fmt_ts(r['hash_at'])})" if r["hash_at"] else ""
-    detail = (f"checksum changed{when} although the file wasn't modified: silent corruption (bitrot)")
-    con.execute("UPDATE files SET hash_status=?, hash_detail=?, hash_seen=? WHERE pkey=?",
-                (level, detail, res["hash"], k))
-    log.error("BITROT %s: %s", r["path"], detail)
-    return {"status": level, "detail": detail, "bitrot": 1}
+    con.execute("UPDATE files SET hash_status=?, hash_detail=?, hash_at=?, hash_seen=? WHERE pkey=?",
+                (level, changed, now(), res["hash"], k))
+    log.error("BITROT %s: %s", r["path"], changed)
+    return {"status": level, "detail": changed, "bitrot": 1}
 
 
 # ---------------------------------------------------------------------------- replacement
@@ -1680,17 +1687,26 @@ def _new_copy_trouble(con, a, checked_after: bool) -> tuple[str | None, str, boo
             and (f["deep_at"] or 0) >= (a["arrived_at"] or a["updated"] or 0):
         failed = "it changed or was in use meanwhile"
     if failed is None and store.read_error(f):
-        return (f"{UNCHECKABLE} to its end: {store.read_error(f).split(". This isn't damage")[0]}",
+        return (f"{UNCHECKABLE} to its end: {_shorter(store.read_error(f))}",
                 "Don't delete the original yet: this copy may not be readable", False)
     if failed is not None:
-        return f"{UNCHECKABLE}: {failed[:200]}", yours, False
+        return f"{UNCHECKABLE}: {_shorter(failed)}", yours, False
     if checked_after and f["verdict"] == "suspect":
         said = [f[c + "_detail"] or "no details" for c in ("deep", "probe", "hash", "meta")
                 if f[c + "_status"] in ("suspect", "corrupt")]
         if not said:                     # (often just not analysed yet)
             return "The new copy passed its check, but your media server says it can't read it", yours, False
-        return f"The new copy's check wasn't clean: {said[0][:200]}", yours, True
+        return f"The new copy's check wasn't clean: {_shorter(said[0])}", yours, True
     return None, "", False
+
+
+def _shorter(text: str, limit: int = 200) -> str:
+    """A check's reason without its general advice, cut where a part of it ends."""
+    text = text.split(". This isn't damage")[0]
+    if len(text) <= limit:
+        return text
+    parts = text[:limit + 2].rpartition("; ")
+    return parts[0] or text[:limit].rpartition(" ")[0] + " ..."
 
 
 def _say_what_to_do(con, a, why: str, todo: str) -> None:

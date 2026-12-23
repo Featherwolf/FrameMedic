@@ -544,6 +544,19 @@ class TestAPictureThatStandsStill(_Files):
         self.assertEqual(self.deep(shown=0, pictures=[1022, 1023])["status"], "corrupt")
         self.assertEqual(self.deep(shown=1, pictures=range(1000, 1060))["status"], "corrupt")
 
+    def test_the_file_details_window_shows_the_whole_file(self):
+        from framemedic.gui import page_files
+        r = {c: None for c in ("tdarr_note", "probe_detail", "deep_detail", "user_override", "plex_flag", "info", "size",
+                               "mtime", "duration", "probe_at", "deep_at", "probe_status", "deep_status", "hash_at",
+                               "hash_error", "hash_error_at", "changed_at", "hash_again")}
+        r.update(path="film.mkv", pkey="film.mkv", verdict="suspect", hash_status="suspect", hash_detail="a gap")
+        page = mock.Mock()
+        page.get_con.return_value.execute.return_value.fetchone.return_value = r
+        page.get_con.return_value.execute.return_value.fetchall.return_value = []
+        with mock.patch.object(page_files, "TextDialog") as shown:
+            page_files.FilesPage.show_details(page, r)
+        self.assertIn("suspect a gap", shown.call_args[0][2])
+
     def test_a_real_gap_still_is(self):
         self.assertEqual(self.deep(sound_gone=range(1022, 1026))["status"], "corrupt")   # (the sound is gone as well)
         self.assertEqual(self.deep(errors=1)["status"], "corrupt")
@@ -1023,6 +1036,64 @@ class TestChecksumResults(_Scan):
         self.assertIn("bad sector", second)
         self.con.execute("UPDATE files SET hash_status=NULL, hash_detail=NULL, hash_at=NULL, hash_error=NULL")
         self.assertEqual(reports.whole_file_lines(self.row()), ["Whole file: not yet"])
+
+    def changed_on_disk(self, at=MB, new=b"\xff\xff\xff"):
+        st = os.stat(self.path)
+        with open(self.path, "r+b") as f:
+            f.seek(at)
+            f.write(new)
+        os.utime(self.path, (st.st_atime, st.st_mtime))
+        self.con.execute("UPDATE files SET hash_at=1000000000")
+        self.con.commit()
+
+    def test_a_changed_checksum_has_the_date_it_was_found(self):
+        """And when the file was last fine is said also after a re-check."""
+        self.put(media(3 * MB))
+        self.scan()
+        self.changed_on_disk()
+        good = reports.fmt_ts(1000000000)
+        for _again in range(2):
+            self.scan()
+            (line,) = reports.whole_file_lines(self.row())
+            self.assertTrue(line.startswith(f"Whole file ({reports.fmt_ts(now(), False)}"), line)
+            self.assertIn(f"last verified {good}", line)
+            store.finish_rechecks(self.con)
+            store.queue_recheck(self.con, [key_of(self.path)])
+            store.start_queued_rechecks(self.con)
+            self.assertIn("to be read again", reports.whole_file_lines(self.row())[0])
+
+    def test_a_good_file_nothing_will_read_again(self):
+        self.put(media(3 * MB))
+        self.scan()
+        store.queue_recheck(self.con, [key_of(self.path)])
+        store.start_queued_rechecks(self.con)
+        self.assertEqual(reports.whole_file_lines(self.row()), ["Whole file (read earlier): ok"])
+
+    def test_data_lost_later_isnt_blamed_on_the_download(self):
+        self.put(media(12 * MB))
+        self.scan()
+        self.changed_on_disk(4 * MB, bytes(3 * MB))
+        self.assertEqual(self.scan()["bitrot"], 1)
+        r = self.row()
+        self.assertEqual(r["hash_status"], "corrupt")
+        self.assertIn("3.0 MB of the file are zero bytes", r["hash_detail"])
+        self.assertIn("bitrot", r["hash_detail"])
+        self.assertNotIn("download", r["hash_detail"])
+        self.assertEqual(self.con.execute(reports.BITROT_SQL).fetchone()[0], 1)
+
+    def test_reasons_about_a_new_copy_end_where_a_part_ends(self):
+        self.put(media(3 * MB))
+        self.scan()
+        a = {"id": 1, "pkey": "x", "new_path": self.path, "arrived_at": 1, "updated": 1}
+        part = "3.0 MB of the file are zero bytes (near 4 MB) and the picture is broken there"
+        self.con.execute("UPDATE files SET verdict='suspect', deep_status='suspect', deep_detail=?",
+                         ("; ".join([part] * 4),))
+        why, _todo, _final = engine._new_copy_trouble(self.con, a, True)
+        self.assertTrue(why.endswith(f"{part}; {part}"), why)
+        self.con.execute("UPDATE files SET deep_status='error', deep_detail=?",
+                         ("couldn't read the file (" + "long " * 30 + "reason). This isn't damage: the drive may",))
+        why, _todo, _final = engine._new_copy_trouble(self.con, a, True)
+        self.assertTrue(why.endswith("reason)"), why)
 
     def test_two_checks_finding_the_same_say_it_once(self):
         self.put(media(3 * MB))
