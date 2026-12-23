@@ -137,6 +137,16 @@ class TestZerosInTheWholeFile(_Files):
         self.assertIn("3.7 MB of the file are zero bytes (in 2 places", r["detail"])
         self.assertIn("at one of them or more", r["detail"])
 
+    def test_one_hole_beside_a_dark_scene(self):
+        """The codec's own zeros aren't counted as missing."""
+        info = {**INFO, "video": ["mpeg2video 1920x1080"], "video_duration": 1200.0}
+        dark = b"".join(media(300 * KB, i) + bytes(200 * KB) for i in range(8))
+        path = self.write(mkv(cluster(dark + media(MB)), bytes(1100 * KB), cluster(media(MB))))
+        with mock.patch.object(checks, "run_tool", side_effect=FileNotFoundError("no ffprobe")):
+            r = checks.full_read(self.cfg, path, 1200.0, info)
+        self.assertEqual(r["status"], "suspect", r)
+        self.assertIn("1.1 MB of the file are zero bytes (near", r["detail"])
+
     def test_zeros_never_belong_in_a_broadcast_format(self):
         """Every packet of a .ts and every pack of an .mpg starts with a mark of its own, whatever is in it."""
         for container in ("mpegts", "mpeg"):

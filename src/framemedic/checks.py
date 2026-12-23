@@ -754,7 +754,8 @@ def full_read(cfg: dict, path: str, duration: float, info: dict | None, backgrou
     hurt: list[int] = []
     broken = picture_broken_at(cfg, path, duration, info, [at for at, _n in look], broken=hurt) if look else None
     if least != 128 << 10 and (broken or hurt):      # (the others may well belong there)
-        odd = sorted(z for z in look if z[0] in hurt or not hurt)
+        # (no place was named: the missing part is one of the long ones)
+        odd = sorted(z for z in look if z[0] in hurt or (not hurt and z[1] >= 1 << 20)) or sorted(look)
         clear = sum(n for _at, n in odd if n >= 1 << 20) >= 2 << 20
     elif least and total >= max(r["size"] / 4, 1 << 20) and broken is None:
         odd = zeros                                  # (a quarter of the file: worth a look, however short they are)
