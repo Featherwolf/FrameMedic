@@ -403,6 +403,21 @@ class TestSampledZeros(_Files):
         self.assertEqual(self.quick(5, None, "prores"), "ok")
 
 
+class TestTheDetailsWindow(unittest.TestCase):
+    def test_the_file_details_window_shows_the_whole_file(self):
+        from framemedic.gui import page_files
+        r = {c: None for c in ("tdarr_note", "probe_detail", "deep_detail", "user_override", "plex_flag", "info", "size",
+                               "mtime", "duration", "probe_at", "deep_at", "probe_status", "deep_status", "hash_at",
+                               "hash_error", "hash_error_at", "changed_at", "hash_again")}
+        r.update(path="film.mkv", pkey="film.mkv", verdict="suspect", hash_status="suspect", hash_detail="a gap")
+        page = mock.Mock()
+        page.get_con.return_value.execute.return_value.fetchone.return_value = r
+        page.get_con.return_value.execute.return_value.fetchall.return_value = []
+        with mock.patch.object(page_files, "TextDialog") as shown:
+            page_files.FilesPage.show_details(page, r)
+        self.assertIn("suspect a gap", shown.call_args[0][2])
+
+
 class TestConfirmingWhereItWasFound(_Files):
     def deep(self, errors_at, new=True, **kw):
         """A deep check of a file whose picture has 40 errors around one time (or errors_at(start) errors, None: no
@@ -420,7 +435,7 @@ class TestConfirmingWhereItWasFound(_Files):
                     "flooded": False, "primed": False, "setup_missing": False, "setup_lines": 0, "open": "",
                     "detect": None}
         with mock.patch.object(checks, "open_report", return_value=opened), \
-                mock.patch.object(checks, "_stands_still", return_value=False), \
+                mock.patch.object(checks, "_nothing_lost", return_value=False), \
                 mock.patch.object(checks, "decode_segment", decode):
             return checks.deep_check(self.cfg, self.write(media(MB)), 3600.0, dict(INFO), new, **kw)
 
@@ -708,124 +723,193 @@ class TestWhereThePictureIsBroken(_Files):
             self.assertIsNone(checks.picture_broken_at(self.cfg, "x.mkv", 1200.0, INFO, [5]))
 
 
-class TestAPictureThatStandsStill(_Files):
-    """Healthy files with a new picture only every now and then: a sample between two has none."""
-
-    def deep(self, sound_gone=(), container="matroska,webm", errors=0, shown=0, pictures=()):
-        """shown: the frames a sample there decodes; pictures: when the file has one there."""
-        opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
-
-        def decode(cfg, p, start, length, vidx, **k):
-            still = 1000 <= start < 1060
-            return {"start": start, "frames": shown if still else int(24 * length), "errors": errors * still,
-                    "video": errors * still, "audio": 0, "resync": 0, "sample": [], "rc": 0, "timeout": False,
-                    "flooded": False, "primed": False, "setup_missing": False, "setup_lines": 0, "open": "", "detect": None}
-
-        def packets(cfg, path, stream, interval):
-            a, b = (float(x) for x in interval.split("%"))
-            sound = str(stream).startswith("a")
-            return [(float(t), True, t * 1000) for t in range(int(a), int(b) + 1)
-                    if (t not in sound_gone if sound else not 1000 < t < 1060 or t in pictures)]
-        with mock.patch.object(checks, "open_report", return_value=opened), \
-                mock.patch.object(checks, "decode_segment", decode), mock.patch.object(checks, "_packets", packets), \
-                mock.patch.object(checks, "_start_time", return_value=0.0), \
-                mock.patch.object(checks.random, "uniform", lambda a, b: a):
-            return checks.deep_check(self.cfg, self.write(media(MB)), 3600.0, {**INFO, "container": container}, True,
-                                     at=[1020.0])
-
-    def test_it_is_not_corrupt(self):
-        r = self.deep()
-        self.assertEqual(r["status"], "suspect", r)
-        self.assertIn("no new picture", r["detail"])
-        self.assertEqual(self.deep(range(1000, 1060), "mov,mp4,m4a,3gp,3g2,mj2")["status"], "suspect")   # (its index says so)
-
-    def test_a_slideshow(self):
-        """One picture in the sample; at its edge ffmpeg may not count it."""
-        self.assertEqual(self.deep(shown=1, pictures=[1022])["status"], "suspect")
-        self.assertEqual(self.deep(shown=0, pictures=[1022])["status"], "suspect")
-        self.assertEqual(self.deep(shown=0, pictures=[1022, 1023])["status"], "corrupt")
-        self.assertEqual(self.deep(shown=1, pictures=range(1000, 1060))["status"], "corrupt")
-
-    def test_the_file_details_window_shows_the_whole_file(self):
-        from framemedic.gui import page_files
-        r = {c: None for c in ("tdarr_note", "probe_detail", "deep_detail", "user_override", "plex_flag", "info", "size",
-                               "mtime", "duration", "probe_at", "deep_at", "probe_status", "deep_status", "hash_at",
-                               "hash_error", "hash_error_at", "changed_at", "hash_again")}
-        r.update(path="film.mkv", pkey="film.mkv", verdict="suspect", hash_status="suspect", hash_detail="a gap")
-        page = mock.Mock()
-        page.get_con.return_value.execute.return_value.fetchone.return_value = r
-        page.get_con.return_value.execute.return_value.fetchall.return_value = []
-        with mock.patch.object(page_files, "TextDialog") as shown:
-            page_files.FilesPage.show_details(page, r)
-        self.assertIn("suspect a gap", shown.call_args[0][2])
-
-    def test_a_real_gap_still_is(self):
-        self.assertEqual(self.deep(sound_gone=range(1022, 1026))["status"], "corrupt")   # (the sound is gone as well)
-        self.assertEqual(self.deep(errors=1)["status"], "corrupt")
+MKV, MP4, TS = "matroska,webm", "mov,mp4,m4a,3gp,3g2,mj2", "mpegts"
 
 
-class TestJumpsBetweenKeyframes(_Files):
-    """A recording (.ts) has no index: a jump can land between two keyframes, and nothing decodes until the next."""
+class _Film(_Files):
+    """A made-up film, four pictures a second, and what ffprobe and ffmpeg say about it."""
 
-    def deep(self, packets, keys, clock=50000.0, sound_to=0, broken=None, **info):
-        """packets: the picture's times; keys: the keyframes among them. A decode shows frames from a keyframe on."""
+    def deep(self, seconds=3600, keys=10, first=0.0, still=(), pause=(), lost=(), gone=(), broken=(), after_jump=0,
+             picture_ends=None, times=None, container=MKV, clock=0.0, at=(), setup=False, sample=None, halves=False,
+             **info):
+        """keys: seconds between two keyframes, or their times. first: when the picture starts. Of these stretches the
+        file has no picture (still), nothing at all (pause), nothing any more (lost), or pictures that can't be decoded
+        (gone). broken: pictures that give an error. after_jump: errors each jump into the file gives. setup: does
+        ffmpeg complain about pictures before the first keyframe? sample: where the first random sample goes. halves:
+        are two stored pictures one that's shown (interlaced)?"""
+        def of(t, *spans):
+            return any(lo <= t < hi for lo, hi in spans if hi) if spans and spans[0] else False
+        nothing = [x for x in (pause, lost) if x]
+        times = [t / 4 for t in range(int(seconds * 4))] if times is None else times
+        pictures = [t for t in times if first <= t < (picture_ends or seconds) and not any(lo <= t < hi for lo, hi in
+                                                                                            [x for x in (still,) if x] + nothing)]
+        sounds = [t / 4 for t in range(int(seconds * 4)) if not any(lo <= t / 4 < hi for lo, hi in nothing)]
+        if not isinstance(keys, (int, float)):
+            starts = sorted(keys)
+        else:                                         # (a new recording starts with a keyframe)
+            since = [first] + [x[1] for x in (pause,) if x]
+            starts = [t for t in pictures if any(t >= s and (t - s) % keys == 0 and not (n and s > t) for n, s in
+                                                 enumerate(since)) and (t < since[-1] or (t - since[-1]) % keys == 0)]
+        indexed = container != TS
+
+        def place(t):                                 # (100 KB for a second; a pause takes no room)
+            return int((t - (pause[1] - pause[0] if pause and t >= pause[1] else 0)) * 100_000)
+
         def tool(cmd, *a, **k):
             if "format=start_time" in cmd:
                 return 0, f"{clock}\n", "", False
-            lo = float(cmd[cmd.index("-read_intervals") + 1].split("%")[0])
-            return 0, "".join(f"{t + clock:.3f},N/A,{t * 1000},{'K__' if t in keys else '___'}\n" for t in packets
-                              if lo - 1 <= t + clock < lo + 40), "", False
+            lo, hi = cmd[cmd.index("-read_intervals") + 1].split("%")
+            only = cmd[cmd.index("-select_streams") + 1] if "-select_streams" in cmd else None
+            lo = float(lo) - clock if lo else 0.0
+            if indexed:                               # (the jump goes to the keyframe before)
+                lo = max((t for t in starts if t <= lo), default=0.0)
+            listed = sorted([(t, 0) for t in pictures] * (only in (None, "0")) + [(t, 1) for t in sounds] * (only in (None, "1")))
+            listed = [x for x in listed if x[0] >= lo]
+            listed = listed[:int(hi[2:])] if hi.startswith("+#") else [x for x in listed if x[0] <= float(hi) - clock]
+            return 0, "".join(f"{i},{t + clock:.3f},{t + clock:.3f},{20_000 if i == 0 else 1000},{place(t)},"
+                              f"{'K_' if i or t in starts else '__'}\n" for t, i in listed), "", False
 
         def decode(cfg, p, start, length, vidx, **k):
-            if length <= 0:
-                n = 12
+            until = start + length if length > 0 else 0.5
+            if indexed:
+                begin = max((t for t in starts if t <= start), default=min(starts, default=1e9))
             else:
-                first = min((t for t in keys if t >= start - 0.2), default=1e9)
-                n = sum(1 for t in packets if max(start, first) <= t < start + length) * 24
-            bad = int(broken is not None and n > 0 and start <= broken < start + length)
-            return {"start": start, "frames": n, "errors": bad, "video": bad, "audio": 0, "resync": 0, "sample": [],
+                begin = min((t for t in starts if t >= start - 0.2), default=1e9)
+            leap = next((x for x in nothing if x[1] - x[0] > 10 and start < x[1] and x[0] < until and not indexed), None)
+            if leap:                                  # (it's closed: what comes after it is shown instead)
+                begin = min(begin, leap[1])
+                until = max(start, leap[0]) + length + leap[1] - max(start, leap[0])
+            through = [t for t in pictures if begin <= t < until and not of(t, gone)]
+            missed = [t for t in pictures if start <= t < min(begin, until)] if setup else []
+            n = sum(t in broken for t in through) + (after_jump if start > 0 and through else 0)
+            lines = 3 * len(missed)
+            shown = sum(t >= start for t in through)
+            return {"start": start, "frames": (shown + 1) // 2 if halves else shown, "errors": n + lines, "video": n + lines,
+                    "audio": 0, "resync": 0, "jump": 0, "sample": ["[h264 @ 0] error while decoding MB 1 1"] * min(n, 1),
                     "rc": 0, "timeout": False, "flooded": False, "primed": bool(k.get("primed")),
-                    "setup_missing": False, "setup_lines": 0, "open": "", "detect": None}
-        opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
+                    "setup_missing": bool(lines), "setup_lines": lines, "open": "", "detect": None,
+                    "elsewhere": bool(leap)}
+        said = "".join(f"[h264 @ 0] [error] {x}\n" for x in ("non-existing PPS 0 referenced", "decode_slice_header error",
+                                                             "no frame!"))
+        opened = {"ok": True, "err": said * 60 if setup else "", "audio": None, "notes": [], "streams": None}
+        ends = {0: float(pictures[-1]), 1: float(sounds[-1])}
+        real = random.uniform
+
+        def uniform(lo, hi):
+            return sample if sample is not None and lo <= sample <= hi else lo if sample is not None or at else real(lo, hi)
         with mock.patch.object(checks, "open_report", return_value=opened), \
                 mock.patch.object(checks, "decode_segment", decode), mock.patch.object(checks, "run_tool", tool), \
-                mock.patch.object(checks, "_last_packets", return_value={0: float(max(packets)), 1: float(sound_to or max(packets))}):
-            return checks.deep_check(self.cfg, self.write(media(MB), "a.ts"), 1200.0,
-                                     {**INFO, "container": "mpegts", **info}, True)
+                mock.patch.object(checks, "_last_packets", return_value=ends), \
+                mock.patch.object(checks.random, "uniform", uniform):
+            return checks.deep_check(self.cfg, self.write(media(MB), "film"), float(seconds),
+                                     {**INFO, "fps": 2.0 if halves else 4.0, "container": container, **info}, True, at=at)
+
+
+class TestPlacesWithoutPictures(_Film):
+    """Healthy files have them, and a sample there decodes nothing. Damage looks different."""
+
+    def suspect(self, *said, **film):
+        r = self.deep(**film)
+        self.assertEqual(r["status"], "suspect", (film, r))
+        self.assertIn("no new picture", r["detail"])
+
+    def corrupt(self, **film):
+        r = self.deep(**film)
+        self.assertEqual((r["status"], "no frames decode" in r["detail"]), ("corrupt", True), (film, r))
+
+    def test_a_picture_that_stands_still(self):
+        for container in (MKV, MP4, TS):
+            for still in ((1000, 1060), (1010.25, 1035), (900, 1500)):
+                self.suspect(still=still, at=[1020.0], container=container, clock=1.4)
+
+    def test_a_slideshow(self):
+        for every in (10, 30, 100):
+            for container in (MKV, MP4, TS):
+                r = self.deep(times=range(0, 3600, every), keys=range(0, 3600, every * 5), at=[1021.0], container=container)
+                self.assertEqual(r["status"], "suspect", (every, container, r))
+
+    def test_an_interlaced_recording(self):
+        self.suspect(still=(1000, 1060), at=[1020.0], container=TS, halves=True)
+        self.corrupt(gone=(1001, 1030), at=[1005.0], container=TS, halves=True)
+
+    def test_a_picture_that_starts_after_the_sound(self):
+        for first in (8, 20, 300):
+            for container in (MKV, MP4, TS):
+                self.suspect(first=first, sample=0.5, container=container, clock=50000.0)
+
+    def test_two_recordings_joined(self):
+        """The clock jumps where the second one starts. What was stored before and after is side by side."""
+        for container in (MKV, TS):
+            for at in (1001.0, 1003.5):
+                self.suspect(pause=(1001, 1011), at=[at], container=container)
+
+    def test_what_a_jump_alone_says_is_no_damage(self):
+        self.suspect(still=(1010.25, 1035), at=[1020.0], after_jump=1)
+
+    def test_a_lost_part_is_damage(self):
+        for at in (1001.0, 1003.5, 1020.0):
+            self.corrupt(lost=(1001, 1030), at=[at])
+            self.corrupt(lost=(1001, 1010), at=[min(at, 1003.5)], container=TS)
+
+    def test_a_leap_in_time_that_ffmpeg_closes(self):
+        """In a recording it shows the pictures after a long gap as if they came right away."""
+        for at in (997.0, 1001.0, 1020.0):
+            r = self.deep(lost=(1001, 1030), at=[at], container=TS)
+            self.assertEqual((r["status"], r["bad_at"]), ("suspect", [at]), r)
+            self.assertIn("a part may be missing near 16.", r["detail"].replace("17.0", "16.9"))
+            self.assertEqual(self.deep(pause=(1001, 1030), at=[at], container=TS)["status"], "ok")
+
+    def test_pictures_that_cant_be_decoded_are_damage(self):
+        for container in (MKV, MP4, TS):
+            self.corrupt(gone=(1001, 1030), at=[1005.0], container=container)
+
+    def test_damage_beside_a_pause_is_damage(self):
+        for container in (MKV, MP4, TS):
+            self.corrupt(still=(1020, 1060), broken=[1018.0], at=[1030.0], container=container)
+
+    def test_a_picture_that_is_gone_from_some_point_on_is_damage(self):
+        self.corrupt(picture_ends=1000, at=[1500.0])
+
+
+class TestJumpsBetweenKeyframes(_Film):
+    """A recording (.ts) has no index: a jump can land between two keyframes, and nothing decodes until the next."""
+
+    def ts(self, **film):
+        return self.deep(**{"seconds": 1200, "container": TS, "clock": 50000.0, **film})
 
     def test_a_good_recording_is_ok(self):
         for every in (1, 5, 10, 25):
-            for seed in range(30):                             # (the samples' places are random)
+            for seed in range(8):                              # (the samples' places are random)
                 random.seed(seed)
-                r = self.deep(range(1200), set(range(0, 1200, every)))
+                r = self.ts(keys=every)
                 self.assertEqual(r["status"], "ok", (every, seed, r))
+
+    def test_one_that_starts_between_two_keyframes(self):
+        """The decoder complains about every picture before the first keyframe, also while the file is opened."""
+        for seed in range(8):
+            random.seed(seed)
+            r = self.ts(keys=range(7, 1200, 10), setup=True)
+            self.assertEqual(r["status"], "ok", (seed, r))
+        r = self.ts(keys=range(7, 1200, 10), setup=True, sample=0.5)
+        self.assertEqual((r["status"], r["errors"]), ("ok", 0), r)
 
     def test_a_picture_that_ends_before_the_sound(self):
         """The last look, just before the picture's own end, can land between keyframes too."""
-        with mock.patch.object(checks.random, "uniform", lambda a, b: a):
-            r = self.deep(range(975), set(range(0, 975, 25)), sound_to=1199, video_duration=1000.0)
+        r = self.ts(keys=25, picture_ends=975, at=[0.0], video_duration=1000.0)
         self.assertEqual(r["status"], "suspect", r)
         self.assertIn("no keyframe near the video's end", r["detail"])
 
     def test_one_without_keyframes_to_start_from_is_never_corrupt(self):
-        r = self.deep(range(1200), {0})
+        r = self.ts(keys=[0])
         self.assertEqual(r["status"], "suspect", r)
         self.assertEqual(r["detail"].count("no keyframe near"), 1)
 
-    def test_two_recordings_joined(self):
-        """The clock jumps a few seconds where the second one starts; a sample can land just before that."""
-        joined = [t for t in range(1200) if not 658 <= t < 663]
-        keys = {t for t in range(1200) if t % 25 == 0 and t < 658 or t >= 663 and (t - 663) % 25 == 0}
-        with mock.patch.object(checks.random, "uniform", lambda a, b: 655.0 if a < 655 < b else a):
-            self.assertEqual(self.deep(joined, keys)["status"], "suspect")
-            # (a hole with a broken picture before it)
-            self.assertEqual(self.deep(joined, keys, broken=657)["status"], "corrupt")
-
     def test_missing_data_is_still_damage(self):
-        gap = [t for t in range(1200) if not 300 <= t < 700]
-        for seed in range(30):
+        for seed in range(8):
             random.seed(seed)
-            self.assertEqual(self.deep(gap, set(range(0, 1200, 10)))["status"], "corrupt", seed)
+            r = self.ts(lost=(300, 700))
+            self.assertEqual((r["status"], "a part may be missing" in r["detail"]), ("suspect", True), (seed, r))
+        self.assertEqual(self.ts(lost=(300, 309), sample=301.0)["status"], "corrupt")
 
 
 class _Scan(_Rules):

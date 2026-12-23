@@ -141,7 +141,7 @@ class TestAFileThatCantBeReadIsNotDamaged(unittest.TestCase):
             return {**base, "start": start, **seg}
         with mock.patch.object(checks, "open_report", return_value=opened), \
                 mock.patch.object(checks, "decode_segment", decode), \
-                mock.patch.object(checks, "_stands_still", return_value=False), \
+                mock.patch.object(checks, "_nothing_lost", return_value=False), \
                 mock.patch.object(checks, "_last_packets", return_value={0: 1200.0}):
             return checks.deep_check(self.cfg, path, 1200.0, dict(INFO), True)
 

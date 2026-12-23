@@ -15,8 +15,8 @@
   as *Restored by you*.
 - Zeros in a file only count as damage where the picture is broken or missing, not where a program left room free.
   Files called damaged for zero bytes are looked at again, and stay marked until then.
-- Good `.ts` recordings with keyframes far apart or joined from several, some H.264 films, and videos whose picture
-  stands still for a while, are no longer called corrupt.
+- Good recordings that are joined, start between two keyframes or have keyframes far apart, some H.264 and HEVC films,
+  and videos whose picture starts late or stands still for a while, are no longer called corrupt.
 - What a full read of a file found stays until it's read again. Before, **Check again** could turn a damaged file OK.
 - Before a file is replaced, its damage is checked again where it was found.
 - **Stop now** also ends the check made right before a replacement, and leaves that file where it is.

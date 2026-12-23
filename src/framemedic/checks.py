@@ -22,6 +22,7 @@ import random
 import re
 import threading
 import time
+from typing import NamedTuple
 
 from . import layout, paths, proc
 from .proc import run_tool
@@ -86,12 +87,18 @@ RESYNC = re.compile(r"^\[mp[123](?:float|adu\w*)? @ [^\]]*\] Header missing")
 # a transport stream's reader looking for the next packet: said for every stretch of zeros it passes, also after the
 # recording's last picture. What's missing shows in the pictures themselves, or in their absence
 LOST_SYNC = re.compile(r"^\[mpegts @ [^\]]*\] max resync size reached")
-# H.264 right after a jump: a picture's instructions refer to pictures from before the jump (measured on a real
-# Blu-ray remux: 0-2 per jump; up to 9 in good files with open GOPs and many reference frames). In a sample that jumped,
+# right after a jump, pictures refer to others from before it (measured on a real Blu-ray remux: 0-2 messages per jump;
+# in good files with open GOPs, many reference frames or intra refresh: up to 27). In a sample that jumped,
 # JUMP_VIDEO_ALLOWANCE of them are forgiven, and more can make a file suspect but never corrupt. Counted in full
 # anywhere else (without a jump it means pictures are missing).
-JUMP_VIDEO = re.compile(r"^\[h264 @ [^\]]*\] mmco: unref short failure")
+JUMP_VIDEO = re.compile(r"^\[(?:h264|hevc|mpeg4) @ [^\]]*\] (?:mmco: unref short failure|Missing reference picture, default|"
+                        r"reference picture missing during reorder|co located POCs unavailable|number of reference frames "
+                        r".* exceeds max|Could not find ref with POC|warning: first frame is no keyframe)")
 JUMP_VIDEO_ALLOWANCE = 2
+RUN_UP = 20.0                        # seconds to play before a place, so that nothing said there comes from the jump
+# in a recording ffmpeg closes a leap in time of more than 10 seconds, and when it finds nothing at the place it should
+# jump to, it starts elsewhere: either way the sample shows other pictures than those of its place
+ELSEWHERE = re.compile(r"\bcould not seek to position |\btimestamp discontinuity \([^)]*\): \d")
 # stream tags of DRM-protected media: iTunes FairPlay (drms/drmi/drac) and encrypted MP4 (encv/enca)
 DRM_TAGS = {"drms", "drmi", "drac", "encv", "enca"}
 # boxes that only appear in protected MP4/MOV files (FairPlay sample entries, encrypted sample entries,
@@ -513,22 +520,42 @@ def _clean_elsewhere(cfg, path: str, vidx: int, duration: float, clock: float, t
     return False
 
 
+class _Packet(NamedTuple):
+    time: float                          # when it's shown or heard, by the file's own clock
+    key: bool                            # a keyframe?
+    pos: int | None                      # its place in the file
+    size: int
+    stream: int
+    decode: float                        # when it has to be decoded: where a jump by time finds it in a recording
+
+
 def _packets(cfg, path: str, stream: int | str, interval: str) -> list[tuple[float, bool, int | None]] | None:
     """A stream's packets in a stretch of the file's own clock (ffprobe's read_intervals): (time, keyframe?, place in
     the file), in order. Empty when there's nothing there; None when the file couldn't be read."""
-    cmd = [cfg["general"]["ffprobe"], "-v", "error", "-select_streams", str(stream), "-read_intervals", interval,
-           "-show_entries", "packet=pts_time,dts_time,pos,flags", "-of", "csv=p=0", path]
+    got = _stored(cfg, path, interval, stream)
+    return None if got is None else [(p.time, p.key, p.pos) for p in got]
+
+
+def _stored(cfg, path: str, interval: str, stream: int | str | None = None) -> list[_Packet] | None:
+    """What a stream (None: every stream) has stored in a stretch of the file's own clock; see _packets."""
+    cmd = [cfg["general"]["ffprobe"], "-v", "error", *(["-select_streams", str(stream)] if stream is not None else []),
+           "-read_intervals", interval, "-show_entries", "packet=stream_index,pts_time,dts_time,size,pos,flags",
+           "-of", "csv=p=0", path]
     rc, out, err, to = run_tool(cmd, 120)
     if to or access_problem(err) or (rc != 0 and readable(path)):
         return None
     seen = []
     for line in out.splitlines():
         parts = line.strip().split(",")
-        if len(parts) >= 4:
-            when = next((float(x) for x in parts[:2] if re.fullmatch(r"-?[\d.]+", x)), None)  # (AVI has no pts)
-            if when is not None:
-                seen.append((when, parts[3].startswith("K"), int(parts[2]) if parts[2].isdigit() else None))
-    return sorted(seen, key=lambda p: p[0])
+        if len(parts) >= 6 and parts[0].isdigit():
+            shown, decoded = (float(x) if re.fullmatch(r"-?[\d.]+", x) else None for x in parts[1:3])
+            if shown is None:                        # (AVI has no such times)
+                shown = decoded
+            if shown is not None:
+                size, pos = (int(x) if x.isdigit() else None for x in parts[3:5])
+                seen.append(_Packet(shown, parts[5].startswith("K"), pos, size or 0, int(parts[0]),
+                                    shown if decoded is None else min(shown, decoded)))
+    return sorted(seen, key=lambda p: p.time)
 
 
 def cut_short(cfg: dict, path: str, duration: float, info: dict | None = None) -> dict | None:
@@ -982,13 +1009,13 @@ def tally(err: str, cfg: dict, vcodec: str = "", streams: dict | None = None,
     "resync": how many of the counted audio lines are of the "lost its place" kind (see RESYNC), "jump": how many of
     them a jump into the file can cause (see JUMP_VIDEO)} ("video": the picture and the container; "audio" also holds
     those of a jump and messages that can't be placed, which like sound errors can make a file suspect but never
-    corrupt). Not counted:
+    corrupt). A recording's beginning counts as a jump as well. Not counted:
       * ffmpeg's echo of a decoder's failure right after the decoder said why (one failure, one line)
       * messages about streams FrameMedic doesn't check: subtitles, and pictures (cover art) unless the file's
         video itself is a picture format
       * the ignore patterns, and a transport stream's search for its next packet (see LOST_SYNC)
       * per sample, the first few audio messages (a jump into a file can land in the middle of an audio frame),
-        and in a sample that `jumped`, the first JUMP_VIDEO_ALLOWANCE of H.264's 'mmco: unref short failure'"""
+        and in a sample that `jumped`, the first JUMP_VIDEO_ALLOWANCE of the messages a jump can cause"""
     th = cfg["thresholds"]
     ign = [p.lower() for p in th["ignore_patterns"] if isinstance(p, str) and p]
     forgive = int(th.get("audio_errors_forgiven_per_segment", 2)) if allowance is None else allowance
@@ -1160,6 +1187,7 @@ def _merge_primed(plain: dict, primed: dict) -> dict:
     # frames: never fewer than the plain decode found (a primed decode that stopped early proves nothing)
     return {**primed, "frames": max(primed["frames"], plain["frames"]), "video": v, "audio": a, "errors": v + a,
             "jump": max(primed.get("jump", 0), plain.get("jump", 0)),
+            "elsewhere": bool(primed.get("elsewhere") or plain.get("elsewhere")),
             "sample": sample, "flooded": bool(primed.get("flooded") or plain.get("flooded")),
             "detect": primed.get("detect") or plain.get("detect"), "primed": True}
 
@@ -1197,42 +1225,81 @@ def _next_keyframe(cfg, path: str, vidx: int, start: float, clock: float, left: 
     return False if before - lo > min(KEYFRAME_SECONDS, left) - 2 else None
 
 
-def _plays_up_to_a_jump(cfg, path: str, vidx: int, start: float, clock: float, dec) -> bool:
-    """A sample that shows nothing because the clock jumps before the next keyframe, as where two recordings are joined:
-    do the pictures up to that jump decode without errors from the keyframe before? (A stretch cut out without a trace
-    looks the same, so this is never more than a reason not to call the file corrupt.)"""
-    got = _packets(cfg, path, vidx, f"{start + clock:.3f}%{start + clock + KEYFRAME_SECONDS:.3f}")
-    last = start
-    for t in (t - clock for t, _key, _pos in got or [] if t - clock >= start):
-        if t - last > 1.0:
-            break
-        last = t
-    keys = _keyframes(cfg, path, vidx, start - KEYFRAME_SECONDS, start, clock)
-    if last == start or not keys:
-        return False
-    r = dec(cfg, path, keys[-1], last - keys[-1] + 0.5, vidx)
-    return r["frames"] > 0 and not (r["errors"] or r["timeout"] or r.get("flooded") or r.get("access"))
-
-
-def _stands_still(cfg, path: str, vidx: int, r: dict, length: float, info: dict) -> bool:
-    """A sample (almost) without frames, decoded without errors: does the file just have no more pictures there? Yes when
-    it has some before and after it, all it lists in between were decoded (but one: at the edges the count can be off),
-    and it's an MP4 (its index would list any that are missing) or the sound runs on without a gap."""
-    start = r["start"]
+def _nothing_lost(cfg, path: str, vidx: int, r: dict, length: float, info: dict, duration: float, dec) -> bool | None:
+    """A sample (almost) without frames: does the file just have no new picture there? (It stands still, it starts later
+    than the sound, or two recordings are joined.) Yes when pictures come after it, all the file lists from the keyframe
+    before it up to those decode without errors, and nothing shows that a part in between is missing. (A stretch cut
+    out without a trace looks the same: this is never more than a reason not to call the file corrupt.) None: it
+    couldn't be told, because listing or decoding that part failed or took too long."""
     clock = _start_time(cfg, path)
     if clock is None:
+        return None
+    start, end = r["start"] + clock, r["start"] + length + clock
+    lo, hi = start - KEYFRAME_SECONDS, end + KEYFRAME_SECONDS
+
+    def up_to(t: float) -> list[_Packet] | None:
+        return _stored(cfg, path, f"{lo:.3f}%{t:.3f}" if lo > clock else f"%{t:.3f}")
+    stored = up_to(hi)
+    if stored is not None and not any(p.stream == vidx and p.time >= end for p in stored):
+        later = [t for t, _key, _pos in _packets(cfg, path, vidx, f"{hi:.3f}%+#1000") or [] if t >= end]
+        if not later:
+            return False
+        stored = up_to(later[0] + 1)                 # (a picture can stay for minutes)
+    if stored is None:
+        return None
+    pictures = [p for p in stored if p.stream == vidx]
+    before, keys = [p.time for p in pictures if p.time < start], [p for p in pictures if p.key]
+    after = next((p.time for p in pictures if p.time >= end), None)
+    if after is None:
         return False
-    span = f"{max(0.0, start - KEYFRAME_SECONDS) + clock:.3f}%{start + length + KEYFRAME_SECONDS + clock:.3f}"
-    seen = [t - clock for t, _key, _pos in _packets(cfg, path, vidx, span) or []]
-    between = sum(start <= t < start + length for t in seen)
-    if between > r["frames"] + 1 or not seen or min(seen) > start or max(seen) < start + length:
+    last = before[-1] if before else max(lo, clock)
+    if keys and keys[0].time < start:
+        # What's said right after the jump to the keyframe may come from the jump: only what follows counts. (ffmpeg
+        # reads ahead: that second ends well before the pause, if there's a keyframe early enough)
+        key = max((k for k in keys if k.time <= last - 3), default=keys[0], key=lambda k: k.time)
+        since, cut = max(clock, key.decode - 0.5), min(key.time + 1, max(last, key.time + 0.02))
+        lead = dec(cfg, path, since - clock, cut - since, vidx)
+    elif keys and lo <= clock:                       # the beginning: nothing can be shown before the first keyframe
+        since, cut, after, lead = clock, keys[0].time, max(after, keys[0].time), None
+    else:                                            # the keyframe before is too far away to play up to it
+        return not r["errors"] and sum(start <= p.time < end for p in pictures) <= r["frames"] + 1 and \
+            _side_by_side(path, stored, last, after, duration, info)
+    until = after + 0.5
+    played = dec(cfg, path, since - clock, until - since, vidx)
+    if any(x.get("flooded") for x in (played, lead) if x):
         return False
+    if any(x.get("access") or x["timeout"] for x in (played, lead) if x):
+        return None
+    errors, frames = _said(played) - _said(lead), played["frames"] - (lead["frames"] if lead else 0)
+    # (an interlaced picture can be stored in two halves)
+    return errors <= 0 and frames >= 0.45 * sum(cut <= p.time < until for p in pictures) - 2 and \
+        _side_by_side(path, stored, last, after, duration, info)
+
+
+def _said(r: dict | None) -> int:
+    """How many errors about the picture a decode gave, apart from its setup missing (before the first keyframe)."""
+    return r.get("video", r["errors"]) - r.get("setup_lines", 0) if r else 0
+
+
+def _side_by_side(path: str, stored: list[_Packet], since: float, until: float, duration: float, info: dict) -> bool:
+    """Has the file something stored for every second between these times, or else what comes before and after a pause
+    right next to each other? Then nothing in between was lost. (An MP4's index would list what's missing.)"""
     if "mp4" in (info.get("container") or ""):
         return True
-    sound = [t - clock for t, _key, _pos in _packets(cfg, path, "a:0", span) or []]
-    sound = [t for t in sound if start - 2 <= t <= start + length + 2]
-    return bool(sound) and sound[0] < start and sound[-1] >= start + length and \
-        all(b - a <= 1.0 for a, b in zip(sound, sound[1:]))
+    stored = [p for p in stored if since - 1 <= p.time <= until + 1]
+    if not stored or stored[0].time > since + 1 or stored[-1].time < until - 1:
+        return False
+    try:
+        room = (64 << 10) + os.path.getsize(path) / max(1.0, duration) / 2     # (it isn't all in order of time)
+    except OSError:
+        return False
+    for i, (a, b) in enumerate(zip(stored, stored[1:]), 1):
+        if b.time - a.time > 1.0:
+            ends = [p.pos + p.size for p in stored[:i] if p.pos is not None]
+            starts = [p.pos for p in stored[i:] if p.pos is not None]
+            if not ends or not starts or min(starts) - max(ends) > room:
+                return False
+    return True
 
 
 def _audio_maps(audio) -> list[str]:
@@ -1241,13 +1308,19 @@ def _audio_maps(audio) -> list[str]:
     return [x for i in audio for x in ("-map", f"0:{i}")]
 
 
+def _jump(start: float) -> list[str]:
+    """ffmpeg's options to start at a place. None at the very beginning: in some AVIs a jump to 0 fails."""
+    return ["-ss", f"{start:.2f}"] if start >= 0.005 else []
+
+
 def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0, hw=True, vcodec="",
-                   audio=None, streams=None, known_open=None) -> dict:
+                   audio=None, streams=None, known_open=None, jumped=None) -> dict:
     """Decode `length` seconds from `start` (the video stream `vidx` and the audio: all of it, or the stream
     indexes in `audio`). Counts the errors said while decoding, not those said while opening the file
     (returned as "open"). `known_open`: the messages (see _counts) of opening the file without a jump; whatever
     else comes before ffmpeg's listing (met while jumping in, say a damaged stretch) counts with the sample.
-    With an empty `known_open` nothing is left out; with None, everything before the listing is."""
+    With an empty `known_open` nothing is left out; with None, everything before the listing is.
+    `jumped`: can what it says come from a jump (see tally)? None: unless it starts at the beginning."""
     c = cfg["checks"]
     cc = cfg.get("content", {})
     hw_used = bool(c.get("hwaccel") and hw)
@@ -1273,7 +1346,7 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
                 f"file {e}\ninpoint {a:.2f}\noutpoint {b:.2f}\n" for a, b in entries))
         inp = ["-f", "concat", "-safe", "0", "-i", lst]
     else:
-        inp = ["-ss", f"{start:.2f}", "-i", path, "-t", f"{length:.2f}"]
+        inp = [*_jump(start), "-i", path, "-t", f"{length:.2f}"]
     filters = []
     if detect:
         vf = [f for k, f in (("detect_black", "blackdetect=d=1:pix_th=0.10"),
@@ -1298,7 +1371,7 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
         frames = int(m.group(1))
     if hw_used and (to or rc != 0 or any(p in err.lower() for p in HW_FAILURES)):     # any GPU failure: CPU decides
         return decode_segment(cfg, path, start, length, vidx, primed, primer_frames, hw=False, vcodec=vcodec,
-                              audio=audio, streams=streams, known_open=known_open)
+                              audio=audio, streams=streams, known_open=known_open, jumped=jumped)
     if (rc != 0 and frames == 0 and (access_problem(err) or readable(path))) or (primed and access_problem(err)):
         # (a primed decode opens the file again part-way: a read error there can end it with exit code 0)
         return {"start": start, "frames": 0, "errors": 0, "sample": [], "rc": rc, "timeout": to, "detect": None,
@@ -1320,13 +1393,14 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
     elif primed and opening:
         # the concat list opens the file again for the sample: what it says then was said while opening too
         decoding = without(decoding, _counts(error_lines(opening)))
-    t = tally(decoding, cfg, vcodec, streams, jumped=start > 0 or primed)
+    t = tally(decoding, cfg, vcodec, streams, jumped=start > 0 or primed if jumped is None else jumped)
     elines = error_lines(decoding)
     return {"start": start, "frames": frames, "errors": len(t["kept"]), "video": len(t["video"]),
             "audio": len(t["audio"]), "resync": t["resync"], "jump": t["jump"], "primed": primed,
             "sample": (t["video"] + t["audio"])[:3], "rc": rc,
             "timeout": to and not flooded,
             "flooded": flooded,
+            "elsewhere": bool(ELSEWHERE.search(err)),
             "setup_missing": any(SETUP_MISSING.search(ln) for ln in elines), "open": opening,
             "setup_lines": sum(1 for ln in t["video"] if SETUP_MISSING.search(ln) or SETUP_CONSEQUENCE.search(ln))
             if any(SETUP_MISSING.search(ln) for ln in elines) else 0,
@@ -1428,7 +1502,9 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
 
     def dec(*a, **kw):
         k = {} if whole and not kw.get("primed") else known_open
-        return decode_segment(*a, hw=hw, vcodec=vcodec, audio=audio, streams=streams, known_open=k, **kw)
+        # (a recording can begin in the middle of things, as after a jump)
+        return decode_segment(*a, hw=hw, vcodec=vcodec, audio=audio, streams=streams, known_open=k,
+                              jumped=None if whole else True, **kw)
 
     results = [(dec(cfg, path, s, ln, vidx), ln, is_tail) for s, ln, is_tail in segs]
     blocked = next((r["access"] for r, _, _ in results if r.get("access")), None)
@@ -1442,18 +1518,24 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
         for i in sorted(range(len(results)), key=lambda i: results[i][0]["frames"]):
             r, length, is_tail = results[i]
             left = min(length, max(0.0, duration - r["start"]))
-            if r["timeout"] or r.get("flooded") or left <= 0 or r["frames"] >= max(1.0, 0.75 * most * left):
+            if r["timeout"] or r.get("flooded") or left <= 0 or \
+                    (r["frames"] >= max(1.0, 0.75 * most * left) and not r.get("setup_missing")):
                 continue
             if clock is None:
                 clock = _start_time(cfg, path)
                 if clock is None:
                     break
             key = _next_keyframe(cfg, path, vidx, r["start"], clock, duration - r["start"])
-            if key is False or (key is None and not is_tail and r["frames"] == 0 and not r["errors"] and
-                                _plays_up_to_a_jump(cfg, path, vidx, r["start"], clock, dec)):
+            if key is False:
                 no_start.append(r["start"])
             elif key is not None and key > r["start"] + 0.1 and key < duration - 1:
-                results[i] = (_merge_primed(r, dec(cfg, path, key, length, vidx)), length, is_tail)
+                k = dec(cfg, path, key, length, vidx)
+                if k["frames"] >= max(1.0, 0.75 * most * min(length, duration - key)):
+                    # (it plays from there, so its setup was missing only before that keyframe)
+                    n = k.get("setup_lines", 0)
+                    k = {**k, "errors": k["errors"] - n, "video": k.get("video", k["errors"]) - n, "setup_lines": 0,
+                         "setup_missing": False}
+                results[i] = (_merge_primed(r, k), length, is_tail)
                 if key + length <= duration:
                     most = max(most, results[i][0]["frames"] / length)
         blocked = next((r["access"] for r, _, _ in results if r.get("access")), None)
@@ -1517,22 +1599,32 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
     if blocked:                       # it became unreadable during the retries: try again another time
         return _unread(blocked)
     # what was said while opening the file is the same for every sample: it counts once (for a file decoded
-    # whole, within that decode)
-    once = tally(opened["err"] if opened["ok"] and not whole else "", cfg, vcodec, streams)
+    # whole, within that decode). Not what a recording says before its first keyframe: without its setup nothing
+    # would decode in the samples either
+    said = error_lines(opened["err"]) if opened["ok"] and not whole else []
+    if any(SETUP_MISSING.search(ln) for ln in said):
+        said = [ln for ln in said if not (SETUP_MISSING.search(ln) or SETUP_CONSEQUENCE.search(ln))]
+    once = tally("\n".join(said), cfg, vcodec, streams, jumped=True)
     # Errors add up over this check's own samples, which are taken at random. The places looked at again were kept for
     # their errors: in the same sum, a few errors here and there would come to more with every check, until a good file
     # was called corrupt. So what each of those shows counts by itself.
-    own = [{"errors": len(once["kept"]), "video": len(once["video"]), "sample": once["kept"][:3]}]
+    own = [{"errors": len(once["kept"]), "video": len(once["video"]), "jump": once["jump"], "sample": once["kept"][:3]}]
     own += [r for i, (r, _, _) in enumerate(results) if i not in again]
     nowhere = [r["start"] for r, length, _t in results if r["start"] in no_start and
                r["frames"] < expected_frames(r["start"], length) * th["min_frame_ratio"]]
-    still = [r["start"] for r, length, is_tail in results if not is_tail and not whole and not r["errors"] and
-             not r["timeout"] and not r.get("flooded") and r["start"] not in nowhere and dead(r, length) and
-             _stands_still(cfg, path, vidx, r, length, info)]
+    still: list[float] = []
+    for r, length, is_tail in results:
+        if dead(r, length) and not (is_tail or whole or r["timeout"] or r.get("flooded") or r["start"] in nowhere):
+            if _nothing_lost(cfg, path, vidx, r, length, info, container_duration, dec) is False:
+                break                                # (one place that's surely damaged is enough)
+            still.append(r["start"])
+    leaps = [r["start"] for r, length, is_tail in results if not is_tail and not whole and r.get("elsewhere") and
+             "mpeg" in (info.get("container") or "") and not dead(r, length) and
+             _nothing_lost(cfg, path, vidx, r, length, info, container_duration, dec) is False]
     problems, hard = ([cut["detail"]] if cut and cut["status"] == "suspect" else []), []
     bad = [(dead(r, length) and r["start"] not in nowhere + still, r["errors"], round(r["start"], 2))
            for r, length, is_tail in results if not whole and not is_tail and (
-               r["errors"] or r["timeout"] or r.get("flooded") or
+               r["errors"] or r["timeout"] or r.get("flooded") or r["start"] in leaps or
                r["frames"] < expected_frames(r["start"], length) * th["min_frame_ratio"])]
     bad_at = [s for _gone, _n, s in sorted(bad, key=lambda b: (not b[0], -b[1]))[:MAX_BAD_AT]]   # (no picture: first)
     for r, length, is_tail in results:
@@ -1573,7 +1665,8 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
                         _next_keyframe(cfg, path, vidx, r2["start"], clock, lv - r2["start"]) is not None:
                     problems.append(f"no keyframe near the video's end ({lv / 60:.1f}min), so it couldn't be checked "
                                     "there")
-                elif dead(r2, seg) and not r2["errors"] and _stands_still(cfg, path, vidx, r2, seg, info):
+                elif dead(r2, seg) and \
+                        _nothing_lost(cfg, path, vidx, r2, seg, info, container_duration, dec) is not False:
                     still.append(r2["start"])
                 elif dead(r2, seg):
                     hard.append(f"video won't decode near its end ({lv / 60:.1f}min)")
@@ -1592,6 +1685,8 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
     if still:
         problems.append(f"no new picture for a while near {', '.join(f'{s / 60:.1f}' for s in sorted(still))}min (it may "
                         "just stand still)")
+    if leaps:
+        problems.append(f"a part may be missing near {', '.join(f'{s / 60:.1f}' for s in sorted(leaps))}min")
     problems += content_problems(cfg, [x for i, x in enumerate(results) if i not in again])
     err = max((_errors_of(g, th) for g in [own] + [[results[i][0]] for i in again]),
               key=lambda e: (e["level"], e["errors"]))
