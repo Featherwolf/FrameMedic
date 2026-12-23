@@ -1102,7 +1102,7 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     known = r["verdict_before"] in ((v,) if v == "corrupt" else (v, "corrupt")) and (
                         r["queued"] == "rechecking" or (r["hash_again"] and r["hash_status"] in ("corrupt", "suspect")))
                     # (a failure is news once, not each time it's tried again)
-                    failed = v == "suspect" and res["status"] == "error" and not (
+                    failed = res["status"] == "error" and not (
                         r["hash_error"] if task in ("hash", "verify") else r[task + "_status"] == "error")
                     if known:
                         if res["status"] == v == "corrupt":
@@ -1110,13 +1110,14 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                                         res.get("detail", ""))
                         elif failed and task in ("probe", "deep"):
                             log.warning("the re-check failed [%s] %s: %s", task, r["path"], res.get("detail", ""))
-                    elif standing and ((res["status"] != v and not failed) or r["path"] in stats["new_" + v]):
+                    elif standing and (r["path"] in stats["new_" + v] or (
+                            res["status"] != v and not (failed and v == "suspect"))):
                         pass
                     elif (v != before or standing) and v in ("corrupt", "suspect"):
                         stats["new_" + v].append(r["path"])
                         found_new = True
-                        why = res.get("detail") if res["status"] != "ok" else ""
-                        if not why:                     # (something else is odd about it: a media server, its length)
+                        why = res.get("detail") if res["status"] in ((v, "error") if v == "suspect" else (v,)) else ""
+                        if not why:                     # (something else made it so: a media server, your mark)
                             from . import reports
                             why = reports.problem_text(con.execute("SELECT * FROM files WHERE pkey=?", (k,)).fetchone())
                         log.warning("%s [%s] %s: %s", v.upper(), task, r["path"], why)

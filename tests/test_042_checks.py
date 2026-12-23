@@ -1366,13 +1366,16 @@ class TestKnownBefore(_Scan):
                 self.assertEqual(len(self.scan()["new_suspect"]), new, night)
 
     def test_a_recheck_that_fails_is_said(self):
-        self.put(media(3 * MB))
-        self.again(verdict="corrupt", deep_status="corrupt", queued=None, hash=None)
-        with mock.patch.object(checks, "deep_check", lambda *a: {"status": "error", "detail": "it failed", "errors": 0}), \
-                self.assertLogs(engine.log, "INFO") as logs:
-            stats = self.scan()
-        self.assertEqual((stats["new_suspect"], stats["new_corrupt"]), ([], []))
-        self.assertEqual(len([m for m in logs.output if "it failed" in m]), 1, logs.output)
+        """Whichever check had found the damage."""
+        for found in ("deep_status", "hash_status"):
+            self.put(media(3 * MB))
+            self.again(**{"verdict": "corrupt", "deep_status": "ok", found: "corrupt", "queued": None, "hash": None})
+            with mock.patch.object(checks, "deep_check", lambda *a: {"status": "error", "detail": "it failed", "errors": 0}), \
+                    self.assertLogs(engine.log, "INFO") as logs:
+                stats = self.scan()
+            self.assertEqual((stats["new_suspect"], stats["new_corrupt"]), ([], []))
+            self.assertEqual(len([m for m in logs.output if "it failed" in m]), 1, (found, logs.output))
+            self.con.execute("DELETE FROM files")
 
     def test_the_log_gives_the_reason(self):
         """Also when it isn't the check that just ran."""
@@ -1382,6 +1385,18 @@ class TestKnownBefore(_Scan):
         with self.assertLogs(engine.log, "INFO") as logs:
             self.assertEqual(len(self.scan()["new_suspect"]), 1)
         self.assertTrue([m for m in logs.output if "SUSPECT" in m and "Plex could not read it" in m], logs.output)
+
+    def test_the_log_says_that_you_marked_it(self):
+        """A lesser finding isn't what makes such a file corrupt."""
+        self.put(media(3 * MB))
+        self.con.execute("UPDATE files SET user_override='replace'")
+        self.con.commit()
+        no_sound = {"status": "suspect", "detail": "no audio stream", "duration": 1200.0, "info": {}}
+        with mock.patch.object(checks, "probe", lambda *a: dict(no_sound)), self.assertLogs(engine.log, "INFO") as logs:
+            self.scan()
+        said = [m for m in logs.output if ":CORRUPT [probe]" in m]
+        self.assertEqual(len(said), 1, logs.output)
+        self.assertIn("no audio stream; marked for replacement by you", said[0])
 
     def test_a_scan_cut_short_before_a_waiting_finding_was_read(self):
         """Found on another PC, and still to be read here: it doesn't count for the brake yet."""
