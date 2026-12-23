@@ -19,6 +19,8 @@
 - Zeros in a file only count as damage where the picture is really broken, and room a program left free inside an
   MKV, MP4 or AVI no longer counts at all. Files called damaged for zero bytes are looked at again, and stay marked
   until that's done.
+- A video whose picture stands still for a while, such as a slideshow, is no longer called corrupt for having no
+  frames there.
 - What a full read of a file found stays until the file is read again. Before, **Check again** could turn a damaged
   file OK, for example with *Re-verify checksums* set to 0.
 - Damage is checked again where it was found before a file is replaced. If only reading the whole file showed it, the

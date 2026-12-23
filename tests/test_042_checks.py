@@ -411,6 +411,49 @@ class TestWhereThePictureIsBroken(_Files):
             self.assertIsNone(checks.picture_broken_at(self.cfg, "x.mkv", 1200.0, INFO, [5]))
 
 
+class TestAPictureThatStandsStill(_Files):
+    """Healthy files with a new picture only every now and then: a sample between two has none."""
+
+    def deep(self, sound_gone=(), container="matroska,webm", errors=0, shown=0, pictures=()):
+        """shown: the frames a sample there decodes; pictures: when the file has one there."""
+        opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
+
+        def decode(cfg, p, start, length, vidx, **k):
+            still = 1000 <= start < 1060
+            return {"start": start, "frames": shown if still else int(24 * length), "errors": errors * still,
+                    "video": errors * still, "audio": 0, "resync": 0, "sample": [], "rc": 0, "timeout": False,
+                    "flooded": False, "primed": False, "setup_missing": False, "setup_lines": 0, "open": "", "detect": None}
+
+        def packets(cfg, path, stream, interval):
+            a, b = (float(x) for x in interval.split("%"))
+            sound = str(stream).startswith("a")
+            return [(float(t), True, t * 1000) for t in range(int(a), int(b) + 1)
+                    if (t not in sound_gone if sound else not 1000 < t < 1060 or t in pictures)]
+        with mock.patch.object(checks, "open_report", return_value=opened), \
+                mock.patch.object(checks, "decode_segment", decode), mock.patch.object(checks, "_packets", packets), \
+                mock.patch.object(checks, "_start_time", return_value=0.0), \
+                mock.patch.object(checks.random, "uniform", lambda a, b: a):
+            return checks.deep_check(self.cfg, self.write(media(MB)), 3600.0, {**INFO, "container": container}, True,
+                                     at=[1020.0])
+
+    def test_it_is_not_corrupt(self):
+        r = self.deep()
+        self.assertEqual(r["status"], "suspect", r)
+        self.assertIn("no new picture", r["detail"])
+        self.assertEqual(self.deep(range(1000, 1060), "mov,mp4,m4a,3gp,3g2,mj2")["status"], "suspect")   # (its index says so)
+
+    def test_a_slideshow(self):
+        """One picture in the sample; at its edge ffmpeg may not count it."""
+        self.assertEqual(self.deep(shown=1, pictures=[1022])["status"], "suspect")
+        self.assertEqual(self.deep(shown=0, pictures=[1022])["status"], "suspect")
+        self.assertEqual(self.deep(shown=0, pictures=[1022, 1023])["status"], "corrupt")
+        self.assertEqual(self.deep(shown=1, pictures=range(1000, 1060))["status"], "corrupt")
+
+    def test_a_real_gap_still_is(self):
+        self.assertEqual(self.deep(sound_gone=range(1022, 1026))["status"], "corrupt")   # (the sound is gone as well)
+        self.assertEqual(self.deep(errors=1)["status"], "corrupt")
+
+
 class TestJumpsBetweenKeyframes(_Files):
     """A recording (.ts) has no index: a jump can land between two keyframes, and nothing decodes until the next."""
 

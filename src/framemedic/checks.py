@@ -1074,6 +1074,27 @@ def _next_keyframe(cfg, path: str, vidx: int, start: float, clock: float, left: 
     return False if before - lo > min(KEYFRAME_SECONDS, left) - 2 else None
 
 
+def _stands_still(cfg, path: str, vidx: int, r: dict, length: float, info: dict) -> bool:
+    """A sample (almost) without frames, decoded without errors: does the file just have no more pictures there? Yes when
+    it has some before and after it, all it lists in between were decoded (but one: at the edges the count can be off),
+    and it's an MP4 (its index would list any that are missing) or the sound runs on without a gap."""
+    start = r["start"]
+    clock = _start_time(cfg, path)
+    if clock is None:
+        return False
+    span = f"{max(0.0, start - KEYFRAME_SECONDS) + clock:.3f}%{start + length + KEYFRAME_SECONDS + clock:.3f}"
+    seen = [t - clock for t, _key, _pos in _packets(cfg, path, vidx, span) or []]
+    between = sum(start <= t < start + length for t in seen)
+    if between > r["frames"] + 1 or not seen or min(seen) > start or max(seen) < start + length:
+        return False
+    if "mp4" in (info.get("container") or ""):
+        return True
+    sound = [t - clock for t, _key, _pos in _packets(cfg, path, "a:0", span) or []]
+    sound = [t for t in sound if start - 2 <= t <= start + length + 2]
+    return bool(sound) and sound[0] < start and sound[-1] >= start + length and \
+        all(b - a <= 1.0 for a, b in zip(sound, sound[1:]))
+
+
 def _audio_maps(audio) -> list[str]:
     if audio is None:
         return ["-map", "0:a?"]
@@ -1343,6 +1364,9 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
     samples = once["kept"] + [s for r, _, _ in results for s in r["sample"]]
     nowhere = [r["start"] for r, length, _t in results if r["start"] in no_start and
                r["frames"] < expected_frames(r["start"], length) * th["min_frame_ratio"]]
+    still = [r["start"] for r, length, is_tail in results if not is_tail and not whole and not r["errors"] and
+             not r["timeout"] and not r.get("flooded") and r["start"] not in nowhere and dead(r, length) and
+             _stands_still(cfg, path, vidx, r, length, info)]
     problems, hard = ([cut["detail"]] if cut and cut["status"] == "suspect" else []), []
     bad = [(r["errors"], round(r["start"], 2)) for r, length, is_tail in results if not whole and not is_tail and (
         r["errors"] or r["timeout"] or r.get("flooded") or
@@ -1358,7 +1382,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
             # frame count is cut short too, so it says nothing about frames either
             problems.append(f"ffmpeg kept reporting errors at {where}")
             continue
-        if r["start"] in nowhere:
+        if r["start"] in nowhere or r["start"] in still:
             continue
         expected = expected_frames(r["start"], length)
         if is_tail and r["frames"] < expected * th["min_frame_ratio"]:
@@ -1386,6 +1410,8 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
                         _next_keyframe(cfg, path, vidx, r2["start"], clock, lv - r2["start"]) is not None:
                     problems.append(f"no keyframe near the video's end ({lv / 60:.1f}min), so it couldn't be checked "
                                     "there")
+                elif dead(r2, seg) and not r2["errors"] and _stands_still(cfg, path, vidx, r2, seg, info):
+                    still.append(r2["start"])
                 elif dead(r2, seg):
                     hard.append(f"video won't decode near its end ({lv / 60:.1f}min)")
                 elif r2["frames"] < expected_frames(r2["start"], seg) * th["min_frame_ratio"]:
@@ -1402,6 +1428,9 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
     if nowhere:
         problems.append(f"no keyframe near {', '.join(f'{s / 60:.1f}' for s in sorted(nowhere))}min, so it couldn't be "
                         "checked there")
+    if still:
+        problems.append(f"no new picture for a while near {', '.join(f'{s / 60:.1f}' for s in sorted(still))}min (it may "
+                        "just stand still)")
     problems += content_problems(cfg, results)
     total_err = vid_err + aud_err
     audio_only = total_err and not vid_err
