@@ -13,6 +13,7 @@ Hard-won details (each fixed a real false positive):
 """
 from __future__ import annotations
 
+import bisect
 import ctypes
 import hashlib
 import json
@@ -443,11 +444,16 @@ def picture_broken_at(cfg: dict, path: str, duration: float, info: dict | None, 
     clean = sure = False                 # clean: does the file decode without errors away from these places?
     found: list[float] = []
     until = time.monotonic() + limit
+    # (an AVI's pictures have no times: that none are missing there can only be told by its index)
+    told = "avi" not in (info.get("container") or "").split(",")
     try:
-        at = layout.unwritten_from(path)
+        gone = layout.unwritten_from(path) is not None
+        if not told:
+            empty_there = layout.listed_but_empty(path, places)
+            gone, told = gone or bool(empty_there), empty_there is not None
     except OSError:
-        at = None
-    if at is not None:                   # (nothing is said of the other places: they may be missing as well)
+        gone = False
+    if gone:                             # (nothing is said of the other places: they may be missing as well)
         return True
     try:
         clock = _start_time(cfg, path)
@@ -468,7 +474,7 @@ def picture_broken_at(cfg: dict, path: str, duration: float, info: dict | None, 
                 bad.append((when, keys[-1], n, at))
                 clean = clean or _clean_elsewhere(cfg, path, vidx, info.get("video_duration") or duration, clock, found,
                                                   errors)
-            elif n == 0 and gap is not None:
+            elif n == 0 and gap is not None and told:
                 plays += 1
             worst = _one_each(bad)
             sure = bool(empty or (clean and (len(worst) > 1 or sum(b[2] for b in worst) >= least)))
@@ -617,9 +623,15 @@ def _in_media(path: str, runs: list[tuple[int, int]], least: int) -> list[tuple[
     if not runs:
         return []
     beside = layout.beside_media(path, max(at + n for at, n in runs))
+    starts = [a for a, _b in beside]
     out = []
     for at, n in runs:
-        left = n - sum(max(0, min(at + n, b) - max(at, a)) for a, b in beside)
+        if proc.ABORT.is_set():
+            raise proc.Aborted()
+        left, i = n, max(0, bisect.bisect_right(starts, at) - 1)
+        while i < len(beside) and starts[i] < at + n:
+            left -= max(0, min(at + n, beside[i][1]) - max(at, starts[i]))
+            i += 1
         if left >= least:
             out.append((at, left))
     return out

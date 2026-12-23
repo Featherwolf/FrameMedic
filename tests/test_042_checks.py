@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
 
-from framemedic import checks, engine, reports, settings, store  # noqa: E402
+from framemedic import checks, engine, layout, reports, settings, store  # noqa: E402
 from framemedic.util import key_of, now  # noqa: E402
 from test_replace_rules import _Rules  # noqa: E402
 
@@ -471,6 +471,101 @@ class TestConfirmingWhereItWasFound(_Files):
             self.assertEqual(checks.confirm_errors(self.cfg, "x.mkv", 3600.0, 0, info=INFO, at=[1000.0]), 40)
             self.assertEqual(checks.confirm_errors(self.cfg, "x.mkv", 3600.0, 0, info=INFO, at=[2000.0]), 0)
         self.assertTrue(all("repeat+error" in c for c in cmds))     # (a repeated message counts each time)
+
+
+def avi_with_index(sizes, gone=(), base="movi", index=True, start=2000, between=b""):
+    """An AVI of picture chunks of these sizes, with zero bytes in place of the ones in `gone`. base: what the index
+    counts its places from. Returns (the file, where each chunk starts)."""
+    body, at, places = b"movi", [], []
+    for i, n in enumerate(sizes):
+        body += between
+        at.append(len(body))
+        chunk = riff(b"00dc" if i % 2 == 0 else b"01wb", media(n, i + 1))
+        body += bytes(len(chunk)) if i in gone else chunk
+    head = 12 + 8 + 4 + start                         # (RIFF, then the header list: see avi)
+    first = head + 8
+    places = [first + a for a in at]
+    idx = b"".join(struct.pack("<4sIII", b"00dc" if i % 2 == 0 else b"01wb", 16, a if base == "movi" else first + a, n)
+                   for i, (a, n) in enumerate(zip(at, sizes)))
+    return riff(b"RIFF", b"AVI " + riff(b"LIST", b"hdrl" + media(start)) + riff(b"LIST", body) +
+                (riff(b"idx1", idx) if index else b"")), places
+
+
+class TestWhatAnAviSaysItHolds(_Files):
+    """An AVI's pictures have no times, so ffmpeg reads past a hole as if nothing was missing there. Its index knows."""
+    SIZES = [40_000, 3_000] * 40
+
+    def look(self, data, *places):
+        return layout.listed_but_empty(self.write(data, "a.avi"), list(places))
+
+    def test_zeros_in_place_of_what_the_index_lists(self):
+        for base in ("movi", "file"):
+            data, at = avi_with_index(self.SIZES, gone=range(20, 45), base=base)
+            self.assertIs(self.look(data, at[20] + 5000), True, base)
+            self.assertIs(self.look(data, at[60] + 10), False, base)              # (the chunks there are all there)
+            self.assertIs(self.look(data, at[60] + 10, at[20] + 5000), True, base)
+
+    def test_zeros_inside_one_picture_prove_nothing(self):
+        data, at = avi_with_index([3_000, 3_000, 400_000] + self.SIZES)
+        data = data[:at[2] + 1000] + bytes(300_000) + data[at[2] + 301_000:]
+        self.assertIs(self.look(data, at[2] + 2000), False)
+
+    def test_when_it_cant_be_told(self):
+        data, at = avi_with_index(self.SIZES, gone=range(20, 45), index=False)
+        self.assertIsNone(self.look(data, at[20] + 5000))
+        whole, at = avi_with_index(self.SIZES, gone=range(20, 45))
+        n = whole.index(b"idx1") + 8
+        for odd in (whole[:n] + bytes(len(whole) - n),                            # (an index of zeros)
+                    whole[:n] + whole[n:][::-1],                                  # (nonsense)
+                    whole[:n] + whole[n + 160:] + whole[n:n + 160]):              # (not in order)
+            self.assertIsNone(self.look(odd, at[20] + 5000))
+        self.assertIsNone(self.look(whole, len(whole) + 5))                       # (past everything it lists)
+        self.assertIsNone(layout.listed_but_empty(self.write(mkv(cluster(media(5000)))), [100]))
+        self.assertIsNone(layout.listed_but_empty(self.write(b"RIFF"), [0]))
+
+    def test_the_checks_go_by_it(self):
+        info = {**INFO, "container": "avi", "video": ["mpeg4 640x480"]}
+        with mock.patch.object(checks, "_start_time", return_value=0.0), \
+                mock.patch.object(checks, "_byte_to_time", return_value=([1.0, 5.0], 8.0)), \
+                mock.patch.object(checks, "_gap_at", return_value=0.0), \
+                mock.patch.object(checks, "decode_segment", return_value={"frames": 100, "errors": 0, "video": 0,
+                                                                          "timeout": False}):
+            for gone, index, want in ((range(20, 45), True, True), ((), True, False), (range(20, 45), False, None)):
+                data, at = avi_with_index(self.SIZES, gone=gone, index=index)
+                p = self.write(data, "a.avi")
+                self.assertIs(checks.picture_broken_at(self.cfg, p, 100.0, info, [at[20] + 5000]), want, (gone, index))
+
+
+class TestALayoutMadeToTakeForever(_Files):
+    def test_neighbours_are_one_part(self):
+        p = self.write(mkv(cluster(media(3000)), *[void(5)] * 500, cluster(media(3000)), void(9000)))
+        size = os.path.getsize(p)
+        got = layout.beside_media(p, size)
+        self.assertEqual(len(got), 2)
+        self.assertEqual(got[-1][1], size)
+
+    def test_a_file_in_too_many_parts_isnt_followed_to_the_end(self):
+        p = self.write(mkv(*[cluster(b"abc"), void(5)] * 60))
+        with mock.patch.object(layout, "MOST_PARTS", 50):
+            self.assertLess(len(layout.beside_media(p, os.path.getsize(p))), 30)
+        self.assertEqual(len(layout.beside_media(p, os.path.getsize(p))), 60)
+
+    def test_stop_ends_it(self):
+        p = self.write(mkv(cluster(media(3000)), void(2 * MB)))
+        with mock.patch.object(checks.layout, "beside_media", return_value=[(0, 10)]):
+            checks.proc.ABORT.set()
+            self.addCleanup(checks.proc.ABORT.clear)
+            with self.assertRaises(checks.proc.Aborted):
+                checks._in_media(p, [(100, MB)], 1)
+
+    def test_only_what_lies_in_a_part_is_left_out(self):
+        rng = random.Random(3)
+        cuts = sorted(rng.sample(range(100_000), 60))
+        parts = list(zip(cuts[::2], cuts[1::2]))
+        runs = [(rng.randrange(100_000), rng.randrange(1, 9000)) for _ in range(300)]
+        want = [(at, n - sum(max(0, min(at + n, b) - max(at, a)) for a, b in parts)) for at, n in runs]
+        with mock.patch.object(checks.layout, "beside_media", return_value=parts):
+            self.assertEqual(checks._in_media("x", runs, 500), [(at, n) for at, n in want if n >= 500])
 
 
 class TestWhereThePictureIsBroken(_Files):

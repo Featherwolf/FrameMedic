@@ -2,6 +2,9 @@
 parts hold picture and sound, and where the file itself says it ends. Anything not recognised is "can't tell"."""
 from __future__ import annotations
 
+import array
+import bisect
+import itertools
 import os
 from collections.abc import Iterator
 
@@ -13,6 +16,7 @@ BESIDE = {0x1C53BB6B, 0x1654AE6B, 0x1549A966, 0x114D9B74, 0x1941A469, 0x1043A770
 BOXES = {b"ftyp", b"styp", b"moov", b"moof", b"mdat", b"free", b"skip", b"wide", b"uuid", b"meta", b"mfra", b"sidx",
          b"ssix", b"pdin", b"prft", b"emsg", b"udta", b"pnot", b"PICT"}
 MAX_PARTS = 500          # when only the end is wanted: a file in more pieces than this isn't followed further
+MOST_PARTS = 200_000     # ... and when more is (a file can be made to take for ever)
 
 
 def _element(fh, pos: int):
@@ -59,6 +63,10 @@ def _riff_parts(fh, size: int) -> Iterator[tuple[bool, int, int]]:
 def _parts(fh, size: int) -> Iterator[tuple[bool, int, int]]:
     """(holds picture and sound?, start, end) of each top-level part in order, as far as they can be followed. The
     end is the one the file states: past the end of the file for a part that's cut off."""
+    yield from itertools.islice(_all_parts(fh, size), MOST_PARTS)
+
+
+def _all_parts(fh, size: int) -> Iterator[tuple[bool, int, int]]:
     fh.seek(0)
     if fh.read(4) == b"RIFF":
         yield from _riff_parts(fh, size)
@@ -114,9 +122,53 @@ def beside_media(path: str, until: int) -> list[tuple[int, int]]:
                 raise proc.Aborted()
             if start >= until:
                 break
-            if not media:
+            if not media and out and out[-1][1] == start:
+                out[-1] = (out[-1][0], end)
+            elif not media:
                 out.append((start, end))
     return out
+
+
+def listed_but_empty(path: str, places: list[int]) -> bool | None:
+    """Does an AVI have zero bytes in place of a picture or sound its index lists, at one of these places or right after
+    it? Each starts with a mark, so that's never room somebody left. (An AVI's pictures have no times: ffmpeg counts
+    them, and reads past a hole as if nothing was missing.) False: what comes next is there after each of them.
+    None: there's no index that says."""
+    with open(path, "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        if fh.read(4) != b"RIFF":
+            return None
+        movi = index = None
+        for media, start, end in _parts(fh, size):
+            if media:
+                movi = start + 8 if movi is None else movi
+            elif movi is not None:
+                fh.seek(start)
+                if fh.read(4) == b"idx1":
+                    index = start + 8, min(end, size)
+                    break
+        if index is None or not 16 <= index[1] - index[0] <= 32 << 20:
+            return None
+        fh.seek(index[0])
+        raw = fh.read((index[1] - index[0]) // 16 * 16)
+        at = array.array("I", raw)[2::4]                 # (each entry: its mark, flags, place, size)
+        n = len(at)
+        if any(a > b for a, b in zip(at, at[1:])):
+            return None
+
+        def mark(i: int, base: int) -> bytes:
+            fh.seek(base + at[i])
+            return fh.read(8)
+        # its places count from the list's name in some files, from the start of the file in others
+        some = {0, n // 4, n // 2, 3 * n // 4, n - 1}
+        right, base = max((sum(mark(i, b)[:4] == raw[16 * i:16 * i + 4] for i in some), b) for b in (0, movi))
+        if not right:
+            return None
+        said: list[bool | None] = []
+        for place in places:
+            i = bisect.bisect_left(at, max(0, place - base))
+            said.append(mark(i, base) == bytes(8) if i < n else None)
+    return True if True in said else None if None in said else False
 
 
 def cut_beside_media(path: str) -> bool:
