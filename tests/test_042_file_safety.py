@@ -18,7 +18,7 @@ import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed 
 from PySide6.QtCore import QItemSelectionModel, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from framemedic import checks, engine, proc, reports, settings, store  # noqa: E402
+from framemedic import advisor, checks, engine, proc, reports, settings, store  # noqa: E402
 from framemedic.gui import page_files  # noqa: E402
 from framemedic.util import key_of, now, quick_id  # noqa: E402
 from test_replace_rules import CORRUPT, _Rules  # noqa: E402
@@ -408,7 +408,7 @@ class TestRestoredFilesStay(_Rules):
         out = self.plan()
         msg = engine.restore_action(self.con, self.ctx, self.con.execute("SELECT id FROM actions").fetchone()[0])
         self.assertIn(out[0]["path"], msg)
-        self.assertIn("won't be replaced again", msg)
+        self.assertIn("left alone unless you mark it", msg)
 
     def restored_rows(self, files, detail="9 decode errors e.g. Invalid argument"):
         """Files restored before and found corrupt again by a check of their own."""
@@ -434,21 +434,109 @@ class TestRestoredFilesStay(_Rules):
         self.con.commit()
         self.assertIn("3 files", engine.signature_brake(self.con, self.ctx))
 
-    def test_the_app_says_which_files_were_restored(self):
-        keep = self.only(3)
-        self.restored_rows(keep[:1])
+    def check(self, quick=False):
+        """A real pass of the checks, which find every file damaged (in the quick check, or only in the deep one)."""
+        engine.sync_inventory(self.con, self.ctx)
+        self.con.execute("UPDATE files SET changed_at=NULL")
+        self.con.commit()
+        self.confirm(CORRUPT)
+        if quick:
+            checks.probe = lambda cfg, p: {"status": "corrupt", "detail": "no video stream"}
+        engine.run_checks(self.con, self.ctx, engine.Budget(self.ctx, respect_hours=False))
+
+    def shown(self):
+        """What Files says, by file name, and what the next scan would do."""
         page = page_files.FilesPage(lambda: self.con, lambda: self.ctx)
         page.reload()
-        text = {r["pkey"]: page_files.scheduled_text(r) for r in page.model.rows}
-        self.assertEqual([text[key_of(f)] for f in keep], ["Restored by you", "", ""])
+        said = {os.path.basename(r["path"]): page_files.scheduled_text(r) for r in page.model.rows}
+        out = engine.plan_replacements(self.con, self.ctx, act=False, limit=50)
+        return said, {os.path.basename(o["path"]): "restored" in (o.get("note") or "") for o in out}
+
+    def one_file(self):
+        for f in self.files[1:]:
+            os.remove(f)
+        self.con.execute("DELETE FROM files WHERE pkey != ?", (key_of(self.files[0]),))
+        self.con.commit()
+        path = self.replace_and_restore()
+        self.assertEqual(path, self.files[0])
+        return path
+
+    def test_the_app_says_which_files_were_restored(self):
+        for quick in (False, True):
+            with self.subTest(quick=quick):
+                if not quick:
+                    path = self.one_file()
+                else:
+                    store.reset_checks(self.con, "1=1", ())
+                self.check(quick)
+                said, left_alone = self.shown()
+                name = os.path.basename(path)
+                self.assertEqual((said, left_alone), ({name: "Restored by you"}, {name: True}))
+                s = reports.summary(self.con)
+                self.assertEqual((s["corrupt_restored"], reports.corrupt_note(s)), (1, "restored by you"))
         self.assertIn("Replace on next run", page_files.SCHEDULED_TIP["Restored by you"])
-        s = reports.summary(self.con)
-        self.assertEqual(s["corrupt_restored"], 1)
-        self.assertEqual(reports.corrupt_note(s), "2 can be replaced, 1 restored by you")
-        store.set_override(self.con, key_of(keep[0]), "replace")
+        store.set_override(self.con, key_of(path), "replace")
         self.assertEqual(reports.summary(self.con)["corrupt_restored"], 0)
-        page.reload()
-        self.assertNotIn("Restored by you", [page_files.scheduled_text(r) for r in page.model.rows])
+        self.assertEqual(self.shown()[0], {name: "Replace queued"})
+
+    def test_another_file_at_a_restored_path_isnt_called_restored(self):
+        path = self.one_file()
+        self.check()
+        old = time.time() - 90 * 86400                      # (older than the replacement, as some set file dates)
+        with open(path, "wb") as f:
+            f.write(os.urandom(5000))
+        os.utime(path, (old, old))
+        self.check(quick=True)
+        name = os.path.basename(path)
+        self.assertEqual(self.shown(), ({name: ""}, {name: False}))
+        self.assertEqual(reports.summary(self.con)["corrupt_restored"], 0)
+
+    def test_restored_beside_a_new_copy_the_right_one_is_called_restored(self):
+        path = self.files[0]
+        for f in self.files[1:]:
+            os.remove(f)
+        self.con.execute("DELETE FROM files WHERE pkey != ?", (key_of(path),))
+        self.con.commit()
+        self.plan()
+        old = time.time() - 90 * 86400
+        with open(path, "wb") as f:
+            f.write(os.urandom(5000))
+        os.utime(path, (old, old))
+        engine.restore_action(self.con, self.ctx, self.con.execute("SELECT id FROM actions").fetchone()[0])
+        beside = path[:-4] + ".restored.mkv"
+        self.files.append(beside)
+        self.check(quick=True)
+        a, b = os.path.basename(path), os.path.basename(beside)
+        self.assertEqual(self.shown(), ({a: "", b: "Restored by you"}, {a: False, b: True}))
+
+    def test_files_restored_by_an_earlier_version_are_labelled_by_the_next_scan(self):
+        path = self.one_file()
+        self.found_corrupt_again(path)                      # (a result from before: nothing noted with it)
+        name = os.path.basename(path)
+        self.assertEqual(self.shown()[1], {name: True})
+        self.assertEqual(self.shown()[0], {name: "Restored by you"})
+
+    def test_the_brake_goes_by_the_exact_file(self):
+        """A result without a fingerprint could be any file: it counts as one that would be replaced."""
+        keep = self.only(3)
+        self.restored_rows(keep)
+        self.con.execute("UPDATE files SET local_deep_qid=NULL WHERE pkey=?", (key_of(keep[0]),))
+        self.con.commit()
+        self.assertIn("3 files", engine.signature_brake(self.con, self.ctx))
+
+    def test_the_report_only_tip_counts_what_can_be_replaced(self):
+        s = settings.load()
+        s["mode"] = "report"
+        s["connections"] = s.get("connections") or [{"id": "c1", "name": "Sonarr", "kind": "sonarr", "url": "x"}]
+
+        def tip(**kw):
+            found = advisor.findings(s, self.ctx, {"counts": {"corrupt": 6}, "runs": [], "drives": [], **kw},
+                                     check_task=False)
+            return next((f["text"] for f in found if "Switch Mode to Auto-replace" in f["text"]), "")
+        self.assertIn("6 corrupt files are", tip())
+        self.assertIn("3 corrupt files are", tip(corrupt_restored=1, corrupt_unlinked=2))
+        self.assertEqual(tip(corrupt_restored=4, corrupt_unlinked=2), "")
+        self.assertEqual(tip(corrupt_unknown=1), "")
 
     def test_the_corrupt_note(self):
         note = lambda n, u, r: reports.corrupt_note({"counts": {"corrupt": n}, "corrupt_unlinked": u,  # noqa: E731
@@ -473,7 +561,7 @@ class TestRestoreSaysSo(unittest.TestCase):
         page = types.SimpleNamespace(_q_ids=lambda: [1])
         with mock.patch.object(page_replacements, "confirm", return_value=False) as c:
             page_replacements.ReplacementsPage.restore(page)
-        self.assertIn("won't be replaced again", c.call_args[0][2])
+        self.assertIn("left alone unless you mark them", c.call_args[0][2])
 
 
 if __name__ == "__main__":

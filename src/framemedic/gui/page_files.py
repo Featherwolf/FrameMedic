@@ -51,7 +51,7 @@ SCHEDULED_TIP = {"Check queued": "Will be checked again at the start of the next
                  "Replacing": "Sonarr/Radarr are getting a new copy",
                  "Checking new copy": "The new copy arrived; it's checked on the next run",
                  "Marked fine": "You marked this file as fine; it won't be replaced",
-                 "Restored by you": "You restored this file from quarantine, so it isn't replaced unless you mark it: "
+                 "Restored by you": "You restored this file from quarantine, so it's left alone unless you mark it: "
                                     "Replace on next run",
                  "Paused (imported history)": "An imported database lists an unfinished replacement of this file, so "
                                               "it isn't replaced automatically. Replace on next run goes ahead."}

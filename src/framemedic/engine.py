@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import datetime as dt
+import functools
 import hashlib
 import json
 import logging
@@ -916,6 +917,14 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
             return bool(start and end and start != end) and active_hours.in_window(dt.datetime.now(), start, end)
         except Exception:                        # noqa: BLE001 - (can't tell: the gentler way)
             return False
+    restored = store.restored_ids(con)
+
+    def checked(check, path, *a, **kw) -> dict:
+        """The check, and for what may be damaged whether it's a file you restored (its own fingerprint says)."""
+        res = check(path, *a, **kw)
+        if restored and res.get("status", "corrupt") == "corrupt":        # (a checksum has no status of its own)
+            res["restored"] = quick_id(path) in restored
+        return res
     workers = max(1, int(cfg["schedule"]["workers"]))
     grace = 60 * float(cfg["schedule"].get("grace_minutes", 3))
     live = getattr(ctx, "live", None) or live_mod.NULL
@@ -956,12 +965,12 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         stats["tdarr_busy"] = len(tdarr_held)
                         continue
                     if task == "probe":
-                        fut = pool.submit(checks.probe, cfg, r["path"])
+                        fut = pool.submit(checked, functools.partial(checks.probe, cfg), r["path"])
                     elif task in ("hash", "verify"):
-                        fut = pool.submit(checks.fingerprint, r["path"], background=not in_active_hours())
+                        fut = pool.submit(checked, checks.fingerprint, r["path"], background=not in_active_hours())
                     else:
-                        fut = pool.submit(_deep_check_of_this_file, cfg, r["path"], r["duration"] or 0,
-                                          json.loads(r["info"] or "{}"), is_new_row(r, newcut))
+                        fut = pool.submit(checked, functools.partial(_deep_check_of_this_file, cfg), r["path"],
+                                          r["duration"] or 0, json.loads(r["info"] or "{}"), is_new_row(r, newcut))
                     running[fut] = r
                     started_at[fut] = time.monotonic()
                     wall_at[fut] = time.time()
@@ -1030,6 +1039,8 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                             stats["ok_rechecked"] += 1
                     before = r["verdict"]
                     v = store.refresh_verdict(con, k)
+                    if v == "corrupt" and "restored" in res:
+                        store.note_restored(con, k, res["restored"])
                     if v != before and v in ("corrupt", "suspect"):
                         stats["new_" + v].append(r["path"])
                         found_new = True
@@ -2703,8 +2714,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                                                    "AND new_path IS NOT NULL")}
     cands = [r for r in cands if r["pkey"] not in awaiting or r["user_override"] == "replace"]
     # files you restored from quarantine, by content (so also after a rename): only your own mark replaces them again
-    restored = {r[0] for r in con.execute("SELECT quarantine_qid FROM actions WHERE status='restored' AND "
-                                          "imported IS NULL AND quarantine_qid IS NOT NULL")}
+    restored = store.restored_ids(con)
     stamp = dt.date.today().isoformat()
     outcomes: list[dict] = []
     done = 0
@@ -2742,6 +2752,9 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             continue
         if restored and f["user_override"] != "replace":
             q = quick_id(f["path"])
+            if q in restored:                        # (a result from before 0.4.2 has no note of it yet)
+                store.note_restored(con, f["pkey"], True)
+                con.commit()
             if q is None or q in restored:           # (can't tell: left alone, in case it's one of them)
                 outcomes.append({**o, "outcome": "skipped", "note": RESTORED_NOTE if q else UNREADABLE_NOTE})
                 continue
@@ -3005,7 +3018,10 @@ def signature_brake(con, ctx: Context) -> str:
     if not brake_on(ctx):
         return ""
     need = max(2, int(ctx.cfg["replace"].get("brake_same_message_files", 3) or 3))
-    rows = con.execute(f"SELECT pkey, deep_detail, {store.RESTORED_SQL} AS restored FROM files "
+    # (by the fingerprint the deep check kept; without one it could be any file, and counts as one to replace)
+    rows = con.execute("SELECT pkey, deep_detail, COALESCE(local_deep_qid IN (SELECT quarantine_qid FROM actions "
+                       "WHERE status='restored' AND imported IS NULL AND quarantine_qid IS NOT NULL), 0) AS restored "
+                       "FROM files "
                        "WHERE verdict='corrupt' AND deep_status='corrupt' "
                        "AND deep_detail GLOB '[0-9]* decode errors*' AND user_override IS NULL "
                        "AND imported IS NULL").fetchall()
@@ -3965,7 +3981,7 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
         lock.__exit__(None, None, None)
     # (in the background: a restore is clicked in the window, which a slow server mustn't hold up)
     threading.Thread(target=refresh_media, args=(ctx, dest), daemon=True, name="media-refresh").start()
-    msg = f"Restored to {dest}. It won't be replaced again unless you mark it Replace on next run."
+    msg = f"Restored to {dest}. It's left alone unless you mark it Replace on next run."
     arr = ctx.arrs.get(a["service"])
     if arr and a["parent_id"]:
         try:

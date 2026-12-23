@@ -214,8 +214,9 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True, held_libs: li
         add("warning", "The safety brake is off, so Auto-replace carries on even when a scan finds unusually many "
             "problems (and what it finds meanwhile isn't counted when you turn it back on).", "settings:Safety brake")
     # --- replacement mode
-    corrupt = (summary.get("counts") or {}).get("corrupt", 0) - summary.get("corrupt_restored", 0)
-    if s["mode"] != "replace" and corrupt > 0 and conns:
+    corrupt = (summary.get("counts") or {}).get("corrupt", 0) - summary.get("corrupt_restored", 0) \
+        - summary.get("corrupt_unlinked", 0)             # (those that can be replaced, as on the Corrupt tile)
+    if s["mode"] != "replace" and corrupt > 0 and conns and not summary.get("corrupt_unknown"):
         add_tip("report_mode", f"{corrupt:,} corrupt file{'s are' if corrupt != 1 else ' is'} waiting. Switch Mode to "
                 f"Auto-replace to have {'them' if corrupt != 1 else 'it'} replaced.", "settings:Mode")
     # --- optional features
