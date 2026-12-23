@@ -9,6 +9,8 @@
 **Safer**
 - **Files:** sorting the list keeps the same files highlighted. Before, the highlight stayed on the row, so *Replace on
   next run* and the other actions could go to a different file.
+- A drive or network error while a file is checked no longer counts as damage: before a file is called corrupt
+  because it won't decode, FrameMedic makes sure all of it can be read.
 
 **Fixed**
 - A replacement you picked yourself is followed. If a download times out and you grab one later, or you swap the

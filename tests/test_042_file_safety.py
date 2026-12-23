@@ -73,5 +73,119 @@ class TestSortingKeepsTheSelectedFiles(_Rules):
                          [chosen])
 
 
+class _LockedFile:
+    """A real file of which 4 KB in the middle can't be read (another program holds that part locked)."""
+
+    def __init__(self, folder, name="film.mkv", size=6 * MB, locked=True):
+        self.path = os.path.join(folder, name)
+        with open(self.path, "wb") as f:
+            f.write(b"\x5a" * size)
+        self.fh = None
+        if locked:
+            import msvcrt
+            self.fh = open(self.path, "r+b")
+            self.fh.seek(size // 2)
+            msvcrt.locking(self.fh.fileno(), msvcrt.LK_NBLCK, 4096)
+            self.fh.seek(size // 2)
+
+    def close(self):
+        if self.fh:
+            import msvcrt
+            msvcrt.locking(self.fh.fileno(), msvcrt.LK_UNLCK, 4096)
+            self.fh.close()
+            self.fh = None
+
+
+INFO = {"video_index": 0, "fps": 24.0, "video": ["h264 1280x720"], "audio": ["aac 2ch"], "container": "matroska,webm"}
+
+
+@unittest.skipUnless(os.name == "nt", "Windows only")
+class TestAFileThatCantBeReadIsNotDamaged(unittest.TestCase):
+    """ffmpeg reports many drive and network errors only as "Invalid argument", as it does some damage."""
+
+    def setUp(self):
+        self.cfg = engine.Context(settings.load()).cfg
+        self.dir = tempfile.mkdtemp()
+
+    def file(self, locked):
+        f = _LockedFile(self.dir, locked=locked)
+        self.addCleanup(f.close)
+        return f.path
+
+    def deep(self, path, seg):
+        opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
+        base = {"start": 0.0, "frames": 0, "errors": 0, "video": 0, "audio": 0, "resync": 0, "sample": [], "rc": 1,
+                "timeout": False, "flooded": False, "primed": False, "setup_missing": False, "setup_lines": 0,
+                "open": "", "detect": None}
+
+        def decode(cfg, p, start, length, vidx, **kw):
+            return {**base, "start": start, **seg}
+        with mock.patch.object(checks, "open_report", return_value=opened), \
+                mock.patch.object(checks, "decode_segment", decode), \
+                mock.patch.object(checks, "_last_packets", return_value={0: 1200.0}):
+            return checks.deep_check(self.cfg, path, 1200.0, dict(INFO), True)
+
+    def test_no_frames(self):
+        seg = {"sample": ["[in#0] Error during demuxing: Invalid argument"]}
+        self.assertEqual(self.deep(self.file(False), seg)["status"], "corrupt")
+        r = self.deep(self.file(True), seg)
+        self.assertEqual(r["status"], "error")
+        self.assertIn("couldn't read the file", r["detail"])
+        self.assertIn("will try again", r["detail"])
+
+    def test_error_messages_alone(self):
+        seg = {"frames": 144, "errors": 9, "video": 9, "sample": ["Invalid argument"], "rc": 0}
+        r = self.deep(self.file(False), seg)
+        self.assertEqual((r["status"], r.get("basis")), ("corrupt", "errors"))
+        self.assertEqual(self.deep(self.file(True), seg)["status"], "error")
+
+    def test_a_clean_file_is_not_read_through(self):
+        with mock.patch.object(checks, "read_fault", side_effect=AssertionError("read for nothing")):
+            self.assertEqual(self.deep(self.file(False), {"frames": 144, "rc": 0})["status"], "ok")
+
+    def test_quick_check(self):
+        bad = (1, "", "film.mkv: Invalid argument", False)
+        with mock.patch.object(checks, "run_tool", return_value=bad):
+            self.assertEqual(checks.probe(self.cfg, self.file(False))["status"], "corrupt")
+            r = checks.probe(self.cfg, self.file(True))
+        self.assertEqual(r["status"], "error")
+        self.assertIn("will try again", r["detail"])
+
+    def test_quick_check_with_a_missing_stream(self):
+        out = '{"format": {"format_name": "matroska,webm", "duration": "1200", "size": "6291456"}, "streams": []}'
+        with mock.patch.object(checks, "run_tool", return_value=(0, out, "", False)), \
+                mock.patch.object(checks, "zero_blocks_sampled", return_value={"sampled": 16, "zero": 0}):
+            self.assertEqual(checks.probe(self.cfg, self.file(False))["detail"], "no video stream")
+            self.assertEqual(checks.probe(self.cfg, self.file(True))["status"], "error")
+
+    def test_a_read_error_while_sampling_is_an_error_too(self):
+        out = '{"format": {"format_name": "matroska,webm", "duration": "1200", "size": "6291456"}, "streams": []}'
+        with mock.patch.object(checks, "run_tool", return_value=(0, out, "", False)), \
+                mock.patch.object(checks, "zero_blocks_sampled", side_effect=OSError(22, "Invalid argument")):
+            self.assertEqual(checks.probe(self.cfg, self.file(False))["status"], "error")
+
+    def test_a_file_that_went_away_and_stopping_a_scan(self):
+        self.assertTrue(checks.read_fault(os.path.join(self.dir, "gone.mkv")))
+        p = self.file(False)
+        self.assertIsNone(checks.read_fault(p))
+        proc.ABORT.set()
+        self.addCleanup(proc.ABORT.clear)
+        with self.assertRaises(proc.Aborted):
+            checks.read_fault(p)
+
+
+class TestNothingMovesOnAReadError(_Rules):
+    def test_the_fresh_check_refuses(self):
+        real = checks.deep_check, checks.probe
+        self.addCleanup(lambda: (setattr(checks, "deep_check", real[0]), setattr(checks, "probe", real[1])))
+        checks.probe = lambda cfg, p: {"status": "ok", "detail": "", "duration": 1200.0, "info": dict(INFO)}
+        with mock.patch.object(checks, "read_fault", return_value="Invalid argument at 1.0 MB"):
+            checks.deep_check = lambda cfg, p, *a: checks._damage(p, dict(CORRUPT))
+            out = self.plan()
+        self.assertEqual(out[0]["outcome"], "skipped", out[0])
+        self.assertTrue(all(os.path.exists(f) for f in self.files))
+        self.assertEqual(self.arr.writes, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   brake; and a file judged only on error counts must fail a second, plain CPU decode before it moves.
 - **Fresh evidence before anything moves.** Before a file is replaced it must be unchanged since it
   was checked, and a new check must find the damage again. A file that can't be read (locked, busy, a
-  share that dropped) is retried later, never counted as corrupt. A runtime shorter than expected is
+  share that dropped, a drive error) is retried later, never counted as corrupt: before a decode problem
+  counts, FrameMedic reads the whole file once to be sure it can. A runtime shorter than expected is
   reported, never a reason to replace.
 - **Quarantine, not delete.** A bad file is moved to quarantine before Sonarr/Radarr are asked to drop
   it, and Sonarr/Radarr only delete a record whose file is already safe in quarantine. Restore it with

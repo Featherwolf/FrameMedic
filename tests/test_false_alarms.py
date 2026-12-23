@@ -15,6 +15,17 @@ import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed 
 from framemedic import checks, proc, settings, store  # noqa: E402
 
 
+_readable = mock.patch.object(checks, "read_fault", return_value=None)
+
+
+def setUpModule():
+    _readable.start()       # the files named here don't exist: only what ffmpeg says about them is judged
+
+
+def tearDownModule():
+    _readable.stop()
+
+
 def _json(*streams) -> str:
     """ffprobe's stream list: (index, codec_type, codec_name[, attached_pic])."""
     return json.dumps({"streams": [{"index": st[0], "codec_type": st[1], "codec_name": st[2],

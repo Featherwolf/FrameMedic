@@ -156,7 +156,48 @@ def access_problem(err: str) -> bool:
     return any(p in low for p in ACCESS_ERRORS)
 
 
+def read_fault(path: str, chunk: int = 4 * 1024 * 1024) -> str | None:
+    """None when every byte of the file can be read, otherwise why and where not (a drive or network error, a
+    lock, the file gone). Gives up (raises proc.Aborted) as soon as the run is told to stop now."""
+    at = 0
+    try:
+        with open(path, "rb", buffering=0) as f:
+            while True:
+                if proc.ABORT.is_set():
+                    raise proc.Aborted()
+                b = f.read(chunk)
+                if not b:
+                    return None
+                at += len(b)
+    except OSError as e:
+        return f"{e.strerror or e}, after {at / 1048576:,.0f} MB"
+
+
+def _damage(path: str, res: dict) -> dict:
+    """A "corrupt" result that rests on what ffmpeg could decode stands only if the whole file can be read.
+    Windows has many drive and network errors that ffmpeg reports just as "Invalid argument", with nothing to tell
+    them from damage; read directly, the same place gives an error here too. (Damage is rare, so this extra read
+    is as well.)"""
+    why = read_fault(path)
+    if why is None:
+        return res
+    return {"status": "error", "detail": f"couldn't read the file ({why}); will try again", "errors": 0}
+
+
 def probe(cfg: dict, path: str) -> dict:
+    """The quick check. What ffprobe couldn't open or find counts as damage only in a file that can be read."""
+    try:
+        res = _probe(cfg, path)
+    except OSError as e:                         # (sampling the file met the read error itself)
+        return {"status": "error", "detail": f"couldn't read the file ({e.strerror or e}); will try again"}
+    # (blocks of zeros were read directly: nothing more to find out)
+    if res["status"] == "corrupt" and not res.get("read_directly"):
+        res = _damage(path, res)
+    res.pop("read_directly", None)
+    return res
+
+
+def _probe(cfg: dict, path: str) -> dict:
     th = cfg["thresholds"]
     cmd = [cfg["general"]["ffprobe"], "-hide_banner", "-v", "error",
            "-show_entries",
@@ -212,8 +253,9 @@ def probe(cfg: dict, path: str) -> dict:
         (("mp4" in fmtname or "mov" in fmtname) and mp4_drm(path))
     zb = zero_blocks_sampled(path, int(cfg["checks"].get("zero_blocks_sampled", 16)))
     if zb["zero"] >= 2:
-        return {**res, "status": "corrupt", "detail": f"{zb['zero']} of {zb['sampled']} sampled blocks are all zero "
-                                                       f"bytes (unwritten data: an incomplete download or copy)"}
+        return {**res, "status": "corrupt", "read_directly": True,
+                "detail": f"{zb['zero']} of {zb['sampled']} sampled blocks are all zero "
+                          f"bytes (unwritten data: an incomplete download or copy)"}
     if drm:
         info["drm"] = True
         return {**res, "status": "suspect",
@@ -1032,12 +1074,13 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool) 
         (f" e.g. {samples[0][:160]}" if samples else "")
     notes = opened["notes"]
     if hard:
-        return {"status": "corrupt", "detail": "; ".join(hard + ([detail_err] if total_err else [])), "errors": total_err}
+        return _damage(path, {"status": "corrupt", "detail": "; ".join(hard + ([detail_err] if total_err else [])),
+                              "errors": total_err})
     # judged on the number of error messages alone (no sample failed outright): the picture's own errors must be
     # enough to say so. Audio errors alone (a damaged or unusual sound track) make a file suspect, never corrupt.
     if vid_err >= th["deep_errors_corrupt"] or (vid_err >= th["deep_errors_suspect"] and
                                                  total_err >= th["deep_errors_corrupt"]):
-        return {"status": "corrupt", "detail": detail_err, "errors": total_err, "basis": "errors"}
+        return _damage(path, {"status": "corrupt", "detail": detail_err, "errors": total_err, "basis": "errors"})
     if total_err >= th["deep_errors_suspect"]:
         problems.insert(0, detail_err)
     if problems == ["couldn't read the end of the file this time (checked again later)"]:
