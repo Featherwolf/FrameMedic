@@ -81,6 +81,9 @@ JUMP_BACK_SECONDS = 3.0
 KEYFRAME_SECONDS = 40              # how far to look for the next keyframe after a jump into such a file
 JUMP_FREE_MAX_BYTES = 4 << 30
 RESYNC = re.compile(r"^\[mp[123](?:float|adu\w*)? @ [^\]]*\] Header missing")
+# a transport stream's reader looking for the next packet: said for every stretch of zeros it passes, also after the
+# recording's last picture. What's missing shows in the pictures themselves, or in their absence
+LOST_SYNC = re.compile(r"^\[mpegts @ [^\]]*\] max resync size reached")
 # H.264 right after a jump: a picture's instructions refer to pictures from before the jump (measured on a real
 # Blu-ray remux: 0-2 per jump). Forgiven up to JUMP_VIDEO_ALLOWANCE times in a sample that jumped; counted in
 # full anywhere else (without a jump it means pictures are missing).
@@ -272,7 +275,10 @@ def _probe(cfg: dict, path: str) -> dict:
     except OSError as e:
         return _unread(e.strerror or str(e))
     # (when it can't be told whether the picture is broken there, the deep check looks at the picture itself)
-    if zb["zero"] >= 2 and (not video or picture_broken_at(cfg, path, duration, info, zb.get("at") or [])):
+    # (without any end to be found, zeros over the last quarter are an end that was never written: no picture there)
+    unwritten = no_length is False and zb.get("tail", 0) >= max(2, zb["sampled"] / 4)
+    if zb["zero"] >= 2 and (not video or unwritten or
+                            picture_broken_at(cfg, path, duration, info, zb.get("at") or [])):
         return {**res, "status": "corrupt", "read_directly": True,
                 "detail": f"{zb['zero']} of {zb['sampled']} sampled blocks are all zero "
                           f"bytes (unwritten data: an incomplete download or copy)"}
@@ -288,7 +294,9 @@ def _probe(cfg: dict, path: str) -> dict:
         return {**res, **cut}
     if no_length is False:
         return {**res, "status": "suspect", "detail": "the file doesn't record its length, and where its data ends "
-                                                       "couldn't be found"}
+                                                       "couldn't be found" + (
+                                                           f" ({zb['zero']} of {zb['sampled']} sampled blocks are zero "
+                                                           "bytes)" if zb["zero"] else "")}
     if duration < th["min_duration_seconds"]:
         if no_length:
             return {**res, "status": "suspect", "detail": f"the file doesn't record its length, and its last "
@@ -354,6 +362,10 @@ def _byte_to_time(cfg, path: str, vidx: int, at: int, duration: float, clock: fl
     # (the last picture stored before it: without an index, any jump beyond a missing part lands there too)
     near = _packets(cfg, path, vidx, f"{max(0.0, found - KEYFRAME_SECONDS) + clock:.3f}%"
                                      f"{min(lo, found + KEYFRAME_SECONDS) + 0.5 + clock:.3f}")
+    if lo > found + KEYFRAME_SECONDS and near and near[-1][0] - clock > found + KEYFRAME_SECONDS - 2 and \
+            not any(pos is not None and pos > at for _t, _key, pos in near):
+        # every jump lands far back (an AVI without its index, or hardly any keyframes): read on from there
+        near = _packets(cfg, path, vidx, f"{found + clock:.3f}%{lo + 0.5 + clock:.3f}") if at <= 2 << 30 else None
     before = [(max(0.0, t - clock), key) for t, key, pos in near or [] if pos is not None and pos <= at]
     keys = [t for t, key in before if key]
     return (keys, max(t for t, _key in before)) if keys else None
@@ -365,42 +377,81 @@ def _keyframes(cfg, path: str, vidx: int, start: float, end: float, clock: float
     return [max(0.0, t - clock) for t, key, _pos in got or [] if key and start <= t - clock <= end + 0.1]
 
 
-def picture_broken_at(cfg: dict, path: str, duration: float, info: dict | None, places: list[int]) -> bool | None:
-    """Does decoding the picture where these bytes are played give errors, which it doesn't elsewhere in the file?
-    False: it plays through all of them. None: it couldn't be told for every one, and none is broken. (A pause between
-    two pictures is no sign: where nothing moves, a variable frame rate stores none.)"""
-    vidx = (info or {}).get("video_index")
+def _gap_at(cfg, path: str, vidx: int, at: int, when: float, clock: float, info: dict) -> float | None:
+    """How many seconds neither picture nor sound have anything stored at this place in the file. Some containers are
+    read past a hole without a word. (Where a picture just stands still, the sound runs on; None: there's no sound to
+    tell by, or no length to compare the end with.)"""
+    span = f"{max(0.0, when - 2) + clock:.3f}%{when + 8 + clock:.3f}"
+    pictures = _packets(cfg, path, vidx, span)
+    sound = _packets(cfg, path, "a:0", span) if info.get("audio") else []
+    if pictures is None or sound is None:
+        return None
+    stored = [(t - clock, pos) for t, _key, pos in pictures + sound]
+    before = max((t for t, pos in stored if pos is not None and pos <= at), default=when)
+    end = info.get("video_duration")
+    after = min((t for t, _pos in stored if t > before), default=min(when + 8, end) if end else None)
+    if after is None or (after - before > SMALL_GAP and not info.get("audio")):
+        return None
+    return max(0.0, after - before)
+
+
+GAP_SECONDS = 3.0        # nothing stored for this long: a part is missing
+SMALL_GAP = 0.5          # ... for this long where the picture has errors as well
+
+
+def picture_broken_at(cfg: dict, path: str, duration: float, info: dict | None, places: list[int],
+                      broken: list | None = None) -> bool | None:
+    """Does decoding the picture where these bytes are played give errors, which it doesn't elsewhere in the file, or is
+    nothing stored there at all? False: it plays through all of them. None: it couldn't be told for every one, and none
+    is surely broken. (A pause between two pictures is no sign: where nothing moves, a variable frame rate stores none.)
+    broken: a list for the places with errors or nothing stored (also when that proves nothing, because there are errors
+    elsewhere as well); without it, the first sure one is enough."""
+    info = info or {}
+    vidx = info.get("video_index")
     if vidx is None or not duration or not places:
         return None
-    vcodec = (((info or {}).get("video") or [""])[0].split() or [""])[0].lower()
+    vcodec = ((info.get("video") or [""])[0].split() or [""])[0].lower()
+    # where zeros can belong there, one damaged picture beside them isn't enough
+    least = 1 if odd_zeros(info) == 128 << 10 else cfg["thresholds"]["deep_errors_suspect"]
 
     def errors(start: float, end: float) -> int | None:
-        r = decode_segment(cfg, path, start, max(1.0, min(90.0, end - start)), vidx, hw=False, vcodec=vcodec)
+        if end - start > 90:                         # (hardly any keyframes: too long to decode)
+            return None
+        r = decode_segment(cfg, path, start, max(1.0, end - start), vidx, hw=False, vcodec=vcodec)
         if r.get("access") or (r["timeout"] and not r.get("flooded")):
             return None
-        return max(1, r.get("video", 0)) if r.get("flooded") else (
+        return max(least, r.get("video", 0)) if r.get("flooded") else (
             r.get("video", 0) or (0 if r["frames"] > 0 else None))
 
+    plays, empty, bad = 0, [], []        # bad: (place, errors)
+    clean = None                         # does the file decode without errors away from these places?
     try:
         clock = _start_time(cfg, path)
         if clock is None:
             return None
-        found = [_byte_to_time(cfg, path, vidx, at, duration, clock) for at in places[:MAX_PLACES]]
-        plays = 0
-        clean = None                     # does the file decode without errors away from these places?
-        for keys, when in filter(None, found):
-            n = errors(keys[-1], when + 4)
-            if n == 0:
+        found = [(at, _byte_to_time(cfg, path, vidx, at, duration, clock)) for at in places[:MAX_PLACES]]
+        for at, (keys, when) in ((at, f) for at, f in found if f):
+            gap = _gap_at(cfg, path, vidx, at, when, clock, info)
+            n = 0 if gap and gap > GAP_SECONDS else errors(keys[-1], when + 4)
+            if gap and gap > (SMALL_GAP if n else GAP_SECONDS):
+                empty.append(at)
+            # (errors only from one starting point come from starting there)
+            elif n and (len(keys) < 2 or errors(keys[-2], when + 4)):
+                bad.append((at, n))
+                if clean is None:
+                    clean = _clean_elsewhere(cfg, path, vidx, info.get("video_duration") or duration, clock,
+                                             [f[1] for _at, f in found if f], errors)
+            elif n == 0 and gap is not None:
                 plays += 1
-            if not n or (len(keys) > 1 and not errors(keys[-2], when + 4)):
-                continue                 # (errors only from one starting point come from starting there)
-            if clean is None:
-                clean = _clean_elsewhere(cfg, path, vidx, (info or {}).get("video_duration") or duration, clock,
-                                         [w for _k, w in filter(None, found)], errors)
-            if clean:
+            sure = bool(empty or (clean and (len(bad) > 1 or sum(n for _at, n in bad) >= least)))
+            if sure and broken is None:
                 return True
     except OSError:                      # (the tools couldn't be started)
         return None
+    if broken is not None:
+        broken += empty + ([at for at, _n in bad] if clean or not empty else [])
+    if empty or bad:
+        return True if sure else None
     return False if plays == len(places) else None
 
 
@@ -491,14 +542,15 @@ def _file_end(cfg: dict, path: str, size: float) -> float | bool | None:
 def zero_blocks_sampled(path: str, n: int = 16, block: int = 65536) -> dict:
     """Read n 64 KB blocks spread through the file and count those that are entirely zero bytes. Compressed video
     essentially never contains 64 KB of zeros, but data that was never written (incomplete downloads/copies)
-    does. Room a program left free in the file (see layout.beside_media) doesn't count."""
+    does. Room a program left free in the file (see layout.beside_media) doesn't count. "tail": how many of them follow
+    each other up to the last one."""
     try:
         size = os.path.getsize(path)
     except OSError:
         return {"sampled": 0, "zero": 0}
     if n <= 0 or size < block * 8:
         return {"sampled": 0, "zero": 0}
-    zeros, sampled = [], 0
+    zeros, sampled, tail = [], 0, 0
     with open(path, "rb", buffering=0) as f:
         for i in range(1, n + 1):
             at = int(size * i / (n + 1)) // 4096 * 4096
@@ -506,10 +558,13 @@ def zero_blocks_sampled(path: str, n: int = 16, block: int = 65536) -> dict:
             b = f.read(block)
             if len(b) == block:
                 sampled += 1
+                tail += 1
                 if not b.strip(b"\0"):
                     zeros.append((at, block))
+                else:
+                    tail = 0
     zeros = _in_media(path, zeros, block)
-    return {"sampled": sampled, "zero": len(zeros), "at": [at for at, _n in zeros]}
+    return {"sampled": sampled, "zero": len(zeros), "at": [at for at, _n in zeros], "tail": min(tail, len(zeros))}
 
 
 def _in_media(path: str, runs: list[tuple[int, int]], least: int) -> list[tuple[int, int]]:
@@ -629,6 +684,9 @@ def _edges(path: str, runs: list) -> list[tuple[int, int]]:
     return out
 
 
+FROM_DOWNLOAD = ", from an incomplete download or copy"
+
+
 def full_read(cfg: dict, path: str, duration: float, info: dict | None, background: bool = True) -> dict:
     """Read the whole file once: its checksum, and what only a full read shows (data that was never written, a
     missing end). "changed_at": when the file was last modified, None if that changed while it was read. A read that
@@ -650,19 +708,22 @@ def full_read(cfg: dict, path: str, duration: float, info: dict | None, backgrou
     # where zeros can be normal, only the picture tells: then shorter stretches are looked at too
     look = long if clear else zeros if total >= 2 << 20 and least != 128 << 10 else []
     look = sorted(look, key=lambda z: -z[1])         # (the longest first: not every one may be looked at)
-    broken = picture_broken_at(cfg, path, duration, info, [at for at, _n in look]) if look else None
-    if broken and not odd:
-        odd = sorted(look)
-    if least and total >= max(r["size"] / 4, 1 << 20) and broken is not False:
+    hurt: list[int] = []
+    broken = picture_broken_at(cfg, path, duration, info, [at for at, _n in look], broken=hurt) if look else None
+    if least != 128 << 10 and (broken or hurt):      # (the others may well belong there)
+        odd = sorted(z for z in look if z[0] in hurt or not hurt)
+        clear = sum(n for _at, n in odd if n >= 1 << 20) >= 2 << 20
+    elif least and total >= max(r["size"] / 4, 1 << 20) and broken is None:
         odd = zeros                                  # (a quarter of the file: worth a look, however short they are)
     if odd:
         detail = f"{human_size(sum(n for _at, n in odd))} of the file are zero bytes (" + (
             f"in {len(odd)} places, the first " if len(odd) > 1 else "") + f"near {odd[0][0] / 1048576:,.0f} MB)"
         if broken:
-            there = "there" if len(odd) == 1 else "at one of them or more"
+            there = "there" if len(odd) == 1 or len(hurt) == len(odd) else "at one of them or more"
             r.update(status="corrupt" if clear else "suspect",
-                     detail=f"{detail} and the picture is broken {there}: data that was never written, from an "
-                            "incomplete download or copy")
+                     detail=f"{detail} and the picture is broken {there}: data that was never written" + FROM_DOWNLOAD)
+        elif hurt:
+            r.update(status="suspect", detail=f"{detail}, and the picture doesn't decode cleanly there")
         elif broken is False and {at for at, _n in odd} <= {at for at, _n in look}:
             r.update(status="suspect", detail=f"{detail}, but the picture plays there")
         else:
@@ -867,7 +928,7 @@ def tally(err: str, cfg: dict, vcodec: str = "", streams: dict | None = None,
       * ffmpeg's echo of a decoder's failure right after the decoder said why (one failure, one line)
       * messages about streams FrameMedic doesn't check: subtitles, and pictures (cover art) unless the file's
         video itself is a picture format
-      * the ignore patterns
+      * the ignore patterns, and a transport stream's search for its next packet (see LOST_SYNC)
       * per sample, the first few audio messages (a jump into a file can land in the middle of an audio frame),
         and in a sample that `jumped`, the first JUMP_VIDEO_ALLOWANCE of H.264's 'mmco: unref short failure'"""
     th = cfg["thresholds"]
@@ -878,7 +939,7 @@ def tally(err: str, cfg: dict, vcodec: str = "", streams: dict | None = None,
     video, audio, kept = [], [], []
     resynced = 0
     for ln in error_lines(err):
-        if ln.startswith(proc.FLOODED):
+        if ln.startswith(proc.FLOODED) or LOST_SYNC.match(ln):
             continue
         m = ECHO.match(ln)
         if m:
