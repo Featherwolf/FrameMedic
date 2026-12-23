@@ -131,6 +131,16 @@ class TestNothingInTheSidebarIsCutOff(unittest.TestCase):
         self.assertNothingCutOff(w)
         w.stop_btn.hide()
 
+    def test_long_text_on_a_page_wraps_so_the_window_fits_a_small_screen(self):
+        from PySide6.QtWidgets import QLabel
+        w = self._window(700)
+        for key, page in w.pages.items():
+            w.go_to(key)
+            self._settle()
+            for lb in page.findChildren(QLabel):
+                if len(lb.text()) > 90:
+                    self.assertTrue(lb.wordWrap(), f"{key}: {lb.text()}")
+
     def test_the_real_scheduled_task_is_never_asked_in_demo_mode(self):
         from unittest import mock
         from framemedic import advisor, scheduler

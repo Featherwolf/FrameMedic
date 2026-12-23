@@ -128,6 +128,7 @@ class ReplacementsPage(QWidget):
         c = Card("Quarantine")
         self.qinfo = QLabel("")
         self.qinfo.setObjectName("muted")
+        self.qinfo.setWordWrap(True)             # (on one line it kept the window wider than a small screen)
         c.add(self.qinfo)
         self.q = QTableWidget(0, len(Q_COLS))
         self.q.setHorizontalHeaderLabels(Q_COLS)
