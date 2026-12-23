@@ -1,4 +1,4 @@
-"""How a Matroska/WebM or MP4/MOV file is laid out, from its top-level elements alone (nothing is decoded): which
+"""How a Matroska/WebM, MP4/MOV or AVI file is laid out, from its top-level elements alone (nothing is decoded): which
 parts hold picture and sound, and where the file itself says it ends. Anything not recognised is "can't tell"."""
 from __future__ import annotations
 
@@ -39,9 +39,30 @@ def _segment(fh):
     return seg if seg and seg[0] == SEGMENT else None
 
 
+def _riff_parts(fh, size: int) -> Iterator[tuple[bool, int, int]]:
+    """An AVI's parts (big files hold several RIFF chunks): "movi" lists hold the picture and sound."""
+    pos = 0
+    while pos + 12 <= size:
+        fh.seek(pos)
+        b = fh.read(12)
+        if b[:4] == b"RIFF" and b[8:12] in (b"AVI ", b"AVIX"):
+            pos += 12                                # (its chunks follow)
+            continue
+        if b[:4] not in (b"LIST", b"JUNK", b"idx1") or (b[:4] == b"LIST" and b[8:12] not in (b"hdrl", b"INFO", b"movi")):
+            return
+        n = int.from_bytes(b[4:8], "little")
+        end = pos + 8 + n + n % 2
+        yield b[:4] == b"LIST" and b[8:12] == b"movi", pos, end
+        pos = end
+
+
 def _parts(fh, size: int) -> Iterator[tuple[bool, int, int]]:
     """(holds picture and sound?, start, end) of each top-level part in order, as far as they can be followed. The
     end is the one the file states: past the end of the file for a part that's cut off."""
+    fh.seek(0)
+    if fh.read(4) == b"RIFF":
+        yield from _riff_parts(fh, size)
+        return
     seg = _segment(fh)
     if seg:
         pos = seg[1]
@@ -85,6 +106,8 @@ def missing_bytes(path: str) -> tuple[int, int]:
     or it can't be told."""
     with open(path, "rb") as fh:
         size = os.fstat(fh.fileno()).st_size
+        if fh.read(4) == b"RIFF":
+            return 0, 0                              # (its sizes are often left wrong in good files)
         seg = _segment(fh)
         end = 0
         if seg:

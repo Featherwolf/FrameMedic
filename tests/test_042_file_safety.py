@@ -525,7 +525,8 @@ class TestRestoredFilesStay(_Rules):
         self.con.commit()
         self.confirm({"status": "ok", "detail": "", "errors": 0})
         zeros = {"hash": "x", "zeros": [(0, 5 * MB)], "size": os.path.getsize(path)}
-        with mock.patch.object(checks, "fingerprint", lambda p, background=True: dict(zeros)):
+        with mock.patch.object(checks, "fingerprint", lambda p, background=True: dict(zeros)), \
+                mock.patch.object(checks, "picture_broken_at", return_value=True):
             engine.run_checks(self.con, self.ctx, engine.Budget(self.ctx, respect_hours=False))
         self.assertEqual(tuple(self.con.execute("SELECT verdict, hash_status FROM files").fetchone()),
                          ("corrupt", "corrupt"))

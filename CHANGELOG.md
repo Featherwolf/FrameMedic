@@ -16,14 +16,15 @@
 - **Stop now** also stops the check made right before a replacement, and that file is then left where it is.
 - **Check now** no longer says OK for a file it couldn't read.
 - A good `.ts` or `.m2ts` recording with keyframes far apart is no longer called corrupt.
-- Room a program left free inside a good file is no longer taken for missing data. Files called damaged for zero
-  bytes are checked again at the next full scan.
+- Zeros in a file only count as damage where the picture is really broken, and room a program left free inside an
+  MKV, MP4 or AVI no longer counts at all. Files called damaged for zero bytes are checked again at the next full
+  scan.
 - Damage is checked again where it was found before a file is replaced. If only reading the whole file showed it, the
   whole file is read again. Before, such a file could be checked again every scan and never replaced.
 
 **More thorough**
 - A missing ending is found even when only a few seconds are gone, in MKV and MP4 files that record their size.
-- Checksums notice much smaller gaps (from about 200 KB) and make the file suspect. From 2 MB it's corrupt, as before.
+- Checksums notice much smaller gaps (from 128 KB in most files) and make the file suspect.
 - A file that can't be read to the end for its checksum is now suspect, says where the read stopped, and is tried
   again. Before, nothing showed it.
 
