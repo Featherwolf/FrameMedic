@@ -1365,6 +1365,19 @@ class TestKnownBefore(_Scan):
                 self.con.commit()
                 self.assertEqual(len(self.scan()["new_suspect"]), new, night)
 
+    def test_a_failed_check_makes_a_waiting_finding_no_new_one(self):
+        """Corrupt on another PC, by a full read: a check that fails here finds nothing; the read does."""
+        fails = {"status": "error", "detail": "it failed", "errors": 0}
+        for check in ("probe", "deep_check"):
+            self.put(TestDamageOnlyTheFullReadFinds.HOLE)
+            self.again(verdict="corrupt", probe_status="ok", deep_status="ok", hash_status="corrupt", queued=None,
+                       hash=None, hash_detail="5 MiB of the file are zero bytes", imported=1)
+            with mock.patch.object(checks, check, lambda *a: dict(fails)):
+                with mock.patch.object(checks, "full_read", side_effect=engine.proc.Aborted):
+                    self.assertEqual(self.scan()["new_corrupt"], [], check)
+            self.assertEqual(len(self.scan()["new_corrupt"]), 1, check)
+            self.con.execute("DELETE FROM files")
+
     def test_a_recheck_that_fails_is_said(self):
         """Whichever check had found the damage."""
         for found in ("deep_status", "hash_status"):
