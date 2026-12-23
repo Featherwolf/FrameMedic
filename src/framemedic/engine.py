@@ -1101,17 +1101,25 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     # (as bad or worse before the re-check that's going on now)
                     known = r["verdict_before"] in ((v,) if v == "corrupt" else (v, "corrupt")) and (
                         r["queued"] == "rechecking" or (r["hash_again"] and r["hash_status"] in ("corrupt", "suspect")))
-                    failed = v == "suspect" and res["status"] == "error"
+                    # (a failure is news once, not each time it's tried again)
+                    failed = v == "suspect" and res["status"] == "error" and not (
+                        r["hash_error"] if task in ("hash", "verify") else r[task + "_status"] == "error")
                     if known:
                         if res["status"] == v == "corrupt":
                             log.warning("STILL CORRUPT after a re-check [%s] %s: %s", task, r["path"],
                                         res.get("detail", ""))
-                    elif standing and res["status"] != v and not failed:
+                        elif failed and task in ("probe", "deep"):
+                            log.warning("the re-check failed [%s] %s: %s", task, r["path"], res.get("detail", ""))
+                    elif standing and ((res["status"] != v and not failed) or r["path"] in stats["new_" + v]):
                         pass
                     elif (v != before or standing) and v in ("corrupt", "suspect"):
                         stats["new_" + v].append(r["path"])
                         found_new = True
-                        log.warning("%s [%s] %s: %s", v.upper(), task, r["path"], res.get("detail", ""))
+                        why = res.get("detail") if res["status"] != "ok" else ""
+                        if not why:                     # (something else is odd about it: a media server, its length)
+                            from . import reports
+                            why = reports.problem_text(con.execute("SELECT * FROM files WHERE pkey=?", (k,)).fetchone())
+                        log.warning("%s [%s] %s: %s", v.upper(), task, r["path"], why)
                     done_count += 1
                     if record:
                         record.save(stats)
@@ -3077,8 +3085,11 @@ def _fresh_check(con, ctx, f, o, outcomes, turns=None):
 
 
 # known to be corrupt before a re-check that isn't over yet (see run_checks: not a new find)
-KNOWN_SQL = ("COALESCE(verdict_before, '')='corrupt' AND (COALESCE(queued, '')='rechecking' OR "
-             "(COALESCE(hash_again, 0)=1 AND COALESCE(hash_status, '') IN ('corrupt','suspect')))")
+KNOWN_SQL = ("(COALESCE(verdict_before, '')='corrupt' AND (COALESCE(queued, '')='rechecking' OR "
+             "(COALESCE(hash_again, 0)=1 AND COALESCE(hash_status, '') IN ('corrupt','suspect')))) OR "
+             # (or found by an earlier full read alone, which still has to be done here)
+             "(COALESCE(hash_again, 0)=1 AND COALESCE(hash_status, '')='corrupt' AND "
+             "COALESCE(probe_status, '')!='corrupt' AND COALESCE(deep_status, '')!='corrupt')")
 
 
 def _only_full_read(f) -> bool | None:
@@ -3231,6 +3242,7 @@ def signature(detail: str | None) -> str:
     d = detail or ""
     m = re.search(r"decode errors e\.g\. (.*)$", d)
     d = m.group(1) if m else d
+    d = re.sub(r"\((unwritten|missing) data\b[^)]*\)", "", d)          # (worded differently before 0.4.2)
     d = re.sub(r"0x[0-9a-fA-F]+|[0-9a-fA-F]{8,}", "#", d)
     d = re.sub(r"\d+(\.\d+)?", "#", d)
     return re.sub(r"\s+", " ", d).strip().lower()[:160].rstrip()

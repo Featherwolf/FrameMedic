@@ -792,6 +792,7 @@ class TestDamageOnlyTheFullReadFinds(_Scan):
                 self.con.execute("UPDATE files SET hash_again=1")
                 engine.run_checks(self.con, self.ctx, budget)
                 self.assertIsNone(self.row()["fresh_left"])
+                self.assertEqual(store.counter(self.con, "long_read"), 0)
                 self.con.execute("UPDATE files SET hash_again=NULL")
         self.assertEqual(self.first(600)["outcome"], "replaced")
 
@@ -805,6 +806,7 @@ class TestDamageOnlyTheFullReadFinds(_Scan):
                 mock.patch.object(engine, "tdarr_busy", return_value={key_of(self.path)}):
             engine.run_checks(self.con, self.ctx, engine.Budget(self.ctx, minutes=10))
         self.assertEqual((self.row()["hash_again"], self.row()["fresh_left"]), (1, None))
+        self.assertEqual(store.counter(self.con, "long_read"), 0)
 
     def test_only_a_read_before_the_checks_uses_a_turn(self):
         """Started last and cut off by the end of every scan, it would never come first."""
@@ -1344,8 +1346,54 @@ class TestKnownBefore(_Scan):
         self.put(media(3 * MB))
         self.again(verdict="suspect", probe_status="ok", deep_status="ok", hash_status="suspect", queued=None, hash=None,
                    hash_detail="zero bytes", imported=1)
-        with mock.patch.object(checks, "deep_check", lambda *a: {"status": "error", "detail": "it failed", "errors": 0}):
+        fails = {"status": "error", "detail": "it failed", "errors": 0}
+        unread = {"status": "error", "detail": "couldn't read the file"}
+        with mock.patch.object(checks, "deep_check", lambda *a: dict(fails)), \
+                mock.patch.object(checks, "full_read", lambda *a, **k: dict(unread)):
+            for night, new in enumerate((1, 0, 0)):                 # (once, not every night, and not for each check)
+                self.con.execute("UPDATE files SET deep_at=deep_at-86400, hash_error_at=hash_error_at-86400")
+                self.con.commit()
+                self.assertEqual(len(self.scan()["new_suspect"]), new, night)
+
+    def test_a_recheck_that_fails_is_said(self):
+        self.put(media(3 * MB))
+        self.again(verdict="corrupt", deep_status="corrupt", queued=None, hash=None)
+        with mock.patch.object(checks, "deep_check", lambda *a: {"status": "error", "detail": "it failed", "errors": 0}), \
+                self.assertLogs(engine.log, "INFO") as logs:
+            stats = self.scan()
+        self.assertEqual((stats["new_suspect"], stats["new_corrupt"]), ([], []))
+        self.assertEqual(len([m for m in logs.output if "it failed" in m]), 1, logs.output)
+
+    def test_the_log_gives_the_reason(self):
+        """Also when it isn't the check that just ran."""
+        self.put(media(3 * MB))
+        self.con.execute("UPDATE files SET plex_flag='Plex could not read it'")
+        self.con.commit()
+        with self.assertLogs(engine.log, "INFO") as logs:
             self.assertEqual(len(self.scan()["new_suspect"]), 1)
+        self.assertTrue([m for m in logs.output if "SUSPECT" in m and "Plex could not read it" in m], logs.output)
+
+    def test_a_scan_cut_short_before_a_waiting_finding_was_read(self):
+        """Found on another PC, and still to be read here: it doesn't count for the brake yet."""
+        self.put(media(3 * MB))
+        self.again(verdict="corrupt", probe_status="ok", deep_status="ok", hash_status="corrupt", queued=None, hash=None,
+                   hash_detail="5 MiB of the file are zero bytes", imported=1)
+        run = engine.RunRecord(self.con, "replace")
+        with mock.patch.object(checks, "full_read", side_effect=engine.proc.Aborted):
+            self.assertEqual(self.scan()["new_corrupt"], [])
+        run.save({}, force=True)
+        engine.mark_interrupted_runs(self.con)
+        self.assertEqual(engine.check_unbraked_runs(self.con, self.ctx), 0)
+        self.con.execute("UPDATE runs SET stats='{}'")              # (once another check here finds damage, it does)
+        self.con.execute("UPDATE files SET deep_status='corrupt'")
+        self.con.commit()
+        self.assertEqual(engine.check_unbraked_runs(self.con, self.ctx), 1)
+
+    def test_the_same_reason_in_other_words(self):
+        """A replacement that was under way during the update."""
+        said = "5 of 16 sampled blocks are all zero bytes "
+        self.assertEqual(engine.signature(said + "(unwritten data: an incomplete download or copy)"),
+                         engine.signature(said + "(missing data, often from an incomplete download or copy)"))
 
     def test_better_than_before_is_no_new_find(self):
         """Corrupt before; now only its missing sound is left to say, or the deep check hasn't got to it yet."""
