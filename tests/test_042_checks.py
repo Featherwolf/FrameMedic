@@ -264,10 +264,17 @@ class TestMissingEnding(_Files):
             own = {**INFO, "video_duration": 1200.0}
             self.assertEqual(checks.cut_short(self.cfg, path, 1206.0, own)["status"], "suspect")
             self.assertEqual(checks.cut_short(self.cfg, path, 1206.0, INFO)["status"], "suspect")
+        path = self.write(mkv(cluster(media(6 * MB)))[:-2 * MB])
         with mock.patch.object(checks, "_last_packets", return_value={0: 1196.0, 1: 1199.9}):
             r = checks.cut_short(self.cfg, path, 1206.0, own)
         self.assertEqual(r["status"], "corrupt")
         self.assertIn("about 4 seconds early", r["detail"])
+
+    def test_only_an_attachment_cut_off(self):
+        """Picture and sound are whole; without its own length the picture's end can't be compared."""
+        path = self.write(mkv(cluster(media(6 * MB)), el("1941A469", media(5 * MB)))[:-4 * MB])
+        with mock.patch.object(checks, "_last_packets", return_value={0: 119.9, 1: 119.9, 2: 540.0}):
+            self.assertEqual(checks.cut_short(self.cfg, path, 541.0, INFO)["status"], "suspect")
 
     def test_an_end_that_cant_be_read_is_tried_again(self):
         self.assertEqual(self.quick(mkv(cluster(media(4 * MB)))[:-2 * MB], None)["status"], "error")

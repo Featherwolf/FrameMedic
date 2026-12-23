@@ -101,6 +101,17 @@ def beside_media(path: str, until: int) -> list[tuple[int, int]]:
     return out
 
 
+def cut_beside_media(path: str) -> bool:
+    """Is what's cut off at the end of the file a part without picture or sound (an attachment, an index)?"""
+    last = None
+    with open(path, "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        for last in _parts(fh, size):
+            if proc.ABORT.is_set():
+                raise proc.Aborted()
+    return bool(last and not last[0] and last[2] > size)
+
+
 def missing_bytes(path: str) -> tuple[int, int]:
     """(how many bytes the file is shorter than it says, the size it should have); (0, 0) when nothing is missing,
     or it can't be told."""

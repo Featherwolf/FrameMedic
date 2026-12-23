@@ -455,7 +455,7 @@ def cut_short(cfg: dict, path: str, duration: float, info: dict | None = None) -
         vidx = info.get("video_index")
         end = max(last.values(), default=None) if vidx is None else last.get(vidx)
         early = stated - end if end else stated
-        if missing >= 1 << 20 and early > (2 if own else 10):
+        if missing >= 1 << 20 and early > (2 if own else 10) and not layout.cut_beside_media(path):
             where = f"about {early:.0f} seconds" if early < 120 else f"about {early / 60:.0f} minutes"
             return {"status": "corrupt", "errors": 0, "detail": detail + (
                 f" (the picture stops {where} early)" if end else " (the picture stops well before its stated end)")}
