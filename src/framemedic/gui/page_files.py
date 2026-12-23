@@ -373,14 +373,18 @@ class FilesPage(QWidget):
                                         if blk else "") + ".)",
                 "Queue replacement"):
             return
-        con = self.get_con()
-        for r in todo:
-            store.set_override(con, r["pkey"], value)
+        con, changed = self.get_con(), 0
+        for r in todo:                           # (a mark is for the file that was shown, not for a new one at its path)
+            saved = store.set_override(con, r["pkey"], value, (r["size"], r["mtime"]) if value else None)
+            changed += bool(value) and saved is None
         if value is None:
             store.cancel_queued(con, [r["pkey"] for r in todo])
         what = {"replace": "queued for replacement on the next run", "ignore": "marked as fine",
                 None: "cleared"}[value]
-        self.note.setText(f"{len(todo)} file(s) {what}." + (f" {skipped} already were." if skipped and value else ""))
+        self.note.setText(f"{len(todo) - changed} file(s) {what}." + (
+            f" {skipped} already were." if skipped and value else "") + (
+            f" {changed} changed since this list was loaded, so {'it was' if changed == 1 else 'they were'} left alone."
+            if changed else ""))
         self.model.checked.clear()
         self.reload()
         self.changed.emit()

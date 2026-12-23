@@ -211,7 +211,8 @@ class TestNewOrChangedAtItsPath(_HomeCase):
                          len(self.files) - 1)
         con.close()
 
-    def test_your_mark_on_a_changed_file_counts_when_you_make_it_meanwhile(self):
+    def test_a_mark_never_goes_to_a_file_that_has_changed(self):
+        """Also one made while the files are listed: the page still shows what was found on the file before."""
         con = store.connect()
         engine.sync_inventory(con, engine.Context(settings.load()))
         a, b = self.files[:2]
@@ -224,8 +225,21 @@ class TestNewOrChangedAtItsPath(_HomeCase):
                                                         (key_of(b),)))
         engine.sync_inventory(con, engine.Context(settings.load()))
         got = {r["pkey"]: (r["user_override"], r["deep_status"]) for r in con.execute("SELECT * FROM files")}
-        self.assertEqual((got[key_of(a)], got[key_of(b)]), ((None, None), ("replace", None)))
+        self.assertEqual((got[key_of(a)], got[key_of(b)]), ((None, None), (None, None)))
         self.assertEqual(got[key_of(self.files[2])], ("ignore", "ok"))
+        con.close()
+
+    def test_a_mark_made_meanwhile_on_an_unchanged_file_stays(self):
+        con = store.connect()
+        engine.sync_inventory(con, engine.Context(settings.load()))
+        a, b = self.files[:2]
+        with open(a, "ab") as f:
+            f.write(b"more")
+        self._while_listing(lambda other: other.execute("UPDATE files SET user_override='replace' WHERE pkey=?",
+                                                        (key_of(b),)))
+        engine.sync_inventory(con, engine.Context(settings.load()))
+        self.assertEqual([r[0] for r in con.execute("SELECT pkey FROM files WHERE user_override='replace'")],
+                         [key_of(b)])
         con.close()
 
     def test_a_moved_file_you_mark_meanwhile_is_checked_as_new(self):

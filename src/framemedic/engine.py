@@ -320,8 +320,8 @@ def sync_inventory(con, ctx: Context) -> dict:
         cfg = {**cfg, "general": {**cfg["general"],
                                   "roots": {r: c for r, c in cfg["general"]["roots"].items() if r not in offline}}}
     ctx.progress("inventory", 0, 0, "Listing library files")
-    known = {r["pkey"]: (r["size"], r["mtime"], r["root"], r["user_override"])
-             for r in con.execute("SELECT pkey,size,mtime,root,user_override FROM files")}
+    known = {r["pkey"]: (r["size"], r["mtime"], r["root"])
+             for r in con.execute("SELECT pkey,size,mtime,root FROM files")}
     # a file found new or changed in a library folder listed before counts as new from now (a file copied or moved
     # in keeps its old modified time); the first listing of a folder doesn't make its whole contents new
     listed_roots = {v[2] for v in known.values()}
@@ -333,7 +333,7 @@ def sync_inventory(con, ctx: Context) -> dict:
     failed: list = []
     new_rows: list = []
     # Saved in one go once everything was read from the disks, which can take minutes: until then the window can save
-    # what you do there. What you mark meanwhile counts, also on a file that turns out to have changed.
+    # what you do there. (A file that has changed loses its mark, also one made meanwhile: that was for the file before.)
     found: list[tuple[str, tuple]] = []
     for root, path, size, mtime in walk_roots(cfg, junk, failed):
         k = key_of(path)
@@ -349,13 +349,12 @@ def sync_inventory(con, ctx: Context) -> dict:
             found.append(("""UPDATE files SET path=?, root=?, size=?, mtime=?, last_seen=?, probe_at=NULL,
                            probe_status=NULL, probe_detail=NULL, duration=NULL, info=NULL, deep_at=NULL,
                            deep_status=NULL, deep_detail=NULL, deep_errors=NULL, plex_flag=NULL,
-                           user_override=CASE WHEN user_override IS ? THEN NULL ELSE user_override END,
-                           verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
+                           user_override=NULL, verdict=NULL, hash=NULL, hash_at=NULL, hash_status=NULL,
                            hash_detail=NULL, hash_error=NULL, hash_error_at=NULL, hash_again=NULL,
                            deep_bad=NULL, fresh_left=NULL, verdict_before=NULL, meta_status=NULL, meta_detail=NULL,
                            tdarr_note=NULL, changed_at=?
                            WHERE pkey=?""",
-                          (path, root, size, mtime, ts, old[3], ts, k)))
+                          (path, root, size, mtime, ts, ts, k)))
             changed += 1
         elif old[2] != root:                  # library folders changed: the file belongs to another one now
             found.append(("UPDATE files SET root=? WHERE pkey=?", (root, k)))

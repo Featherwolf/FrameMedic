@@ -593,9 +593,12 @@ def finish_rechecks(con) -> int:
     return cur.rowcount
 
 
-def set_override(con, pkey: str, value: str | None) -> str | None:
-    con.execute("UPDATE files SET user_override=? WHERE pkey=?", (value, pkey))
-    v = refresh_verdict(con, pkey)
+def set_override(con, pkey: str, value: str | None, seen: tuple | None = None) -> str | None:
+    """Save (or clear) your mark on a file. Returns its verdict. seen: the size and modified time of the file you were
+    shown: when there's another one at its path by now, nothing is saved (None)."""
+    same = " AND size IS ? AND mtime IS ?" if seen else ""
+    cur = con.execute("UPDATE files SET user_override=? WHERE pkey=?" + same, (value, pkey, *(seen or ())))
+    v = refresh_verdict(con, pkey) if cur.rowcount else None
     con.commit()
     return v
 

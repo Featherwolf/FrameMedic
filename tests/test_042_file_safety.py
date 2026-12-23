@@ -73,6 +73,24 @@ class TestSortingKeepsTheSelectedFiles(_Rules):
         self.assertEqual([r[0] for r in self.con.execute("SELECT pkey FROM files WHERE user_override='replace'")],
                          [chosen])
 
+    def test_a_file_that_changed_since_the_list_was_loaded_is_not_marked(self):
+        """A scan can list a new file at the same path while the page still shows what was found on the old one."""
+        for value in ("replace", "ignore"):
+            self.page.reload()
+            self.highlight(0, 1)
+            old, same = self.page.selected()
+            self.con.execute("UPDATE files SET size=size+1, deep_status='ok' WHERE pkey=?", (old["pkey"],))
+            self.con.commit()
+            with mock.patch.object(page_files, "confirm", return_value=True):
+                self.page.mark(value)
+            self.assertEqual([r[0] for r in self.con.execute("SELECT pkey FROM files WHERE user_override=?", (value,))],
+                             [same["pkey"]])
+            self.assertIn("1 file(s)", self.page.note.text())
+            self.assertIn("1 changed since this list was loaded", self.page.note.text())
+            self.assertEqual({r["pkey"]: r["size"] for r in self.page.model.rows}[old["pkey"]], old["size"] + 1)
+            self.con.execute("UPDATE files SET user_override=NULL")
+            self.con.commit()
+
 
 class _LockedFile:
     """A real file of which 4 KB near the end can't be read (another program holds that part locked)."""
