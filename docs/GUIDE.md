@@ -10,7 +10,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   moved, deleted or replaced until you switch on Auto-replace.
 - **Brakes against a checking mistake.** A replacement that fails like the original pauses that item
   with both copies kept; 3 or more files flagged for the same kind of error message put on the safety
-  brake; and a file judged only on error counts must fail a second, plain CPU decode before it moves.
+  brake (unless you restored them all: those stay where they are anyway); and a file judged only on error
+  counts must fail a second, plain CPU decode before it moves.
 - **Fresh evidence before anything moves.** Before a file is replaced it must be unchanged since it
   was checked, and a new check must find the damage again. A file that can't be read (locked, busy, a
   share that dropped, a drive error) is retried later, not counted as corrupt: before a decode problem

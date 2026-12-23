@@ -12,7 +12,7 @@
 - A file on a failing drive or a dropped share is no longer called corrupt: before a file that won't decode counts
   as damaged, FrameMedic makes sure all of it can be read.
 - A file you restore from quarantine isn't replaced again unless you mark it *Replace on next run*. **Files** shows it
-  as *Restored by you*.
+  as *Restored by you*, and restored files alone don't set off the safety brake.
 - **Stop now** also stops the check made right before a replacement, and that file is then left where it is.
 - **Check now** no longer says OK for a file it couldn't read.
 

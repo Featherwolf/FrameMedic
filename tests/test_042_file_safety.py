@@ -517,6 +517,55 @@ class TestRestoredFilesStay(_Rules):
         self.assertEqual(self.shown()[1], {name: True})
         self.assertEqual(self.shown()[0], {name: "Restored by you"})
 
+    def test_damage_only_a_checksum_finds(self):
+        path = self.one_file()
+        name = os.path.basename(path)
+        engine.sync_inventory(self.con, self.ctx)
+        self.con.execute("UPDATE files SET changed_at=NULL")
+        self.con.commit()
+        self.confirm({"status": "ok", "detail": "", "errors": 0})
+        zeros = {"hash": "x", "zero_mib": 5, "size": os.path.getsize(path)}
+        with mock.patch.object(checks, "fingerprint", lambda p, background=True: dict(zeros)):
+            engine.run_checks(self.con, self.ctx, engine.Budget(self.ctx, respect_hours=False))
+        self.assertEqual(tuple(self.con.execute("SELECT verdict, hash_status FROM files").fetchone()),
+                         ("corrupt", "corrupt"))
+        self.assertEqual(self.shown()[0], {name: "Restored by you"})
+
+    def test_a_clean_checksum_leaves_the_note(self):
+        path = self.one_file()
+        self.check()
+        name = os.path.basename(path)
+        self.con.execute("UPDATE files SET hash='x', hash_status='ok', hash_at=1")
+        self.con.commit()
+        same = {"hash": "x", "zero_mib": 0, "size": os.path.getsize(path)}
+        with mock.patch.object(checks, "fingerprint", lambda p, background=True: dict(same)):
+            engine.run_checks(self.con, self.ctx, engine.Budget(self.ctx, respect_hours=False))
+        self.assertGreater(self.con.execute("SELECT hash_at FROM files").fetchone()[0], 1)      # (it was verified)
+        self.assertEqual(self.shown()[0], {name: "Restored by you"})
+
+    def test_a_long_list_doesnt_keep_an_earlier_restore_unlabelled(self):
+        """More damaged files than one scan replaces, the restored one last."""
+        keep = self.only(3)
+        self.restored_rows(keep[:1])
+        for i, f in enumerate(keep):
+            self.con.execute("UPDATE files SET mtime=?, changed_at=NULL WHERE pkey=?",
+                             (os.path.getmtime(f) + 0.1 * i, key_of(f)))
+        self.con.commit()
+        out = engine.plan_replacements(self.con, self.ctx, act=False, limit=1)
+        self.assertEqual({o["path"]: o["outcome"] for o in out}[keep[0]], "deferred", out)
+        self.assertEqual(self.shown()[0][os.path.basename(keep[0])], "Restored by you")
+
+    def test_a_later_check_or_another_database_ends_the_note(self):
+        path = self.one_file()
+        self.check()
+        self.assertEqual(reports.summary(self.con)["corrupt_restored"], 1)
+        self.con.execute("UPDATE files SET probe_at=?", (now() + 5,))
+        self.assertEqual(reports.summary(self.con)["corrupt_restored"], 0)
+        engine.plan_replacements(self.con, self.ctx, act=False, limit=1)       # (the next scan compares it again)
+        self.assertEqual(reports.summary(self.con)["corrupt_restored"], 1)
+        self.assertIn("restored_check", store.LOCAL_ONLY)
+        self.assertTrue(os.path.exists(path))
+
     def test_the_brake_goes_by_the_exact_file(self):
         """A result without a fingerprint could be any file: it counts as one that would be replaced."""
         keep = self.only(3)

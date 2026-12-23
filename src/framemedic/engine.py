@@ -919,10 +919,12 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
             return False
     restored = store.restored_ids(con)
 
-    def checked(check, path, *a, **kw) -> dict:
-        """The check, and for what may be damaged whether it's a file you restored (its own fingerprint says)."""
+    def checked(check, path, checksum, *a, **kw) -> dict:
+        """The check, and for what may be damaged whether it's a file you restored (its own fingerprint says).
+        checksum: the file's checksum from before, if any (one that finds zeros or a change has no status yet)."""
         res = check(path, *a, **kw)
-        if restored and res.get("status", "corrupt") == "corrupt":        # (a checksum has no status of its own)
+        if restored and (res.get("status") == "corrupt" or res.get("zero_mib", 0) >= 2
+                         or (checksum and "hash" in res and res["hash"] != checksum)):
             res["restored"] = quick_id(path) in restored
         return res
     workers = max(1, int(cfg["schedule"]["workers"]))
@@ -965,12 +967,13 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                         stats["tdarr_busy"] = len(tdarr_held)
                         continue
                     if task == "probe":
-                        fut = pool.submit(checked, functools.partial(checks.probe, cfg), r["path"])
+                        fut = pool.submit(checked, functools.partial(checks.probe, cfg), r["path"], None)
                     elif task in ("hash", "verify"):
-                        fut = pool.submit(checked, checks.fingerprint, r["path"], background=not in_active_hours())
+                        fut = pool.submit(checked, checks.fingerprint, r["path"], r["hash"],
+                                          background=not in_active_hours())
                     else:
                         fut = pool.submit(checked, functools.partial(_deep_check_of_this_file, cfg), r["path"],
-                                          r["duration"] or 0, json.loads(r["info"] or "{}"), is_new_row(r, newcut))
+                                          None, r["duration"] or 0, json.loads(r["info"] or "{}"), is_new_row(r, newcut))
                     running[fut] = r
                     started_at[fut] = time.monotonic()
                     wall_at[fut] = time.time()
@@ -1010,7 +1013,10 @@ def run_checks(con, ctx: Context, budget: Budget, sample: list[str] | None = Non
                     stats["time"][task] += elapsed
                     if task in ("hash", "verify") and "hash" in res:
                         stats["bytes_hashed"] += res.get("size", 0)
+                        yours = res.get("restored")
                         res = _apply_fingerprint(con, r, res, fp)
+                        if yours is not None:            # (not compared: what was noted before stays)
+                            res["restored"] = yours
                         stats["fingerprinted" if task == "hash" else "verified"] += 1
                         if task == "verify":
                             stats["bytes_verified"] += res.get("size", 0) or r["size"] or 0
@@ -2715,6 +2721,8 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     cands = [r for r in cands if r["pkey"] not in awaiting or r["user_override"] == "replace"]
     # files you restored from quarantine, by content (so also after a rename): only your own mark replaces them again
     restored = store.restored_ids(con)
+    if restored:
+        _note_earlier_restores(con, cands, restored)
     stamp = dt.date.today().isoformat()
     outcomes: list[dict] = []
     done = 0
@@ -2752,9 +2760,6 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
             continue
         if restored and f["user_override"] != "replace":
             q = quick_id(f["path"])
-            if q in restored:                        # (a result from before 0.4.2 has no note of it yet)
-                store.note_restored(con, f["pkey"], True)
-                con.commit()
             if q is None or q in restored:           # (can't tell: left alone, in case it's one of them)
                 outcomes.append({**o, "outcome": "skipped", "note": RESTORED_NOTE if q else UNREADABLE_NOTE})
                 continue
@@ -2864,6 +2869,20 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         if res.get("outcome") == "replaced":
             live.replaced_one()
     return outcomes
+
+
+def _note_earlier_restores(con, cands, restored: set) -> None:
+    """Results from before 0.4.2 have no note that the file is one you restored: added here, whatever the limits
+    let this scan do. Only likely ones are read (where one was put back, or by the deep check's fingerprint)."""
+    keys = {r[0] for r in con.execute("SELECT pkey FROM actions WHERE status='restored' AND imported IS NULL")}
+    for f in cands:
+        if f["user_override"] == "replace" or \
+                f["restored_check"] == max(f["deep_at"] or 0, f["probe_at"] or 0):        # (noted, and still holds)
+            continue
+        if (f["pkey"] in keys or f["local_deep_qid"] in restored or ".restored" in os.path.basename(f["path"])) \
+                and quick_id(f["path"]) in restored:
+            store.note_restored(con, f["pkey"], True)
+    con.commit()
 
 
 def _still_wanted(con, f, o, outcomes) -> bool:
