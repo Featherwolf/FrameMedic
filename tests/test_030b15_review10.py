@@ -16,10 +16,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
+from _fakepc import PC, Disk, DriveCase  # noqa: E402
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from framemedic import diagnostics, engine, paths, smart, updater  # noqa: E402
+from framemedic import diagnostics, engine, paths, updater  # noqa: E402
 
 _KEEP = []
 
@@ -136,17 +137,19 @@ class TestExportsAndDrives(_Home):
             with zipfile.ZipFile(diagnostics.export(out, deidentified=deid)) as z:
                 self.assertFalse([n for n in z.namelist() if "deletions" in n])
 
-    def test_a_non_recoverable_error_is_failing(self):
-        disks = [{"DeviceId": 1, "SerialNumber": "S1", "HealthStatus": "Unknown", "OperationalStatus": ["Non-Recoverable Error"]}]
-        with mock.patch.object(smart, "_ps_json", side_effect=[disks, []]):
-            self.assertEqual(smart._windows_disks()[0]["status"], "failing")
-
     def test_rollback_hands_its_fingerprint_to_the_move(self):
         src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "framemedic",
                                 "engine.py"), encoding="utf-8").read()
         i = src.index("def _put_back(")
         self.assertIn("safe_move(q, orig, expect_qid=recorded)", src[i:src.index("\ndef ", i + 10)])
         self.assertFalse(hasattr(engine, "repair_notes"))
+
+
+class TestErrorsWindowsReports(DriveCase):
+    def test_a_non_recoverable_error_is_failing(self):
+        self.pc = PC(Disk(1, "ZX10001A", health=5, ops=[7]))
+        self.check()
+        self.assertEqual([r["status"] for r in self.rows()], ["failing"])
 
 
 if __name__ == "__main__":

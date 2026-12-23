@@ -19,8 +19,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
+from _fakepc import PC, Disk, DriveCase  # noqa: E402
 
-from framemedic import clients, engine, settings, smart, store, updater, winfile  # noqa: E402
+from framemedic import clients, engine, settings, store, updater, winfile  # noqa: E402
 from framemedic.util import key_of, quick_id  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -150,13 +151,16 @@ class TestDownloadsHeldThroughUse(_Home):
         self.assertIn("undo()", src[i:])
 
 
-class TestDriveFailures(_Home):
+class TestErrorsWindowsReports(DriveCase):
     def test_a_hardware_error_is_failing(self):
-        disks = [{"DeviceId": 1, "SerialNumber": "S1", "HealthStatus": "Unknown", "OperationalStatus": "Device Hardware Error"},
-                 {"DeviceId": 2, "SerialNumber": "S2", "HealthStatus": "Unknown"}]
-        with mock.patch.object(smart, "_ps_json", side_effect=[disks, []]):
-            self.assertEqual([d["status"] for d in smart._windows_disks()], ["failing", "healthy"])    # as beta.14
+        bad, odd = Disk(1, "ZX10001A", health=5, ops=[53272]), Disk(2, "ZX10002B", health=5, ops=[])
+        self.pc = PC(bad, odd)
+        self.check()
+        self.assertEqual([self.row(d)["status"] for d in (bad, odd)], ["failing", "unknown"])
+        self.assertTrue(self.paused())
 
+
+class TestDriveFailures(_Home):
     def test_no_automatic_deletion_while_a_drive_reports_failing(self):
         ctx = mock.Mock(cfg={"smart": {"enabled": True, "pause_replacements_if_failing": True}},
                         fresh_disks=[{"status": "failing", "disk": "Disk 1", "model": "M"}])

@@ -17,8 +17,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
+from _fakepc import PC, Disk, DriveCase  # noqa: E402
 
-from framemedic import clients, diagnostics, engine, settings, smart, store, updater  # noqa: E402
+from framemedic import clients, diagnostics, engine, settings, store, updater  # noqa: E402
 from framemedic.util import key_of, quick_id  # noqa: E402
 from test_replace_rules import CORRUPT, _Rules  # noqa: E402
 
@@ -116,13 +117,14 @@ class TestIdsBelongTogether(unittest.TestCase):
             keyish._checked_match({"parent_id": 12345678, "file_id": 2, "item_ids": [1]})
 
 
-class TestADriveFailureIsNeverHidden(unittest.TestCase):
+class TestADriveFailureIsNeverHidden(DriveCase):
     def test_either_sources_failure_counts(self):
-        win = [{"disk": "Disk 1", "serial": "S1", "status": "failing", "detail": "Unhealthy"}]
-        sc = [{"disk": "/dev/sda", "serial": "S1", "status": "healthy", "detail": "fine"}]
-        with mock.patch.object(smart, "_windows_disks", return_value=win), \
-                mock.patch.object(smart, "_smartctl_disks", return_value=sc):
-            self.assertEqual(smart.scan("C:\\smartctl.exe")[0]["status"], "failing")
+        for bad in ({"health": 2}, {"passed": False}):
+            d = Disk(1, "ZX10001A", **bad)
+            self.pc = PC(d)
+            self.con.execute("DELETE FROM drive_health")
+            self.check(admin=True)
+            self.assertEqual([r["status"] for r in self.rows()], ["failing"], bad)
 
 
 class TestUpdates(_Home):

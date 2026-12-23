@@ -14,7 +14,7 @@ import re
 import threading
 import time
 
-from . import APP_ID, active_hours, checks, credstore, live as live_mod, paths, proc, settings as settings_mod, smart, store
+from . import APP_ID, active_hours, checks, credstore, drives, live as live_mod, paths, proc, settings as settings_mod, smart, store
 from .clients import ApiError, Arr, Bazarr, MediaBrowser, Plex, Sabnzbd, Tdarr, shares_saved_key
 from .util import fmt_ts, key_of, now, quick_id
 
@@ -1358,12 +1358,13 @@ def _move_held(src: str, dst: str, expect_qid: str | None = None, expect: tuple 
 
 
 def _drives_checked_ago(con) -> float:
-    """Seconds since the last saved drive check (never: infinity)."""
+    """Seconds since the last saved drive check (never, or saved with a clock that was ahead: infinity)."""
     try:
-        row = con.execute("SELECT MAX(at) FROM drive_health").fetchone()
+        at = smart.last_check(con)
     except Exception:                        # noqa: BLE001 - (can't tell: check again)
         return float("inf")
-    return now() - row[0] if row and row[0] else float("inf")
+    ago = now() - at if at else -1
+    return ago if ago >= 0 else float("inf")
 
 
 def _failing_drive(con, ctx) -> list:
@@ -1930,8 +1931,9 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
         _drop_unasked(con)
         con.commit()
         return out
-    if _failing_drive(con, ctx):
-        log.info("a drive reports failing: no quarantined files are deleted until it doesn't")
+    bad = _failing_drive(con, ctx)
+    if bad:
+        log.info("no quarantined files are deleted for now: %s", drives.why_paused(bad))
         _drop_unasked(con)
         con.commit()
         return out
@@ -2796,8 +2798,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     if act and cfg["smart"].get("enabled") and cfg["smart"].get("pause_replacements_if_failing"):
         bad = _failing_drive(con, ctx)
         if bad:
-            names = ", ".join(sorted({f"{d.get('model') or ''} ({d.get('disk') or ''})" for d in bad}))
-            return [{"outcome": "braked", "note": f"Replacements paused: drive health reports a failing disk: {names}"}]
+            return [{"outcome": "braked", "note": f"Replacements paused: {drives.why_paused(bad)}"}]
     if act:
         sig_brake = signature_brake(con, ctx)
         if sig_brake:
@@ -3558,9 +3559,10 @@ def notify_run(con, ctx, stats: dict, started: float) -> list[str]:
         from . import notify
         attention = con.execute("SELECT COUNT(*) FROM actions WHERE status='needs_attention' AND imported IS NULL "
                                 "AND updated >= ?", (started,)).fetchone()[0]
-        failing = sum(1 for d in (getattr(ctx, "fresh_disks", None) or []) if isinstance(d, dict)
-                      and d.get("status") == "failing")
-        msg = notify.run_message(stats, attention, failing, n)
+        bad = [d for d in (getattr(ctx, "fresh_disks", None) or []) if isinstance(d, dict) and d.get("status") == "failing"]
+        # one that isn't connected any more is told once, not every night until it's forgotten
+        gone = [(d["at"], d["state"].get("missing")) for d in bad if d.get("kind") == "missing"]
+        msg = notify.run_message(stats, attention, len(bad) - len(gone), n, sum(at == since for at, since in gone))
         return notify.send(ctx.settings, *msg) if msg else []
     except Exception as e:                         # noqa: BLE001
         log.info("notification not sent: %s", e if isinstance(e, ApiError) else type(e).__name__)
@@ -4423,7 +4425,8 @@ def run(ctx: Context, report_only: bool = False, minutes: float | None = None,
                                                                      > 86400)):
                 ctx.progress("drives", 0, 0, "Checking drive health")
                 try:
-                    disks, saved = smart.check_and_record(con, ctx.tools.get("smartctl", ""))
+                    disks, saved = smart.check_and_record(con, ctx.tools.get("smartctl", ""), stop=lambda: (
+                        ctx.cancel.is_set() or ctx.stop_now.is_set() or stop_requested()))
                     ctx.fresh_disks = disks                     # (used by the brake even if saving failed)
                 except Exception as e:
                     log.warning("drive health check failed: %s", e)

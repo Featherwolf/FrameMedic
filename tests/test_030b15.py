@@ -245,7 +245,7 @@ class TestRoundFifteen(_Home):
             self.assertTrue(os.path.isabs(proc.system_powershell()))
         for mod in (scheduler, smart):
             src = open(mod.__file__, encoding="utf-8").read()
-            self.assertIn("run_tool([system_powershell(), ", src)
+            self.assertRegex(src, r"run(_tool)?\(\[system_powershell\(\), ")
             self.assertNotIn('run_tool(["powershell"', src)
 
     def test_the_release_build_checks_its_tag(self):

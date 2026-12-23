@@ -27,6 +27,15 @@
 - Damage is checked again where it was found before a file is replaced. If only reading the whole file showed it, the
   whole file is read again. Before, such a file could be checked again every scan and never replaced.
 
+**Drive health**
+- What SMART found stays until SMART reads that value again. Before, a check without administrator rights put a
+  failing or worn drive back to "healthy".
+- Failed self-tests, errors a drive couldn't correct, many unreadable sectors and values below the maker's limit now
+  count. An old count of cable errors doesn't any more: only one that's rising does.
+- Each drive is listed once, by its own serial, and what was found follows it when Windows gives it another number.
+- A failing drive that isn't connected any more is shown, and keeps replacements paused. Before, only what SMART had
+  found was kept.
+
 **More thorough**
 - A missing ending is found even when only a few seconds are gone, in MKV and MP4 files that record their size.
 - Checksums notice much smaller gaps (from 128 KB in most files) and make the file suspect.

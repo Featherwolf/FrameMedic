@@ -45,6 +45,8 @@ VERDICTS = ("ok", "pending", "suspect", "corrupt", "ignored")
 
 # columns added after 0.1.0 (added to existing databases on open)
 _MIGRATIONS = {
+    # what's known of each drive (0.4.2: drives.py), in the newest check's rows only
+    "drive_health": [("state", "TEXT")],
     "runs": [("status", "TEXT"), ("reason", "TEXT"), ("resume_at", "REAL"), ("updated", "REAL"),
              ("imported", "INTEGER"),
              # "new": a short run of new downloads (0.4.0): not a scan, so never the "last scan" or in the history
