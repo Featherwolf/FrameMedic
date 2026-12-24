@@ -22,6 +22,7 @@ import random
 import re
 import threading
 import time
+from collections import Counter
 from typing import NamedTuple
 
 from . import layout, paths, proc
@@ -1416,11 +1417,11 @@ def _next_keyframe(cfg, path: str, vidx: int, start: float, clock: float, left: 
 def _nothing_lost(cfg, path: str, vidx: int, r: dict, length: float, info: dict, duration: float, dec,
                   joined: bool = True) -> bool | None:
     """A sample (almost) without frames: does the file just have no new picture there? (It stands still, starts later
-    or ends earlier than the sound, or two recordings are joined.) Yes when pictures come after it, or it's near the
-    file's end, all the file lists from the keyframe before it up to those decode without errors, and nothing shows that
-    a part in between is missing. (A stretch cut out without a trace looks the same: this is never more than a reason
-    not to call the file corrupt.) None: it couldn't be told, because listing or decoding that part failed or took too
-    long. joined: is it all right when two recordings joined there give errors up to the next keyframe?"""
+    or ends earlier than the sound, two recordings are joined, or one had no reception for a while.) Yes when pictures
+    come after it, or it's near the file's end, and nothing shows that a part in between is missing. All that's listed
+    from the keyframe before it up to those has to decode without errors as well, unless there's a pause and joined is
+    set. (A stretch cut out without a trace looks the same: this is never more than a reason not to call the file
+    corrupt.) None: it couldn't be told, because listing or decoding that part failed or took too long."""
     clock = _start_time(cfg, path)
     if clock is None:
         return None
@@ -1442,7 +1443,7 @@ def _nothing_lost(cfg, path: str, vidx: int, r: dict, length: float, info: dict,
             ends = _last_packets(cfg, path, duration, clock)
             if ends is None:
                 return None
-            if ends.get(vidx, 0.0) < 0.75 * duration or max(ends.values()) < duration - 60:
+            if ends.get(vidx, 0.0) < 0.75 * duration or max(ends.values()) < duration - (60 if joined else 5):
                 return False
             end, ended = min(end, clock + max(ends.values())), True
     if pictures is not None and lo > clock and not any(p.time < start for p in pictures):
@@ -1506,21 +1507,12 @@ def _nothing_lost(cfg, path: str, vidx: int, r: dict, length: float, info: dict,
         if whole is not False:
             return whole and beside()
     # Two recordings joined, or one that had no reception for a while? Then the last picture before the pause can be cut
-    # short, and those after it refer to pictures that aren't there, up to the next keyframe. The rest has to play
+    # short, and those after it refer to pictures that aren't there. (Errors beside it count as they do anywhere else)
     times = [*([] if before else [last]), *(p.time for p in pictures)]
-    pause = next(((a, b) for a, b in zip(times, times[1:]) if b - a > 1 and a < end and b > start), None)
-    if pause is None or any(structure) or not joined:
+    if any(structure) or not joined or \
+            not any(b - a > 1 and a < end and b > start for a, b in zip(times, times[1:])):
         return False
-    all_there = beside()
-    if not all_there:
-        return all_there
-    up_to_it = plays(since, pause[0] - 1, lead, cut) if pause[0] - 1 > cut else True
-    if not up_to_it:
-        return up_to_it
-    again = next((k for k in keys if k.time >= pause[1] + 0.5), None)    # (right after a join, ffmpeg can still trip)
-    if again is None:
-        return None
-    return plays(again.decode - 0.05 if recording else again.time + 0.2, again.time + 3, None, again.time + 0.5)
+    return beside()
 
 
 def _said(r: dict | None) -> int:
@@ -1528,9 +1520,11 @@ def _said(r: dict | None) -> int:
     return r.get("video", r["errors"]) - r.get("setup_lines", 0) if r else 0
 
 
-def _side_by_side(path: str, stored: list[_Packet], since: float, until: float, duration: float, info: dict) -> bool:
+def _side_by_side(path: str, stored: list[_Packet], since: float, until: float, duration: float,
+                  info: dict) -> bool | None:
     """Has the file something stored for every second between these times, or else, with a pause, all of it right next
-    to each other? Then nothing in between was lost. (An MP4's index would list what's missing.)"""
+    to each other? Then nothing in between was lost. (An MP4's index would list what's missing.) None: it couldn't be
+    read."""
     if "mp4" in (info.get("container") or ""):
         return True
     between = [p for p in stored if since - 1 <= p.time <= until + 1]
@@ -1539,18 +1533,51 @@ def _side_by_side(path: str, stored: list[_Packet], since: float, until: float, 
     if all(b.time - a.time <= 1.0 for a, b in zip(between, between[1:])):
         return True
     places = [p.pos for p in between if p.pos is not None]
-    try:
-        room = (64 << 10) + os.path.getsize(path) / max(1.0, duration) / 2     # (for what isn't listed)
-    except OSError:
-        return False
     if not places:
         return False
-    end = 0                                          # (in the order they're stored, which isn't that of their times)
-    for p in sorted((p for p in stored if p.pos is not None), key=lambda p: p.pos):
-        if p.pos - end > room and min(places) <= end and p.pos <= max(places):
-            return False
-        end = max(end, p.pos + p.size)
+    try:
+        room = (64 << 10) + os.path.getsize(path) / max(1.0, duration) / 2     # (for what isn't listed)
+        end = 0                                      # (in the order they're stored, which isn't that of their times)
+        for p in sorted((p for p in stored if p.pos is not None), key=lambda p: p.pos):
+            if p.pos - end > room and min(places) <= end and p.pos <= max(places) and \
+                    not ("mpegts" in (info.get("container") or "") and _only_filler(path, end, p.pos, room, stored)):
+                return False
+            end = max(end, p.pos + p.size)
+    except OSError:
+        return None
     return True
+
+
+def _only_filler(path: str, start: int, end: int, room: float, stored: list[_Packet]) -> bool:
+    """Is there nothing between two places of an MPEG transport stream, apart from some bytes (room), but packets that
+    hold none of what's stored? Empty ones keep its bit rate constant or its clock going, and it repeats the tables of
+    what's in it."""
+    held = set()                                     # (the numbers of the packets with picture or sound)
+    with open(path, "rb") as fh:
+        for pos in {p.stream: p.pos for p in stored if p.pos is not None}.values():
+            fh.seek(pos)
+            head = fh.read(19)
+            head = next((head[n:] for n in (0, 4, 16) if head[n:n + 1] == b"\x47"), b"")
+            if len(head) > 2:
+                held.add((head[1] & 31, head[2]))
+        fh.seek(start)
+        at, rest, other, step = start, b"", 0, 188
+        while held and at < end and other <= room:
+            if proc.ABORT.is_set():
+                raise proc.Aborted()
+            got = fh.read(min(64 << 10, end - at))
+            if not got:
+                break
+            at, data = at + len(got), rest + got
+            if data[::step].count(0x47) < len(data[::step]):       # (where do they start?)
+                step, first = _packet_starts(data)
+                data, other = data[first:], other + first
+            whole = len(data) // step * step
+            kinds = Counter(zip(*(data[n:whole:step] for n in range(4))))
+            other += step * sum(n for (mark, a, b, c), n in kinds.items()
+                                if mark != 0x47 or (a & 31, b) in held and c & 16)       # (16: there's something in it)
+            rest = data[whole:]
+    return bool(held) and at == end and other + len(rest) <= room
 
 
 def _audio_maps(audio) -> list[str]:

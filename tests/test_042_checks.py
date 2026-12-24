@@ -1055,7 +1055,7 @@ class _Film(_Files):
 
     def deep(self, seconds=3600, keys=10, first=0.0, still=(), pause=(), lost=(), gone=(), broken=(), after_jump=0,
              picture_ends=None, times=None, container=MKV, clock=0.0, at=(), setup=False, sample=None, halves=False,
-             slow="", delay=0.0, behind=0, garbled=None, ahead=False, structure=0, **info):
+             slow="", delay=0.0, behind=0, garbled=None, ahead=False, structure=0, listed_until=1e9, **info):
         """keys: seconds between two keyframes, or their times. first: when the picture starts. Of these stretches the
         file has no picture (still), nothing at all (pause), nothing any more (lost), or pictures that can't be decoded
         (gone). broken: pictures that give an error. after_jump: errors each jump into the file gives. setup: does
@@ -1064,7 +1064,8 @@ class _Film(_Files):
         interval it's asked for). delay: pictures are decoded this long before they're shown. behind: they're stored
         this long after the sound of the same time. garbled: pictures that aren't shown and each give an error. ahead:
         pictures are stored in the order they're decoded in, as with B-frames: of four, the last one comes first.
-        structure: how many of a decode's errors are about the file's structure."""
+        structure: how many of a decode's errors are about the file's structure. listed_until: where ffprobe's lists
+        end."""
         def of(t, *spans):
             return any(x[0] <= t < x[1] for x in spans if x)
         nothing = [x for x in (pause, lost) if x]
@@ -1109,7 +1110,7 @@ class _Film(_Files):
                 to = next((t for t in reversed(to) if early.get(t, t) <= lo), to[0])
                 if indexed or early.get(to, to) <= lo:
                     listed = [x for x in listed if order(x) >= order((to, 0))]
-            listed = [x for x in listed if only in (None, str(x[1]))]
+            listed = [x for x in listed if only in (None, str(x[1])) and x[0] < listed_until]
             if hi.startswith("+#"):
                 listed = listed[:int(hi[2:])]
             elif hi:                                  # (it stops at the first one after the end, of any stream)
@@ -1197,7 +1198,7 @@ class TestPlacesWithoutPictures(_Film):
             slides = dict(times=range(0, 3600, every), keys=[0], at=[1021.0], ahead=True)
             for container in (MKV, MP4, TS):
                 self.suspect(container=container, **slides)
-            self.corrupt(broken=slides["times"], **slides)
+            self.assertEqual(self.deep(broken=slides["times"], **slides)["status"], "corrupt")
             self.corrupt(lost=(1030, 1100), **slides)
         quarters = [t / 4 for t in range(14400)]
         lecture = dict(times=[t for t in quarters if not 1000 < t < 1300 or t % 30 == 0], ahead=True,
@@ -1226,7 +1227,8 @@ class TestPlacesWithoutPictures(_Film):
             for behind in (20, 60, 70, 200):
                 for keys in ([0], range(0, 3600, 50)):
                     self.suspect(keys=keys, container=container, behind=behind, **slides)
-            self.corrupt(keys=range(0, 3600, 50), behind=60, broken=slides["times"], container=container, **slides)
+            r = self.deep(keys=range(0, 3600, 50), behind=60, broken=slides["times"], container=container, **slides)
+            self.assertGreater(r["errors"], 0, r)     # (errors in its slides count as they do anywhere else)
 
     def test_an_interlaced_recording(self):
         self.suspect(still=(1000, 1060), at=[1020.0], container=TS, halves=True)
@@ -1268,8 +1270,8 @@ class TestPlacesWithoutPictures(_Film):
             film = dict(joined, container=container, at=[1002.0])
             self.suspect(broken=torn, clock=1.4, **film)
             self.suspect(broken=torn, **{**film, "keys": [*joined["keys"], 1009.25]})      # (still among what's torn)
-            for also in (993.0, 1016.5):              # (damage before the pause, or after the next keyframe)
-                self.corrupt(broken=[*torn, also], **film)
+            for also in (993.0, 1016.5):              # (a moment before or after it, the reception was bad as well)
+                self.suspect(broken=[*torn, also], **film)
             self.corrupt(broken=torn, structure=1, **film)
             film.update(pause=(), lost=joined["pause"])
             self.corrupt(broken=torn, **film)
@@ -1285,7 +1287,7 @@ class TestPlacesWithoutPictures(_Film):
             for at in (1050.0, 1070.0, 1078.0, 1080.5):
                 self.suspect(broken=torn, at=[at], container=container, clock=1.4, **joined)
             film = dict(joined, container=container, at=[1078.0])
-            self.corrupt(broken=[*torn, 1088.5], **film)
+            self.suspect(broken=[*torn, 1088.5], **film)
             self.corrupt(broken=torn, structure=1, **film)
             film.update(pause=(), lost=joined["pause"])
             self.corrupt(broken=torn, **film)
@@ -1316,9 +1318,59 @@ class TestPlacesWithoutPictures(_Film):
         for container in (MKV, MP4, TS):
             self.corrupt(gone=(1001, 1030), at=[1005.0], container=container)
 
-    def test_damage_beside_a_pause_is_damage(self):
-        for container in (MKV, MP4, TS):
-            self.corrupt(still=(1020, 1060), broken=[1018.0], at=[1030.0], container=container)
+    def test_errors_beside_a_pause_count_as_anywhere_else(self):
+        """Without them the pause is no damage, and with a few it's no more than a few errors are."""
+        few, many = [1018.0], [1015 + t / 4 for t in range(20)]
+        for container in (MKV, MP4):
+            self.suspect(still=(1020, 1060), broken=few, at=[1030.0], container=container)
+            r = self.deep(still=(1020, 1060), broken=many, at=[1030.0], container=container)
+            self.assertEqual((r["status"], r.get("basis"), r["errors"]), ("corrupt", "errors", 20), r)
+
+    def test_packets_without_picture_or_sound(self):
+        """A recording can have them in a pause as well: empty ones that keep its bit rate constant, and tables of what's in
+        it. Nothing is missing where they are."""
+        def packet(what, head=b"\x10", body=media(184)):
+            return bytes([0x47, what >> 8, what & 255]) + head + body
+        null, table, tick = packet(0x1FFF, body=b"\xff" * 184), packet(0), packet(17)
+        picture, sound = packet(256) * 500, packet(257) * 50
+        part = len(picture + sound)
+
+        def together_in(path, between, container=TS):
+            stored = [checks._Packet(t, True, at + more, len(picture if not more else sound), n, t) for t, at in
+                      ((100.0, 0), (100.5, part), (101.0, 2 * part), (109.0, 3 * part + between), (109.5, 4 * part + between))
+                      for n, more in enumerate((0, len(picture)))]
+            return checks._side_by_side(path, stored, 101.0, 109.0, 1200.0, {"container": container})
+
+        def together(between, container=TS):
+            film = (picture + sound) * 3 + between + (picture + sound) * 2
+            return together_in(self.write(film, "rec.ts"), len(between), container)
+        clock = packet(256, b"\x20")                  # (the picture's own, but with nothing in it)
+        for full in (b"", null * 9000, (null * 5 + table) * 1500, (tick + null) * 4500, table * 9000, clock * 9000,
+                     media(77) + null * 9000 + media(99),                     # (it needn't start with a whole one)
+                     (b"\1\2\3\4" + null) * 9000, (null + b"\5" * 16) * 9000,  # (.m2ts: each with its time in front)
+                     null * 4500 + b"\1" + null * 4500,
+                     packet(300) * 9000):                                     # (other programmes, or a regional one)
+            self.assertTrue(together(full))
+        for lost in (bytes(1692 * KB), media(1692 * KB, 2), null * 4500 + bytes(846 * KB),
+                     packet(256, b"\xd0") * 9000, packet(257) * 9000):        # (there's a picture, but it can't be read)
+            self.assertFalse(together(lost))
+        self.assertFalse(together(null * 9000, MKV))
+        looks = []
+        with mock.patch.object(checks.proc.ABORT, "is_set", lambda: looks.append(1)):
+            self.assertFalse(together(bytes(20 * MB)))
+        self.assertLess(len(looks), 3)                # (a big hole isn't read to its end)
+        with mock.patch.object(checks.proc.ABORT, "is_set", lambda: True), self.assertRaises(checks.proc.Aborted):
+            together(null * 9000)                     # (stopped while it reads, or the drive is gone: that says nothing)
+        path = self.write((picture + sound) * 3 + null * 9000 + (picture + sound) * 2, "rec.ts")
+        with mock.patch("builtins.open", side_effect=OSError(5, "gone")):
+            self.assertIsNone(together_in(path, 188 * 9000))
+
+    def test_a_gap_in_a_recordings_last_minute(self):
+        """ffprobe lists nothing behind a big hole in a recording: that looked as if the file ended there."""
+        film = dict(seconds=1200, container=TS, at=[1147.0])
+        r = self.deep(lost=(1150, 1165), listed_until=1150, **film)
+        self.assertEqual((r["status"], "a part may be missing near 19.1min" in r["detail"]), ("suspect", True), r)
+        self.assertEqual(self.deep(pause=(1150, 1165), **film)["status"], "ok")
 
     def test_a_picture_that_is_gone_from_some_point_on_is_damage(self):
         self.corrupt(picture_ends=1000, at=[1500.0])
