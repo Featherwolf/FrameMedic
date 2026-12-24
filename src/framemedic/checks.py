@@ -504,6 +504,37 @@ def _time_lost(path: str, places: list[int]) -> list[bool | None]:
     return out
 
 
+def _unused_room(path: str) -> bool:
+    """Does a recording have zeros, 60 KB or more in a row, of which its own clock doesn't say that a part is missing?
+    ffmpeg can't read past 64 KB without a packet: its jumps can land there from minutes away, and fail."""
+    enough, few = bytes(60 << 10), bytes(4 << 10)
+    at, last, missing = 0, b"", 0
+    _thread_background(True)
+    try:
+        with open(path, "rb") as fh:
+            while missing < 50:                      # (so many lost parts are enough)
+                if proc.ABORT.is_set():
+                    raise proc.Aborted()
+                got = fh.read(1 << 20)
+                if not got:
+                    break
+                data = last + got
+                # (so many zeros in a row are zeros for 4 KB at one of these places: that's quicker to see)
+                zeros = data.find(enough) if any(data[n:n + 4096] == few for n in range(0, len(data), 56 << 10)) else -1
+                if zeros < 0:
+                    at, last = at + len(got), data[1 - len(enough):]
+                    continue
+                place = at - len(last) + zeros
+                if _time_lost(path, [place]) != [True]:
+                    return True
+                missing += 1
+                at, last = _zeros_around(fh, place)[1], b""
+                fh.seek(at)
+    finally:
+        _thread_background(False)
+    return False
+
+
 MAX_PLACES = 8           # places in one file where the picture is decoded to see whether it's broken
 
 
@@ -1980,6 +2011,13 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
               key=lambda e: (e["level"], e["errors"]))
     total_err = err["errors"]
     notes = opened["notes"]
+    if hard and _of_packets(info):
+        try:
+            if _unused_room(path):                   # (then it's no proof that nothing is shown at some place)
+                problems.insert(0, "; ".join(hard) + ": that can come from zero bytes in the file, which may be unused room")
+                hard = []
+        except OSError as e:
+            return _unread(e.strerror or str(e))
     if hard:
         return _damage(path, {"status": "corrupt", "detail": "; ".join(hard + ([err["detail"]] if total_err else [])),
                               "errors": total_err, "bad_at": bad_at})

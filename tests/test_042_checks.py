@@ -839,6 +839,29 @@ class TestARecordingsOwnClock(_Files):
                     room = bytes(size - len(a) % 1024 + 512 * (not even))
                     self.assertIsNot(self.look(a + room + b, [len(a) + 1000]), True, (self.kind, before, size))
 
+    def test_unused_room_anywhere(self):
+        for self.kind in ("ts", "m2ts", "204", "mpg", "mpeg1"):
+            def film(*parts):
+                return b"".join(bytes(p) if isinstance(p, int) else recording(*p[:2], self.kind)[p[2]:] for p in parts)
+            big, small, a = 700 * KB + 512, 50 * KB, (0, 6, 0)       # (700 KB: 2.9 seconds)
+            for what, answer, data in (
+                    ("nothing", False, film(a, (6, 12, 0))), ("too little to matter", False, film(a, small, (6, 12, 0))),
+                    ("room", True, film(a, big, (6, 12, 0))), ("room at the end", True, film(a, big)),
+                    ("a hole", False, film(a, big, (9, 15, 77))),
+                    ("a hole, and room", True, film(a, big, (9, 15, 77), big, (15, 21, 0))),
+                    ("no clock", True, media(MB) + bytes(big) + media(MB))):
+                with self.subTest(what, kind=self.kind):
+                    self.assertIs(checks._unused_room(self.write(data, "rec.ts")), answer)
+
+    def test_looking_for_unused_room_ends(self):
+        many = self.write(b"".join(media(100 * KB, n) + bytes(100 * KB) for n in range(80)), "rec.ts")
+        for answer, looks in ((True, 50), (None, 1)):                            # (so many lost parts are enough)
+            with mock.patch.object(checks, "_time_lost", return_value=[answer]) as asked:
+                self.assertIs(checks._unused_room(many), answer is None)
+                self.assertEqual(asked.call_count, looks)
+        with mock.patch.object(checks.proc.ABORT, "is_set", lambda: True), self.assertRaises(checks.proc.Aborted):
+            checks._unused_room(many)
+
     def test_two_rooms_close_together(self):
         """The part of the film between them isn't missing."""
         self.kind = "ts"
@@ -1055,7 +1078,7 @@ class _Film(_Files):
 
     def deep(self, seconds=3600, keys=10, first=0.0, still=(), pause=(), lost=(), gone=(), broken=(), after_jump=0,
              picture_ends=None, times=None, container=MKV, clock=0.0, at=(), setup=False, sample=None, halves=False,
-             slow="", delay=0.0, behind=0, garbled=None, ahead=False, structure=0, listed_until=1e9, **info):
+             slow="", delay=0.0, behind=0, garbled=None, ahead=False, structure=0, listed_until=1e9, data=None, **info):
         """keys: seconds between two keyframes, or their times. first: when the picture starts. Of these stretches the
         file has no picture (still), nothing at all (pause), nothing any more (lost), or pictures that can't be decoded
         (gone). broken: pictures that give an error. after_jump: errors each jump into the file gives. setup: does
@@ -1065,7 +1088,7 @@ class _Film(_Files):
         this long after the sound of the same time. garbled: pictures that aren't shown and each give an error. ahead:
         pictures are stored in the order they're decoded in, as with B-frames: of four, the last one comes first.
         structure: how many of a decode's errors are about the file's structure. listed_until: where ffprobe's lists
-        end."""
+        end. data: what's in the file itself."""
         def of(t, *spans):
             return any(x[0] <= t < x[1] for x in spans if x)
         nothing = [x for x in (pause, lost) if x]
@@ -1154,7 +1177,7 @@ class _Film(_Files):
         with mock.patch.object(checks, "open_report", return_value=opened), \
                 mock.patch.object(checks, "decode_segment", decode), mock.patch.object(checks, "run_tool", tool), \
                 mock.patch.object(checks.random, "uniform", uniform):
-            return checks.deep_check(self.cfg, self.write(media(MB), "film"), float(seconds),
+            return checks.deep_check(self.cfg, self.write(data or media(MB), "film"), float(seconds),
                                      {**INFO, "fps": 2.0 if halves else 4.0, "container": container, **info}, True, at=at)
 
 
@@ -1170,6 +1193,24 @@ class TestPlacesWithoutPictures(_Film):
     def corrupt(self, **film):
         r = self.deep(**film)
         self.assertEqual((r["status"], "no frames decode" in r["detail"]), ("corrupt", True), (film, r))
+
+    def test_a_recording_with_unused_room(self):
+        """ffmpeg can't read past it: a jump can land there from minutes away and fail, and ffprobe's lists end there. That a
+        sample shows nothing is no proof of damage then, wherever it is."""
+        room = media(MB) + bytes(100 * KB) + media(MB, 1)
+        for container in (TS, "mpeg"):
+            for said, film in (("no frames decode at 16.7min", dict(gone=(985, 1010), at=[1000.0])),
+                               ("won't decode near its end", dict(gone=(3500, 3600), keys=3, at=[100.0])),
+                               ("truncated: file data stops", dict(gone=(3500, 3600), at=[100.0], listed_until=3000))):
+                r = self.deep(container=container, **film)
+                self.assertEqual((r["status"], said in r["detail"]), ("corrupt", True), r)
+                r = self.deep(container=container, data=room, **film)
+                self.assertEqual((r["status"], said in r["detail"], "may be unused room" in r["detail"]),
+                                 ("suspect", True, True), r)
+        self.corrupt(container=MKV, data=room, gone=(985, 1010), at=[1000.0])
+        with mock.patch.object(checks, "_unused_room", side_effect=OSError(5, "gone")):
+            r = self.deep(container=TS, gone=(985, 1010), at=[1000.0])
+            self.assertEqual((r["status"], "gone" in r["detail"]), ("error", True), r)
 
     def test_a_picture_that_stands_still(self):
         for container in (MKV, MP4, TS):
