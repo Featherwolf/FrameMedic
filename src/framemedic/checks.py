@@ -839,7 +839,8 @@ def full_read(cfg: dict, path: str, duration: float, info: dict | None, backgrou
                      detail=f"{detail} and the picture is broken {there}{NEVER_WRITTEN}")
         elif hurt:
             r.update(status="suspect", detail=f"{detail}, and the picture doesn't decode cleanly there")
-        elif broken is False and {at for at, _n in odd} <= {at for at, _n in look}:
+        elif broken is False and {at for at, _n in odd} <= {at for at, _n in look} and \
+                not any(at + n >= r["size"] for at, n in odd):       # (nothing plays behind the end)
             r.update(status="suspect", detail=f"{detail}, but the picture plays there")
         else:
             r.update(status="suspect", detail=f"{detail}: a part may be missing")

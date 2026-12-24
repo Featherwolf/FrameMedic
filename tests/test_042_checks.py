@@ -234,6 +234,11 @@ class TestZerosInTheWholeFile(_Files):
         self.assertEqual(r["status"], "suspect")
         self.assertNotIn("plays", r["detail"])
 
+    def test_nothing_plays_where_a_file_ends_in_zeros(self):
+        for end in (0, 5000):
+            r = self.read(b"\x47" + media(6 * MB) + bytes(3 * MB) + media(end), {**INFO, "container": "mpegts"}, broken=False)
+            self.assertEqual((r["status"], "plays there" in r["detail"]), ("suspect", end > 0), r)
+
     def test_smaller_gaps_where_zeros_are_normal(self):
         """Too short to tell from silence or a black picture by themselves, but the picture shows it."""
         data = b"".join(media(3 * MB, i) + bytes(900 * KB) for i in range(4))
