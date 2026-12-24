@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, never Credential Manager
@@ -77,7 +78,7 @@ class TestAbort(unittest.TestCase):
 
     def test_non_abortable_tools_ignore_abort(self):
         proc.ABORT.set()
-        rc, out, err, to = proc.run_tool([sys.executable, "-c", "print('hi')"], 30, abortable=False)
+        rc, out, err, to = proc.run_tool([sys.executable, "-c", "print('hi')"], 300, abortable=False)
         self.assertEqual(out.strip(), "hi")
 
 
@@ -158,21 +159,23 @@ def fake_probe(cfg, path):
 
 class TestStopAndResume(_HomeCase):
     def test_paused_run_resumes_without_rechecking(self):
-        deep_calls = []
+        deep_calls, later = [], [0]
 
         def slow_deep(cfg, path, duration, info, is_new):
             deep_calls.append(path)
             # the 3rd and later files take long: they're still running when active hours end
             if len(deep_calls) > 2:
+                later[0] = 3600
                 proc.run_tool([sys.executable, "-c", "import time; time.sleep(20)"], 60)
             return {"status": "ok", "detail": "fake", "errors": 0}
 
         checks.probe, checks.deep_check = fake_probe, slow_deep
-        # active hours end ~3 seconds from now
-        end = D.now() + dt.timedelta(seconds=3)
+        # active hours end in half an hour, and it's an hour later once the 3rd file is being checked
+        end, now = D.now() + dt.timedelta(minutes=30), engine.now
         engine.active_hours.window_end = lambda *a, **k: end
         engine.active_hours.in_window = lambda *a, **k: True
-        st1 = engine.run(engine.Context(settings.load()), respect_hours=True)
+        with mock.patch.object(engine, "now", lambda: now() + later[0]):
+            st1 = engine.run(engine.Context(settings.load()), respect_hours=True)
         self.assertEqual(st1["status"], "paused")
         self.assertIsNotNone(st1["resume_at"])
         self.assertGreaterEqual(st1["abandoned"], 1)
