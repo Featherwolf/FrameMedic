@@ -102,6 +102,7 @@ JUMP_VIDEO = re.compile(r"^\[(?:h264|hevc|mpeg4) @ [^\]]*\] (?:mmco: unref short
                         r".* exceeds max|Could not find ref with POC|warning: first frame is no keyframe)")
 JUMP_VIDEO_ALLOWANCE = 2
 RUN_UP = 20.0                        # seconds to play before a place, so that nothing said there comes from the jump
+MPEG2_ROW = re.compile(r"^\[mpeg[12]video @ .* at \d+ (\d+)$")      # (which row of the picture an error is about)
 # in a recording ffmpeg closes a leap in time of more than 10 seconds, and when it finds nothing at the place it should
 # jump to, it starts elsewhere: either way the sample shows other pictures than those of its place
 ELSEWHERE = re.compile(r"\bcould not seek to position |\btimestamp discontinuity \([^)]*\): \d")
@@ -1845,9 +1846,10 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
     overall time limit.
     Counts the errors of the picture and the file's structure (audio errors alone never make a file corrupt), leaving
     out what ffmpeg says while opening the file (once per sample otherwise), and what a decoder only says after a jump
-    to that place, not when the file plays on to it. A sample whose decoder lacked its setup is decoded again with the
-    start of the file first. Returns the number of error lines, or None when it couldn't tell (a read failed or took
-    too long)."""
+    to that place, not when the file plays on to it. One broken MPEG-2 picture, about which there can be dozens (see
+    _one_break), counts less than half of what makes a file suspect, or nothing where the recording was interrupted. A
+    sample whose decoder lacked its setup is decoded again with the start of the file first. Returns the number of
+    error lines, or None when it couldn't tell (a read failed or took too long)."""
     import time as _time
     c, seg = cfg["checks"], float(cfg["checks"]["segment_seconds"])
     vcodec = (((info or {}).get("video") or [""])[0].split() or [""])[0].lower()
@@ -1855,15 +1857,16 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
     found = [round(float(s), 2) for s in list(at)[:MAX_BAD_AT] if 0 <= s < duration]
     starts = found + [s for s in starts if s not in found]
     deadline_s += deadline_s / samples * len(found)
-    t0, total = _time.monotonic(), 0
+    t0, total, enough, breaks = _time.monotonic(), 0, cfg["thresholds"]["deep_errors_suspect"], []
     opened = open_report(cfg, path, vidx)
     streams = stream_view(opened.get("streams"), vcodec, ((info or {}).get("container") or ""))
     known = _counts(error_lines(opened["err"]))
+    rows = vcodec in ("mpeg1video", "mpeg2video")
     outs = ["-map", f"0:{vidx}", *_audio_maps(opened["audio"]), "-f", "null", "-"]
 
-    def count(start: float, length: float, steady: bool = False) -> tuple[int, int] | None:
-        """How many errors about the picture, and about the file's structure, this part gives. steady: the same number
-        each time? (With several threads it can differ.)"""
+    def count(start: float, length: float, steady: bool = rows) -> tuple[list[str], int] | None:
+        """The errors about the picture, and how many there are about the file's structure, that this part gives.
+        steady: the same ones each time, in the picture's order? (With several threads that can differ.)"""
         left = deadline_s - (_time.monotonic() - t0)
         if left <= 5:
             return None
@@ -1895,13 +1898,14 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
                 return None
             err = without(without(err, known), known)     # the list opens the file twice
         lines = tally(err, cfg, vcodec, streams, jumped=start > 0)["video"]
-        own = _of_reader(lines, streams)
-        return len(lines) - own, own
+        said = [ln for ln in lines if not _of_reader([ln], streams)]
+        return said, len(lines) - len(said)
 
     for start in starts:
-        n, own = count(start, seg) or (None, 0)
+        said, own = count(start, seg) or (None, 0)
+        n, key = None if said is None else len(said), start
         total += own                                 # (no jump causes those)
-        if n and start > 0 and total < cfg["thresholds"]["deep_errors_suspect"]:
+        if n and start > 0 and total < enough:
             deadline_s += 240                        # (enough so far? Then there's no need to look twice)
             clock = _start_time(cfg, path)
             first = _packets(cfg, path, vidx, f"{start + clock:.3f}%+#1") if clock is not None else None
@@ -1911,8 +1915,45 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
             since = max(0.0, key - RUN_UP)
             if key - since > 3:                      # (the first part ends early: ffmpeg reads ahead)
                 before, both = count(since, key - 2 - since, True), count(since, start + seg - since, True)
-                n = None if before is None or both is None else min(n, max(0, both[0] - before[0]))
+                n = None if before is None or both is None else min(n, max(0, len(both[0]) - len(before[0])))
         if n is None:
             return None
+        if rows and n and _one_break(said):
+            # (the same one is counted once: also when jumps to several places of a pause go to the keyframe before it)
+            seen = any(abs(start - s) < seg or key == k for s, k in breaks)
+            breaks.append((start, key))
+            joined = seen or _interrupted(cfg, path, vidx, key, start + seg, duration, info or {})
+            if joined is None:
+                return None
+            n = 0 if joined else min(n, enough // 2)
         total += n
     return total
+
+
+def _interrupted(cfg, path: str, vidx: int, since: float, until: float, duration: float, info: dict) -> bool | None:
+    """Does a recording stop between these times and go on over 5 seconds later, with nothing missing in the file? (It had
+    no reception for a while, or two are joined. After less, it can also be a lost piece of a download.) The last picture
+    before that can be cut short. None: it couldn't be read."""
+    clock = _start_time(cfg, path)
+    if clock is None:
+        return None
+    some = 100 + int((until - since) * (info.get("fps") or 25))
+    pictures = _packets(cfg, path, vidx, f"{since + clock:.3f}%+#{some}")
+    if pictures is None:
+        return None
+    times = [t for t, _key, _pos in pictures]
+    # (ffmpeg reads on a little after the time it's asked for)
+    pauses = [(a, b) for a, b in zip(times, times[1:]) if b - a > 5 and a < until + 1 + clock]
+    if not pauses:
+        return False
+    last, again = pauses[0][0], pauses[-1][1]
+    stored = _stored(cfg, path, f"{max(clock, last - 2):.3f}%{again + 2:.3f}")
+    return None if stored is None else _side_by_side(path, stored, last, again, duration, info)
+
+
+def _one_break(said: list[str]) -> bool:
+    """Are these MPEG-2 errors, in the picture's order, all about one picture? The decoder names each row that makes no
+    sense, up to 68 of them: where two recordings are joined, the one that was cut short, then what's left of another.
+    (A row can run on into the next one before that shows.)"""
+    rows = [int(m[1]) for m in map(MPEG2_ROW.match, said) if m]
+    return sum(b < a - 1 for a, b in zip(rows, rows[1:])) <= 1

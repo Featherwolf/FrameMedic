@@ -97,8 +97,8 @@ class TestDailyCap(_Rules):
 
 class TestConfirmation(unittest.TestCase):
     def test_a_read_failure_is_dont_know(self):
-        cfg = {"general": {"ffmpeg": "ffmpeg"}, "thresholds": {"ignore_patterns": [], "audio_errors_forgiven_per_segment": 2},
-               "checks": {"segment_seconds": 6, "decode_threads": 2, "segment_timeout": 60}}
+        cfg = {"general": {"ffmpeg": "ffmpeg"}, "checks": {"segment_seconds": 6, "decode_threads": 2, "segment_timeout": 60},
+               "thresholds": {"ignore_patterns": [], "audio_errors_forgiven_per_segment": 2, "deep_errors_suspect": 5}}
         with mock.patch.object(checks, "run_tool", return_value=(1, "", "Permission denied", False)):
             self.assertIsNone(checks.confirm_errors(cfg, "x.mkv", 1200.0, 0))
         with mock.patch.object(checks, "run_tool", return_value=(0, "", "", False)) as rt:

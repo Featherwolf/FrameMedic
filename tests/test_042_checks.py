@@ -559,15 +559,21 @@ class TestConfirmingWhereItWasFound(_Files):
         self.assertTrue(all("repeat+error" in c for c in cmds))     # (a repeated message counts each time)
 
     def confirmed(self, says, keyframes=10, line="[h264 @ 0] error while decoding MB 1 1", container=MKV, swings=0,
-                  video="h264 1280x720", **kw):
+                  video="h264 1280x720", pauses=(), hole=0, **kw):
         """The second count of a film. says(from where it's decoded, the last time shown): how many errors (line), or
-        the lines themselves. swings: how many more there are every second time when several threads decode."""
+        the lines themselves. swings: how many more there are every second time when several threads decode. pauses: the
+        recording was interrupted between these times. hole: how many bytes the file lacks at each of them."""
         turn = itertools.count()
 
         def tool(cmd, *a, **k):
             if "-read_intervals" in cmd:
-                at = float(cmd[cmd.index("-read_intervals") + 1].split("%")[0])
-                return 0, f"0,{at // keyframes * keyframes},{at // keyframes * keyframes},900,5,K_\n", "", False
+                at, end = cmd[cmd.index("-read_intervals") + 1].split("%")
+                at = float(at) // keyframes * keyframes
+                listed = [t for t in (at + n / 2 for n in range(4000)) if not any(a < t < b for a, b in pauses)]
+                listed = listed[:int(end[2:])] if end.startswith("+#") else [t for t in listed if t <= float(end)]
+                place = [int(1800 * t + sum(hole - 1800 * (b - a) for a, b in pauses if b <= t)) for t in listed]
+                return 0, "".join(f"0,{t},{t},900,{at},{'__' if t % keyframes else 'K_'}\n"
+                                  for t, at in zip(listed, place)), "", False
             if "-ss" not in cmd:
                 return 0, "0\n" if "format=start_time" in cmd else "", "", False
             start, length = (float(cmd[cmd.index(x) + 1]) for x in ("-ss", "-t"))
@@ -588,6 +594,45 @@ class TestConfirmingWhereItWasFound(_Files):
     def test_chance_confirms_nothing(self):
         """With several threads, how much a decoder says after a jump can differ from one time to the next."""
         self.assertEqual(self.confirmed(lambda begin, end: 9 if begin else 0, at=[1003.0, 7.0], swings=6), 0)
+
+    def test_one_broken_picture_is_too_little(self):
+        """An MPEG-2 decoder has something to say about each row of a picture that was cut short, as where two recordings
+        were joined: dozens of errors for one picture."""
+        def rows(*those):
+            return [f"[mpeg2video @ 0] Invalid mb type in I-frame at 0 {row}" for row in those]
+        cut = [*rows(29), "[mpeg2video @ 0] slice mismatch", *rows(2, 3, *range(5, 36))]
+        enough = self.cfg["thresholds"]["deep_errors_suspect"]
+
+        def count(*places, said=cut, video="mpeg2video 720x576", **kw):
+            return self.confirmed(lambda begin, end: [x for t in places if begin <= t < end for x in said], video=video,
+                                  container=TS, **kw)
+        self.assertLess(count(1004.0, at=[1003.0]), enough)
+        self.assertLess(count(1004.0, at=[999.0, 1000.5, 1003.0]), enough)            # (each of them sees the same one)
+        self.assertLess(count(1004.0, at=[1003.0, 1030.0, 1057.0], keyframes=100), enough)       # (in a long pause too)
+        self.assertLess(count(1004.0, 2004.0, at=[1003.0, 2003.0]), enough)
+        # (a broken row can run on into the next one)
+        self.assertLess(count(1004.0, at=[1003.0], said=rows(36, 4, 7, 8, 9, 12, 11, 12, 13, 14, 17, 16, 18, *range(19, 36))),
+                        enough)
+        three = dict(at=[503.0, 1003.0, 2003.0])
+        self.assertGreaterEqual(count(504.0, 1004.0, 2004.0, **three), enough)
+        # It's no sign of damage at all where the recording was interrupted, unless a part of the file is missing there
+        stops = [(t, t + 60) for t in (504.0, 1004.0, 2004.0)]
+        self.assertEqual(count(504.0, 1004.0, 2004.0, pauses=stops, **three), 0)
+        self.assertEqual(count(504.0, 1004.0, 2004.0, pauses=stops, said=rows(29, 30), **three), 0)
+        self.assertGreaterEqual(count(504.0, 1004.0, 2004.0, said=rows(29, 30), **three), enough)
+        self.assertGreaterEqual(count(504.0, 1004.0, 2004.0, pauses=stops, hole=MB, **three), enough)
+        for t in (0.2, 0.9):                          # (ffmpeg reads on a little: the pause can start after the sample)
+            self.assertEqual(count(503.5, 1003.5, 2003.5, pauses=stops, at=[n + 498 - t for n in (0, 500, 1500)]), 0)
+        # so short, it can just as well be a lost piece of a download
+        short = [(t, t + 3) for t in (504.0, 1004.0, 2004.0)]
+        self.assertGreaterEqual(count(504.0, 1004.0, 2004.0, pauses=short, **three), enough)
+        self.assertGreaterEqual(count(504.0, 1004.0, 2004.0, pauses=stops, said=cut * 2, **three), enough)
+        with mock.patch.object(checks, "_side_by_side", return_value=None):                       # (it couldn't be read)
+            self.assertIsNone(count(504.0, 1004.0, 2004.0, pauses=stops, **three))
+        self.assertGreaterEqual(count(1004.0, at=[1003.0], said=cut * 2), enough)     # (more than one)
+        self.assertGreaterEqual(count(1004.0, at=[1003.0], said=rows(7, 3, 21, 1, 30, 12)), enough)
+        self.assertGreaterEqual(count(1004.0, at=[1003.0], said=["[h264 @ 0] error while decoding MB 1 1"] * 5,
+                                      video="h264 1920x1080"), enough)
 
     def test_a_broken_structure_confirms_wherever_its_said(self):
         """With parts of an MKV or a WMV missing, ffmpeg looks for the place it should jump to and comes past the damage
