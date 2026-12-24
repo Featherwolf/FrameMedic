@@ -6,52 +6,45 @@
 - Replacements › Quarantine has a **Deleted** column: when each original will be deleted, or why it won't be.
 
 **Safer**
-- **Files:** sorting the list keeps the same files highlighted, and a file that changed since the list was loaded isn't
-  marked. Before, *Replace on next run* could go to a different file.
-- A file you marked as fine keeps its mark when it's renamed. Before, it could be found corrupt again and replaced.
-- A file on a failing drive or a dropped share is no longer called corrupt: FrameMedic first makes sure all of it can
-  be read.
-- A file you restore from quarantine isn't replaced again unless you mark it *Replace on next run*. **Files** shows it
-  as *Restored by you*.
-- Zeros in a file only count as damage where the picture is broken or missing, not where a program left room free.
-  Files called damaged for zero bytes are looked at again, and stay marked until then.
-- Good recordings that are joined, start between two keyframes or have keyframes far apart, some H.264 and HEVC films,
-  and videos whose picture starts late or stands still for a while, are no longer called corrupt.
-- What a full read of a file found stays until it's read again. Before, **Check again** could turn a damaged file OK.
-- Before a file is replaced, its damage is checked again where it was found, also without jumping there: after a jump
-  some good films give errors.
+- Sorting **Files** keeps the same files highlighted. Before, *Replace on next run* could go to a different file.
+- A file on a failing drive or a dropped share is no longer called corrupt: all of it must be readable first.
+- A file you restore from quarantine isn't replaced again unless you mark it *Replace on next run*.
+- A file you marked as fine keeps its mark when it's renamed, also when you rename your whole library at once.
+- Room that programs leave free inside a file no longer counts as damage. Files called damaged for zero bytes are
+  checked again, and stay marked until then.
+- More good videos are no longer called corrupt: most joined or cut recordings, keyframes far apart, slides, a picture
+  that starts late, ends early or stands still, and some H.264 and HEVC films.
+- Before a file is replaced, its damage is checked again where it was found.
+- What a full read found stays until the file is read again. Before, **Check again** could turn a damaged file OK.
+- A playlist posing as a video is called corrupt, and nothing it names is opened.
 - **Stop now** also ends the check made right before a replacement, and leaves that file where it is.
 - **Check now** no longer says OK for a file it couldn't read.
 
 **Drive health**
-- **Drives** lists the worst drive first, with what to do about it, the library folders on it and when SMART was last
-  read. A drive only Windows' basic check has looked at is grey (*Basic check only*) instead of green.
+- **Drives** lists the worst drive first, with what to do, the library folders on it and when SMART was last read.
+- A drive only Windows' basic check has looked at is grey (*Basic check only*) instead of green.
 - What SMART found stays until SMART reads that value again. Before, a check without administrator rights put a drive
   with a warning back to "healthy".
-- Failed self-tests, many unreadable sectors and values that predict a failure now mark a drive as failing. Wear, old
-  failed tests and errors it couldn't correct are a warning. An old count of cable errors no longer counts, unless it
-  rises.
-- Each drive is listed once, and what was found follows it when Windows gives it another number.
+- Failed self-tests, many unreadable sectors and values that predict a failure now mark a drive as failing. An old
+  count of cable errors no longer counts, unless it rises.
 - A failing drive that isn't connected any more keeps replacements and automatic deletions paused until you choose
   **Forget this disk**.
 - **I've seen this** hides a drive's warning until it gets worse.
-- **Stop** also ends the drive check at the start of a scan.
 
 **More thorough**
 - A missing ending is found even when only a few seconds are gone, in MKV and MP4 files that record their size.
 - Checksums notice much smaller gaps (from 128 KB in most files) and make the file suspect.
-- A file that can't be read to the end for its checksum is now suspect and tried again. Before, nothing showed it.
+- A file that can't be read to the end for its checksum is now suspect and tried again.
+- Files dated in the future are checked too. Before, no scan ever checked them.
 
 **Fixed**
-- What you change in the window while a scan is listing your files is saved at once. Before, the window could freeze
-  for up to half a minute.
-- Files with a modified time in the future are checked like any other. Before, no scan ever checked them.
+- What you change while a scan is listing your files is saved at once. Before, the window could freeze for up to half
+  a minute.
+- A file or folder with half an emoji in its name no longer stops every scan. It's left out, and the log names it.
 - A file edited during a long scan is no longer reported as silent corruption.
-- A replacement you picked yourself, or swapped in Sonarr/Radarr, is followed and checked. Before, the original could
-  stay in quarantine for good.
-- The new copy a replacement is waiting on is checked in the same full or New files only scan, if it hasn't changed
-  for an hour (the minimum file age).
-- No replacement waits without saying why, and one that's stuck is listed under *Needs attention*.
+- A replacement you picked yourself, or swapped in Sonarr/Radarr, is followed and checked.
+- A new copy is checked in the same full or New files only scan, if it hasn't changed for an hour.
+- A replacement that waits says why, and one that's stuck is listed under *Needs attention*.
 - **Replace on next run** works on any new copy that needs attention. *Give up after this many bad copies* now limits
   automatic tries only.
 - The scan panel shows the stage the scan is really in.
