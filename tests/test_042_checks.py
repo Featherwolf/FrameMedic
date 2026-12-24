@@ -236,7 +236,7 @@ class TestZerosInTheWholeFile(_Files):
 
     def test_nothing_plays_where_a_file_ends_in_zeros(self):
         for end in (0, 5000):
-            r = self.read(b"\x47" + media(6 * MB) + bytes(3 * MB) + media(end), {**INFO, "container": "mpegts"}, broken=False)
+            r = self.read(mkv(cluster(media(6 * MB)), unknown=True) + bytes(3 * MB) + media(end), broken=False)
             self.assertEqual((r["status"], "plays there" in r["detail"]), ("suspect", end > 0), r)
 
     def test_smaller_gaps_where_zeros_are_normal(self):
@@ -758,6 +758,138 @@ class TestALayoutMadeToTakeForever(_Files):
         want = [(at, n - sum(max(0, min(at + n, b) - max(at, a)) for a, b in parts)) for at, n in runs]
         with mock.patch.object(checks.layout, "beside_media", return_value=parts):
             self.assertEqual(checks._in_media("x", runs, 500), [(at, n) for at, n in want if n >= 500])
+
+
+def recording(since, until, kind="ts", rate=250_000, number=256, clock=True):
+    """A piece of an MPEG recording of noise, whose own clock runs from one second to another. clock: does it say so?"""
+    out, noise = [], media(int(rate / 25))
+    for n in range(int(round((until - since) * 25))):
+        t = int((since + n / 25) * 90000)
+        if kind.startswith("mp") and not clock:
+            out.append(noise)
+        elif kind == "mpg":
+            clock = 1 << 46 | (t >> 30) << 43 | 1 << 42 | (t >> 15 & 32767) << 27 | 1 << 26 | (t & 32767) << 11 | 1025
+            out.append(b"\0\0\1\xba" + clock.to_bytes(6, "big") + b"\1\x89\xc3\xf8" + noise)
+        elif kind == "mpeg1":
+            clock = 1 << 37 | (t >> 30) << 33 | 1 << 32 | (t >> 15 & 32767) << 17 | 1 << 16 | (t & 32767) << 1 | 1
+            out.append(b"\0\0\1\xba" + clock.to_bytes(5, "big") + b"\x80\1\x8b" + noise)
+        else:
+            head = bytes([0x47, number >> 8, number & 255])
+            packets = [head + b"\x20\xb7\x10" + (t << 15 | 32256).to_bytes(6, "big") + b"\xff" * 176] + \
+                [head + b"\x10" + noise[p:p + 184] for p in range(0, len(noise) - 183, 184)]
+            before, behind = {"ts": (b"", b""), "m2ts": (b"\1\2\3\4", b""), "204": (b"", b"\5" * 16)}[kind]
+            out += [before + p + behind for p in packets[not clock:]]
+    return b"".join(out)
+
+
+class TestARecordingsOwnClock(_Files):
+    """Zeros in the middle of a .ts, .m2ts or .mpg: is a part missing, or was it only room nobody used? Where in time they
+    are can be hard to find there (with a varying bit rate, a jump close to a hole lands in it), but it has a clock."""
+
+    def look(self, data, at, **kw):
+        info = {**INFO, "container": "mpeg" if self.kind.startswith("mp") else "mpegts"}
+        with mock.patch.object(checks, "run_tool", side_effect=AssertionError("looked at the picture")):
+            return checks.picture_broken_at(self.cfg, self.write(data, "rec.ts"), 1200.0, info, at, **kw)
+
+    def test_what_it_shows(self):
+        for self.kind, even in itertools.product(("ts", "m2ts", "204", "mpg", "mpeg1"), (False, True)):
+            at = [len(recording(0, 8, self.kind))]
+            hole = bytes(5 * MB // 2 - at[0] % 1024 + 512 * (not even))       # (10 seconds of it)
+
+            def film(a, b, c, d, cut=0):
+                return recording(a, b, self.kind) + hole + recording(c, d, self.kind)[cut:]
+            # A hole from a disk or a download ends at an even place in the file. Where a packet starts somewhere else, the
+            # recording paused.
+            paused, unsure = (None, True) if even else (False, None)
+            for what, answer, *films in (
+                    ("a part is missing", True, (0, 8, 18, 26, 77), (0, 8, 13, 21, 77), (0, 8, 30, 38, 77)),
+                    ("a part is missing, or it paused there for as long", unsure, (0, 8, 18, 26)),
+                    ("the clock runs on", False, (0, 8, 8, 16)),
+                    ("it runs on after a pause", paused, (0, 8, 10, 18), (0, 8, 68, 76)),
+                    ("it starts anew", paused, (50_000, 50_008, 0.5, 8.5)),
+                    ("another recording, much later", paused, (0, 8, 900, 908)),
+                    ("a part is missing where the clock starts at 0 again", True, (95430, 95438, 4.3, 12.3, 77)),
+                    ("it goes on in the middle of a packet", None, (0, 8, 8, 16, 77), (0, 8, 9, 17, 77), (0, 8, 68, 76, 77),
+                     (50_000, 50_008, 0.5, 8.5, 77), (0, 8, 900, 908, 77))):
+                for parts in films:
+                    with self.subTest(what, kind=self.kind, even=even, parts=parts):
+                        for place in (at, [at[0] + MB], [at[0] + 2 * MB]):       # (or somewhere in the zeros)
+                            self.assertIs(self.look(film(*parts), place), answer)
+
+    def test_small_pieces(self):
+        """A download's lost pieces are often less than a second long."""
+        for self.kind, film in itertools.product(("ts", "m2ts", "204", "mpg", "mpeg1"), (8, 2)):       # (seconds between)
+            data, at, t = recording(0, 8, self.kind), [], 8
+            for n in range(3):
+                at.append(len(data) + 70_000)
+                data += bytes(200 * KB) + recording(t + 0.8, t + 0.8 + film, self.kind)[77:]
+                t += 0.8 + film
+            for place in at:
+                self.assertIs(self.look(data, [place]), True, (self.kind, film))
+            room = recording(0, 8, self.kind) + bytes(200 * KB) + recording(8, 16, self.kind)
+            self.assertIs(self.look(room, [len(recording(0, 8, self.kind)) + 70_000]), False)
+
+    def test_a_clock_that_seldom_says_the_time(self):
+        """ffmpeg's plain .mpg files can say it every 2 seconds only. What's stored up to the zeros isn't missing."""
+        for self.kind, even in itertools.product(("ts", "m2ts", "204", "mpg", "mpeg1"), (False, True)):
+            for before, behind in ((1.9, 0), (0, 1.9), (0.9, 0.9)):
+                a = recording(0, 8 - before, self.kind) + recording(8 - before, 8, self.kind, clock=False)
+                b = recording(8, 8 + behind, self.kind, clock=False) + recording(8 + behind, 16, self.kind)
+                for size in (600 * KB, MB, 2 * MB):
+                    room = bytes(size - len(a) % 1024 + 512 * (not even))
+                    self.assertIsNot(self.look(a + room + b, [len(a) + 1000]), True, (self.kind, before, size))
+
+    def test_two_rooms_close_together(self):
+        """The part of the film between them isn't missing."""
+        self.kind = "ts"
+        for between, first, second in ((3.8, 1000 * KB, 400 * KB), (7.6, 2010 * KB, 900 * KB), (9, 2 * MB, 2 * MB), (1, MB, MB)):
+            a, b, c = recording(0, 8), recording(8, 8 + between), recording(8 + between, 16 + between)
+            data = a + bytes(first) + b + bytes(second) + c
+            for at in (len(a), len(a) + first // 2, len(a) + first + len(b) + second // 2):
+                self.assertIs(self.look(data, [at]), False, (between, at))
+
+    def test_room_at_the_end_is_never_damage(self):
+        """A recorder can stop in the middle of a picture. That one is broken, but nothing says that more is missing."""
+        for self.kind in ("ts", "m2ts", "204", "mpg", "mpeg1"):
+            whole = recording(0, 8, self.kind)
+            for part in (whole, whole[:-1000]):
+                for room in (2 * MB + 5, 5 * MB):
+                    self.assertIsNone(self.look(part + bytes(room), [len(part), len(part) + MB]))
+
+    def test_the_places_with_a_part_missing_are_named(self):
+        self.kind, a, b = "ts", recording(0, 8), recording(18, 26)[77:]
+        data = a + bytes(5 * MB // 2) + b + bytes(5 * MB // 2) + recording(26, 34)       # (only the first of them)
+        first, second = len(a), len(a) + 5 * MB // 2 + len(b)
+        found = []
+        self.assertIs(self.look(data, [second, first], broken=found), True)
+        self.assertEqual(found, [first])
+        self.assertIs(self.look(data, [second]), False)
+        self.assertIsNone(self.look(data, [second] * 9))                                 # (not every place was looked at)
+
+    def test_when_it_cant_be_told(self):
+        self.kind = "ts"
+        part, hole = recording(0, 8), bytes(5 * MB // 2)
+        other = recording(18, 26, number=300)         # (two recordings, or streams, that can't be compared)
+        for data, at in ((media(2 * MB) + hole + media(2 * MB), 2 * MB), (part + hole, len(part)), (hole + part, 0),
+                         (part + hole + other, len(part))):
+            self.assertIsNone(self.look(data, [at]))
+        for at in (len(part), len(part) + 9000):      # (the file got shorter meanwhile)
+            self.assertIsNone(self.look(part, [at]))
+        with mock.patch("builtins.open", side_effect=OSError(5, "gone")):
+            self.assertIsNone(checks.picture_broken_at(self.cfg, "rec.ts", 1200.0, {**INFO, "container": "mpegts"}, [0]))
+
+    def test_what_a_full_read_says(self):
+        for self.kind, container in (("ts", "mpegts"), ("mpg", "mpeg")):
+            info, a = {**INFO, "container": container}, recording(0, 20, self.kind)
+            # (the clock is all there is to go by, and nothing that a second read could confirm)
+            for since, status, text in ((30.5, "suspect", "bytes (near 5 MB): data that was never written"),
+                                        (20, "suspect", "bytes (near 5 MB), but the picture plays there"),
+                                        (22, "suspect", "a part may be missing")):
+                path = self.write(a + bytes(5 * MB // 2) + recording(since, since + 20, self.kind)[77 * (since != 20):], "rec.ts")
+                r = checks.full_read(self.cfg, path, 1200.0, info)
+                self.assertEqual((r["status"], text in r["detail"]), (status, True), r)
+            r = checks.full_read(self.cfg, self.write(a[:-500] + bytes(5 * MB // 2), "rec.ts"), 1200.0, info)
+            self.assertEqual((r["status"], "a part may be missing" in r["detail"]), ("suspect", True), r)
 
 
 class TestWhereThePictureIsBroken(_Files):

@@ -369,18 +369,138 @@ FULL_SIZE_FRAMES = {"rawvideo", "v210", "v308", "v408", "v410", "r210", "r10k", 
                     "cfhd", "ffvhuff", "huffyuv", "utvideo", "magicyuv", "hap", "jpeg2000", "mjpeg", "qtrle", "ffv1"}
 
 
+def _of_packets(info: dict | None) -> bool:
+    """Is it an MPEG recording? Those are made of small packets that all start with a mark of their own."""
+    return not {"mpegts", "mpeg"}.isdisjoint(((info or {}).get("container") or "").split(","))
+
+
 def odd_zeros(info: dict | None) -> int | None:
     """How many zero bytes in a row are odd in this kind of file; None when any number can be normal."""
     info = info or {}
     codec = ((info.get("video") or [""])[0].split() or [""])[0].lower()
-    if not {"mpegts", "mpeg"}.isdisjoint((info.get("container") or "").split(",")):
-        return 128 << 10                             # (made of small packets that all start with a mark of their own)
+    if _of_packets(info):
+        return 128 << 10
     if codec in FULL_SIZE_FRAMES:
         return None
     # (silence in uncompressed sound is zeros too; Matroska stores it in small blocks, others up to a second in one)
     silence = any(str(a).startswith("pcm_") for a in info.get("audio") or []) and \
         "matroska" not in (info.get("container") or "")
     return 1 << 20 if codec in FILLS_WITH_ZEROS or silence else 128 << 10
+
+
+def _packet_starts(data: bytes) -> tuple[int, int]:
+    """(how far apart an MPEG transport stream's packets are, where the first one starts) in a piece of it: in an .m2ts
+    each has 4 bytes in front, and some recorders add 16 behind."""
+    return max(((step, n) for step in (188, 192, 204) for n in range(step)),
+               key=lambda x: x[0] * data[x[1]::x[0]].count(0x47))
+
+
+def _ticks(data: bytes, near_end: bool) -> dict[int, list[tuple[float, int]]]:
+    """What an MPEG recording's own clocks say in a piece of it (it can have several): [(seconds, place in the piece)].
+    near_end: is its end what matters (the start may be something else)?"""
+    out: dict[int, list] = {}
+    part = max(0, len(data) - 200_000) if near_end else 0
+    step, first = _packet_starts(data[part:part + 200_000])
+    marks = data[part + first:part + 200_000:step]
+    if marks and marks.count(0x47) > 0.8 * len(marks):
+        for p in range((part + first) % step, len(data) - 10, step):
+            if data[p] == 0x47 and data[p + 3] & 32 and data[p + 4] > 6 and data[p + 5] & 16:
+                out.setdefault((data[p + 1] & 31) << 8 | data[p + 2], []).append(
+                    ((int.from_bytes(data[p + 6:p + 11], "big") >> 7) / 90000, p))
+    else:                                            # (a program stream says it at the start of each pack)
+        for m in re.finditer(rb"\x00\x00\x01\xba(?:([\x40-\x7f].{5})|([\x20-\x2f].{4}))", data, re.DOTALL):
+            t = int.from_bytes(m[1] or m[2], "big")
+            high, middle, low = (43, 27, 11) if m[1] else (33, 17, 1)          # (as MPEG-2 or MPEG-1 does)
+            out.setdefault(0, []).append((((t >> high & 7) << 30 | (t >> middle & 32767) << 15 | t >> low & 32767) / 90000,
+                                          m.start()))
+    return out
+
+
+def _goes_on_whole(data: bytes, at: int) -> tuple[bool, bool]:
+    """(does a recording go on with a whole packet behind the zeros this piece of it, from `at`, starts with? Is that at a
+    place where no hole ends that a disk or a download left: they end at a multiple of 1024 bytes?)"""
+    zeros = len(data) - len(data.lstrip(b"\0"))
+    if data[zeros:zeros + 2] == b"\1\xba":           # (a program stream's mark has two zeros in front)
+        return True, (at + zeros - 2) % 1024 != 0
+    step, first = _packet_starts(data[:200_000])
+    cut, front = (first - zeros) % step, 4 if step == 192 else 0
+    return cut <= front, (at + zeros + cut - front) % 1024 != 0
+
+
+def _zeros_around(fh, at: int) -> tuple[int, int]:
+    """Where the zeros around this place start and end (to 4 KB). Of a long way only 32 places are looked at: a part that's
+    no more than that much of it can be among them."""
+    size = os.fstat(fh.fileno()).st_size
+
+    def zeros(a: int, b: int) -> bool:               # (from one place up to 4 KB behind another)
+        if a < 0 or b >= size:
+            return False
+        far = b - a > 1 << 20
+        for p in range(a, b + 1, (b - a) // 32) if far else (a,):
+            fh.seek(p)
+            if fh.read(4096 if far else b + 4096 - a).strip(b"\0"):
+                return False
+        return True
+    ends = []
+    for way in (-1, 1):
+        here, step = at, 64 << 10
+        while zeros(*sorted((here, here + way * step))):
+            here, step = here + way * step, step * 2
+        while step > 4096:
+            step //= 2
+            if zeros(*sorted((here, here + way * step))):
+                here += way * step
+        ends.append(here)
+    return ends[0], min(size, ends[1] + 4096)
+
+
+def _time_lost(path: str, places: list[int]) -> list[bool | None]:
+    """For each of these places, where a recording has zeros: does its own clock leap over them, about as far as so many
+    bytes of it last? Then that part is missing (True). If it goes on with a whole packet, and the clock runs on or says
+    something else altogether (two recordings are joined, or it paused), it was only room nobody used (False). None: it
+    can't be told, as with room at the end."""
+    def pace(ticks: list, data: bytes) -> tuple[float, float] | None:    # (bytes a second, the longest time between two)
+        steps = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(ticks, ticks[1:])
+                 if 0 < b[0] - a[0] <= 1 and data.find(bytes(4096), a[1], b[1]) < 0]        # (not over other zeros)
+        return (sum(n for _t, n in steps) / sum(t for t, _n in steps), max(steps)[0]) if steps else None
+
+    def answer(start: int, end: int) -> bool | None:
+        if end <= start:                             # (the file is shorter by now)
+            return None
+        fh.seek(max(0, start - (2 << 20)))
+        front = fh.read(min(start, 2 << 20))
+        before = _ticks(front, True)
+        fh.seek(end)
+        data = fh.read(2 << 20)
+        after, (whole, sure), said = _ticks(data, False), _goes_on_whole(data, end), set()
+        for clock in before.keys() & after.keys():
+            leap = (after[clock][0][0] - before[clock][-1][0]) % (2 ** 33 / 90000)       # (it starts at 0 again by then)
+            paces = [x for x in (pace(before[clock], front), pace(after[clock], data)) if x]
+            if not paces:
+                said.add(None)
+                continue
+            due = [(end - start) / speed for speed, _tick in paces]
+            tick = 2.5 * max(tick for _speed, tick in paces)         # (no longer than that: it just runs on)
+            stored = (len(front) - before[clock][-1][1] + after[clock][0][1]) / min(speed for speed, _tick in paces)
+            if max(tick, min(due) / 3) <= leap <= 3 * max(due) and leap - stored >= min(due) / 3:
+                said.add(None if whole and sure else True)           # (it can also have paused for so long)
+            elif whole and (sure or leap < tick < min(due) / 3):
+                said.add(False)
+            else:
+                said.add(None)
+        return said.pop() if len(said) == 1 else None
+    out, known = [], []
+    with open(path, "rb") as fh:
+        for at in places:
+            if proc.ABORT.is_set():
+                raise proc.Aborted()
+            span = next((x for x in known if x[0] <= at < x[1]), None)
+            if span is None:
+                start, end = _zeros_around(fh, at)
+                span = (start, end, answer(start, end))
+                known.append(span)
+            out.append(span[2])
+    return out
 
 
 MAX_PLACES = 8           # places in one file where the picture is decoded to see whether it's broken
@@ -493,6 +613,16 @@ def picture_broken_at(cfg: dict, path: str, duration: float, info: dict | None, 
         gone = False
     if gone:                             # (nothing is said of the other places: they may be missing as well)
         return True
+    if _of_packets(info):
+        # Only its own clock is asked. The picture beside the zeros can be broken without anything missing (a recorder
+        # stops in the middle of one), or play although something is (a jump close to a hole can land in it).
+        try:
+            lost = _time_lost(path, places[:MAX_PLACES])
+        except OSError:
+            return None
+        if broken is not None:
+            broken += [at for at, x in zip(places, lost) if x]
+        return True if any(lost) else False if [*set(lost)] == [False] and len(lost) == len(places) else None
     try:
         clock = _start_time(cfg, path)
         if clock is None:
@@ -835,8 +965,11 @@ def full_read(cfg: dict, path: str, duration: float, info: dict | None, backgrou
             f"in {len(odd)} places, the first " if len(odd) > 1 else "") + f"near {odd[0][0] / 1048576:,.0f} MB)"
         if broken:
             there = "there" if len(odd) == 1 or len(hurt) == len(odd) else "at one of them or more"
-            r.update(status="corrupt" if clear else "suspect",
-                     detail=f"{detail} and the picture is broken {there}{NEVER_WRITTEN}")
+            if _of_packets(info):                    # (a second read shows the same: too little to replace a file for)
+                r.update(status="suspect", detail=f"{detail}{NEVER_WRITTEN}")
+            else:
+                r.update(status="corrupt" if clear else "suspect",
+                         detail=f"{detail} and the picture is broken {there}{NEVER_WRITTEN}")
         elif hurt:
             r.update(status="suspect", detail=f"{detail}, and the picture doesn't decode cleanly there")
         elif broken is False and {at for at, _n in odd} <= {at for at, _n in look} and \
