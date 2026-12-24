@@ -1067,6 +1067,14 @@ class TestJumpsBetweenKeyframes(_Film):
         self.assertEqual(r["status"], "suspect", r)
         self.assertEqual(r["detail"].count("no keyframe near"), 1)
 
+    def test_damage_is_remembered_where_it_is(self):
+        """The check goes on from the next keyframe. Remembered as the place, that one would be looked at again before a
+        replacement, and be fine."""
+        r = self.ts(keys=20, garbled=(301, 309), sample=302.0)
+        self.assertEqual((r["status"], r["errors"], r["bad_at"]), ("corrupt", 24, [302.0]), r)
+        again = self.ts(keys=20, garbled=(301, 309), at=[302.0])
+        self.assertEqual((again["status"], again["bad_at"]), ("corrupt", [302.0]), again)
+
     def test_missing_data_is_still_damage(self):
         for seed in range(8):
             random.seed(seed)

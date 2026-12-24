@@ -1224,7 +1224,8 @@ def _merge_primed(plain: dict, primed: dict) -> dict:
     """A sample decoded again with the start of the file first. Frames: the more of the two decodes (the decoder
     now has its setup; a primed decode that stopped early proves nothing). Errors: the more of the two, for the
     picture and for the sound, leaving out the plain decode's messages about missing setup. A flood in either
-    stays a flood. The plain decode's detector results are kept (a primed decode runs none)."""
+    stays a flood. The plain decode's detector results are kept (a primed decode runs none). "found": where the errors
+    are, when the two started at different places."""
     pv = plain.get("video", plain["errors"]) - plain.get("setup_lines", 0)
     pa = plain.get("audio", 0)
     v, a = max(primed.get("video", primed["errors"]), pv), max(primed.get("audio", 0), pa)
@@ -1232,6 +1233,7 @@ def _merge_primed(plain: dict, primed: dict) -> dict:
     # frames: never fewer than the plain decode found (a primed decode that stopped early proves nothing)
     return {**primed, "frames": max(primed["frames"], plain["frames"]), "video": v, "audio": a, "errors": v + a,
             "jump": max(primed.get("jump", 0), plain.get("jump", 0)),
+            "found": plain.get("found", plain["start"]) if v + a > primed["errors"] else primed["start"],
             "elsewhere": bool(primed.get("elsewhere") or plain.get("elsewhere")),
             "sample": sample, "flooded": bool(primed.get("flooded") or plain.get("flooded")),
             "detect": primed.get("detect") or plain.get("detect"), "primed": True}
@@ -1672,7 +1674,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
              "mpeg" in (info.get("container") or "") and not dead(r, length) and
              _nothing_lost(cfg, path, vidx, r, length, info, container_duration, dec) is False]
     problems, hard = ([cut["detail"]] if cut and cut["status"] == "suspect" else []), []
-    bad = [(dead(r, length) and r["start"] not in nowhere + still, r["errors"], round(r["start"], 2))
+    bad = [(dead(r, length) and r["start"] not in nowhere + still, r["errors"], round(r.get("found", r["start"]), 2))
            for r, length, is_tail in results if not whole and not is_tail and (
                r["errors"] or r["timeout"] or r.get("flooded") or r["start"] in leaps or
                r["frames"] < expected_frames(r["start"], length) * th["min_frame_ratio"])]
