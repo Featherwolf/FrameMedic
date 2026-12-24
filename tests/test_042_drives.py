@@ -726,6 +726,32 @@ class TestTheRightDisk(DriveCase):
         gone = next(r for r in self.rows() if r["status"] == "failing")
         self.assertTrue(smart.can_forget(gone))
 
+    def test_a_look_alike_in_a_dock_without_ids_ends_no_failure(self):
+        """The failing one was in that dock last, or is known to have a double: then the dock doesn't say which it is."""
+        dock = {"bus": 7, "dock": ("", "")}
+        c = Disk(0, "ZX10009Z", size=TB)
+        good, bad, empty = ("good", False), ("bad", False), ("", False)
+        read = ("good", True)                                      # (as an administrator: SMART says which it is)
+        for nights in ((bad, empty, read, good), (bad, empty, good), (read, bad, good), (bad, empty, good, empty, good),
+                       (bad, bad, empty, empty, read, empty, good)):
+            with self.subTest(nights=nights):
+                self.con.execute("DELETE FROM drive_health")
+                a, b = Disk(5, "ZX10001A", **dock), Disk(5, "ZX10002B", health=2, **dock)
+                for which, admin in nights:
+                    a.hours, b.hours = a.hours + 24, b.hours + 24
+                    self.pc = PC(c, *{"good": [a], "bad": [b], "": []}[which])
+                    self.check(admin=admin)
+                self.assertTrue(self.paused())
+                self.pc = PC(c, b)                                 # (back, and still failing: it's the same one)
+                self.check()
+                self.assertTrue(self.paused())
+                b.health = 0                                       # (nothing says this is that one: it can be forgotten)
+                self.check()
+                for r in [r for r in self.rows() if r["status"] == "failing"]:
+                    self.assertTrue(smart.can_forget(r) and smart.forget(self.con, r), r["disk"])
+                self.check()
+                self.assertFalse(self.paused(), [(r["disk"], r["detail"]) for r in self.rows()])
+
     def test_a_younger_drive_without_ids_is_another_one(self):
         def nameless(j):
             return {k: v for k, v in j.items() if k not in ("serial_number", "wwn")}

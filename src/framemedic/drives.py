@@ -556,8 +556,8 @@ def merge(saved: list[dict], win: list[dict] | None, smart: list[dict], t: float
 
     def other(d: dict, s: dict) -> bool:
         """A failure never goes, or moves to another place or a younger drive, because one only looks the same, and a
-        new one isn't said of a drive that only looks the same. When neither shows an id, their place says which it is,
-        or that all of it is read again in the new one."""
+        new one isn't said of a drive that only looks the same. When neither shows an id, their place says which it is
+        (if it was there last time and no other drive looks like it), or that all of it is read again in the new one."""
         bad, sure = _failures(s), _how_sure(d, s)
         shows = [*((d["win"] or {}).get("win") or {}).values(), *((d["one"] or {}).get("ids") or {}).values()]
         if sure == _LIKE and not any(shows) and _failures(here(copy.deepcopy(s), d)) - bad:
@@ -568,6 +568,7 @@ def merge(saved: list[dict], win: list[dict] | None, smart: list[dict], t: float
         kept = bad <= _failures(after)
         if sure == _LIKE:
             return moved or not kept or after.get("hours_low") is not None
+        moved = moved or bool(s.get("missing")) or any(x is not s and _how_sure(d, x) for x in saved)
         return moved and not (kept and all(after["findings"][k]["at"] == t for k in bad)) or bool(after.get("hours_low"))
     mine = [s for s in saved if not s.get("old")]
     pairs = _match(disks, mine, other)
