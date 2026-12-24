@@ -1041,6 +1041,50 @@ class TestJumpsBetweenKeyframes(_Film):
         self.assertEqual(self.ts(lost=(300, 309), sample=301.0)["status"], "corrupt")
 
 
+class TestARecordingWhosePictureStartsLate(_Files):
+    """ffmpeg looks at a file's first 5 MB. Without a keyframe there, it doesn't know the picture's size: nothing decodes
+    after a jump until the next keyframe, and jumps go by the sound."""
+    LATE = ("[mpegts @ 0] [warning] Could not find codec parameters for stream 0 (Video: h264 ([27][0][0][0] / 0x001B), "
+            "none): unspecified size\n")
+
+    def cmds(self, found_after=True, first=LATE):
+        """The commands of a deep check and a second count of such a file. found_after: does looking further help?"""
+        self.cfg["general"].update(ffmpeg="ffmpeg", ffprobe="ffprobe")
+        cmds = []
+
+        def tool(cmd, *a, **k):
+            cmds.append(cmd)
+            if "stream=index,codec_type,codec_name:stream_disposition=attached_pic" in cmd:
+                return 0, json.dumps({"streams": [{"index": 0, "codec_type": "video", "codec_name": "h264"}]}), "", False
+            if cmd[0] != self.cfg["general"]["ffmpeg"]:
+                return 0, "0\n" if "format=start_time" in cmd else "", "", False
+            said = "" if "-probesize" in cmd and found_after else first
+            return 0, "frame=144\n", said + "[info] Input #0, mpegts, from 'x':\n", False
+        path = self.write(media(MB), "late.ts")
+        with mock.patch.object(checks, "run_tool", tool):
+            r = checks.deep_check(self.cfg, path, 3600.0, {**INFO, "container": TS}, True)
+            checks.confirm_errors(self.cfg, path, 3600.0, 0, info={**INFO, "container": TS})
+        self.assertEqual(r["status"], "ok", r)
+        opened = [c for c in cmds if c[0] == self.cfg["general"]["ffmpeg"] and "-t" not in c]
+        return opened, [c for c in cmds if "-t" in c and "concat" not in c]
+
+    def test_ffmpeg_looks_further_into_it(self):
+        opened, decoded = self.cmds()
+        self.assertEqual(["-probesize" in c for c in opened], [False, True] * 2)
+        self.assertGreater(len(decoded), 10)
+        for c in decoded:
+            self.assertLess(c.index("-probesize"), c.index("-i"), c)
+
+    def test_only_when_it_helps_and_is_needed(self):
+        opened, decoded = self.cmds(found_after=False)
+        self.assertEqual(["-probesize" in c for c in opened], [False, True] * 2)
+        self.assertFalse(any("-probesize" in c for c in decoded))
+        for said in ("", self.LATE.replace("stream 0 (Video: h264", "stream 2 (Video: png"),
+                     self.LATE.replace("Video", "Audio")):
+            opened, decoded = self.cmds(first=said)
+            self.assertFalse(any("-probesize" in c for c in opened + decoded), said)
+
+
 class _Scan(_Rules):
     """A real library folder; quick and deep checks pass, checksums are really read."""
 

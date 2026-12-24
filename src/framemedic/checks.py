@@ -61,6 +61,11 @@ SETUP_CONSEQUENCE = re.compile(r"decode_slice_header error|^\[h264 @ [^\]]*\] no
 UNSUPPORTED = re.compile(r"is not implemented\. Update your FFmpeg|upload a sample of this file", re.I)
 # what ffmpeg prints once it has opened the file (everything before it was said while opening)
 OPENED = re.compile(r"^(?:\[info\] )?Input #0, ")
+# ffmpeg found no picture it can decode at the start of a file (it looks at the first 5 MB): a recording whose picture
+# starts late, or long before its first keyframe. Without its setup nothing would decode after a jump until the next
+# keyframe, and jumps go by the sound, which can land behind it. Then it's told to look further (LOOK_FURTHER)
+NO_PICTURE_YET = re.compile(r"Could not find codec parameters for stream (\d+) \(Video")
+LOOK_FURTHER = ("-probesize", "200M", "-analyzeduration", "600M")     # (200 MB, 10 minutes)
 # decoder names that differ from the codec name ffprobe gives
 DECODER_ALIASES = {"dts": {"dca"}, "mp3": {"mp3float"}, "mp2": {"mp2float"}, "mp1": {"mp1float"},
                    "aac": {"aac_fixed"}, "ac3": {"ac3_fixed"}, "opus": {"libopus"}, "vorbis": {"libvorbis"},
@@ -1099,7 +1104,8 @@ def open_report(cfg: dict, path: str, vidx: int | None = None) -> dict:
     output opens the file and stops), and the file's streams (ffprobe's JSON: a file's metadata can't forge it,
     unlike ffmpeg's printed listing). Returns {"ok": the file opened, "err": what ffmpeg said while opening,
     "audio": the audio streams to check (None: all), "notes": audio streams left out, "streams": which kind of
-    stream each stream index and decoder name is about (see _kind), None when unknown}.
+    stream each stream index and decoder name is about (see _kind), None when unknown, "options": what ffmpeg needs to
+    open this file (see NO_PICTURE_YET)}.
 
     An audio stream whose decoder says, while opening, that it uses a feature this ffmpeg hasn't implemented is
     left out of the checks: its messages say nothing about damage (another ffmpeg version may decode it), and a
@@ -1109,17 +1115,30 @@ def open_report(cfg: dict, path: str, vidx: int | None = None) -> dict:
     if not os.path.isfile(path):
         return failed
     cmd = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-loglevel", "level+info",
-           "-threads", str(c["decode_threads"]), "-i", path]
+           "-threads", str(c["decode_threads"])]
+
+    def opens(*options: str) -> str | None:
+        """What it says while opening the file; None when it didn't get as far as listing the file's streams."""
+        rc, out, err, to = run_tool([*cmd, *options, "-i", path], 120, max_err=MAX_MESSAGES)
+        opening, rest = split_open(err)
+        return None if to or not OPENED.match(rest) else opening
+
+    def without_picture(opening: str) -> bool:
+        return any(vidx is None or int(m.group(1)) == vidx for m in NO_PICTURE_YET.finditer(opening))
+    options: tuple[str, ...] = ()
     try:
-        rc, out, err, to = run_tool(cmd, 120, max_err=MAX_MESSAGES)
+        opening = opens()
+        if opening is not None and without_picture(opening):
+            further = opens(*LOOK_FURTHER)
+            if further is not None and not without_picture(further):
+                opening, options = further, LOOK_FURTHER
     except OSError:
         return failed
-    opening, rest = split_open(err)
-    if to or not OPENED.match(rest):
-        return failed                      # ffmpeg didn't get as far as listing the file's streams
+    if opening is None:
+        return failed
     streams = _stream_list(cfg, path, vidx)
     if not streams:
-        return {**failed, "ok": True, "err": opening}          # opened, but its streams couldn't be listed
+        return {**failed, "ok": True, "err": opening, "options": options}     # (its streams couldn't be listed)
     unsupported = set()
     for ln in lines_of(opening):
         s = SOURCE.match(ln)
@@ -1136,7 +1155,7 @@ def open_report(cfg: dict, path: str, vidx: int | None = None) -> dict:
                 for n in names:
                     name_kind[n] = rank
     return {"ok": True, "err": opening, "audio": [i for i in audio if i not in skip] if skip else None,
-            "notes": notes, "streams": {"index_kind": {i: k for i, (k, _, _) in streams.items()},
+            "notes": notes, "options": options, "streams": {"index_kind": {i: k for i, (k, _, _) in streams.items()},
                                         "name_kind": name_kind}}
 
 
@@ -1339,13 +1358,14 @@ def _jump(start: float) -> list[str]:
 
 
 def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0, hw=True, vcodec="",
-                   audio=None, streams=None, known_open=None, jumped=None) -> dict:
+                   audio=None, streams=None, known_open=None, jumped=None, options=()) -> dict:
     """Decode `length` seconds from `start` (the video stream `vidx` and the audio: all of it, or the stream
     indexes in `audio`). Counts the errors said while decoding, not those said while opening the file
     (returned as "open"). `known_open`: the messages (see _counts) of opening the file without a jump; whatever
     else comes before ffmpeg's listing (met while jumping in, say a damaged stretch) counts with the sample.
     With an empty `known_open` nothing is left out; with None, everything before the listing is.
-    `jumped`: can what it says come from a jump (see tally)? None: unless it starts at the beginning."""
+    `jumped`: can what it says come from a jump (see tally)? None: unless it starts at the beginning.
+    `options`: what ffmpeg needs to open this file (see open_report)."""
     c = cfg["checks"]
     cc = cfg.get("content", {})
     hw_used = bool(c.get("hwaccel") and hw)
@@ -1371,7 +1391,7 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
                 f"file {e}\ninpoint {a:.2f}\noutpoint {b:.2f}\n" for a, b in entries))
         inp = ["-f", "concat", "-safe", "0", "-i", lst]
     else:
-        inp = [*_jump(start), "-i", path, "-t", f"{length:.2f}"]
+        inp = [*options, *_jump(start), "-i", path, "-t", f"{length:.2f}"]
     filters = []
     if detect:
         vf = [f for k, f in (("detect_black", "blackdetect=d=1:pix_th=0.10"),
@@ -1396,7 +1416,8 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
         frames = int(m.group(1))
     if hw_used and (to or rc != 0 or any(p in err.lower() for p in HW_FAILURES)):     # any GPU failure: CPU decides
         return decode_segment(cfg, path, start, length, vidx, primed, primer_frames, hw=False, vcodec=vcodec,
-                              audio=audio, streams=streams, known_open=known_open, jumped=jumped)
+                              audio=audio, streams=streams, known_open=known_open, jumped=jumped,
+                              options=options)
     if (rc != 0 and frames == 0 and (access_problem(err) or readable(path))) or (primed and access_problem(err)):
         # (a primed decode opens the file again part-way: a read error there can end it with exit code 0)
         return {"start": start, "frames": 0, "errors": 0, "sample": [], "rc": rc, "timeout": to, "detect": None,
@@ -1532,7 +1553,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
         k = {} if whole and not kw.get("primed") else known_open
         # (a recording can begin in the middle of things, as after a jump)
         return decode_segment(*a, hw=hw, vcodec=vcodec, audio=audio, streams=streams, known_open=k,
-                              jumped=None if whole else True, **kw)
+                              jumped=None if whole else True, options=opened.get("options", ()), **kw)
 
     results = [(dec(cfg, path, s, ln, vidx), ln, is_tail) for s, ln, is_tail in segs]
     blocked = next((r["access"] for r, _, _ in results if r.get("access")), None)
@@ -1770,7 +1791,7 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
         left = deadline_s - (_time.monotonic() - t0)
         if left <= 5:
             return None
-        cmd = pre + [*_jump(start), "-i", path, "-t", f"{length:.2f}"] + outs
+        cmd = pre + [*opened.get("options", ()), *_jump(start), "-i", path, "-t", f"{length:.2f}"] + outs
         rc, out, err, to = run_tool(cmd, min(c["segment_timeout"], left), max_err=MAX_MESSAGES)
         if to or access_problem(err) or (rc != 0 and readable(path)):
             return None                       # a read that failed says nothing either way
