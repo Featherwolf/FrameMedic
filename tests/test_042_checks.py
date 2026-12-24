@@ -860,7 +860,7 @@ class _Film(_Files):
 
     def deep(self, seconds=3600, keys=10, first=0.0, still=(), pause=(), lost=(), gone=(), broken=(), after_jump=0,
              picture_ends=None, times=None, container=MKV, clock=0.0, at=(), setup=False, sample=None, halves=False,
-             slow="", delay=0.0, behind=0, garbled=None, ahead=False, **info):
+             slow="", delay=0.0, behind=0, garbled=None, ahead=False, structure=0, **info):
         """keys: seconds between two keyframes, or their times. first: when the picture starts. Of these stretches the
         file has no picture (still), nothing at all (pause), nothing any more (lost), or pictures that can't be decoded
         (gone). broken: pictures that give an error. after_jump: errors each jump into the file gives. setup: does
@@ -868,7 +868,8 @@ class _Film(_Files):
         are two stored pictures one that's shown (interlaced)? slow: what ffprobe takes too long to list (in the
         interval it's asked for). delay: pictures are decoded this long before they're shown. behind: they're stored
         this long after the sound of the same time. garbled: pictures that aren't shown and each give an error. ahead:
-        pictures are stored in the order they're decoded in, as with B-frames: of four, the last one comes first."""
+        pictures are stored in the order they're decoded in, as with B-frames: of four, the last one comes first.
+        structure: how many of a decode's errors are about the file's structure."""
         def of(t, *spans):
             return any(x[0] <= t < x[1] for x in spans if x)
         nothing = [x for x in (pause, lost) if x]
@@ -942,7 +943,7 @@ class _Film(_Files):
             return {"start": start, "frames": (shown + 1) // 2 if halves else shown, "errors": n + lines, "video": n + lines,
                     "audio": 0, "resync": 0, "jump": 0, "sample": ["[h264 @ 0] error while decoding MB 1 1"] * min(n, 1),
                     "rc": 0, "timeout": False, "flooded": False, "primed": bool(k.get("primed")),
-                    "setup_missing": bool(lines), "setup_lines": lines, "open": "", "detect": None,
+                    "reader": min(n, structure), "setup_missing": bool(lines), "setup_lines": lines, "open": "", "detect": None,
                     "elsewhere": bool(leap)}
         said = "".join(f"[h264 @ 0] [error] {x}\n" for x in ("non-existing PPS 0 referenced", "decode_slice_header error",
                                                              "no frame!"))
@@ -1052,6 +1053,43 @@ class TestPlacesWithoutPictures(_Film):
         for container in (MKV, TS):
             for at in (1001.0, 1003.5):
                 self.suspect(pause=(1001, 1011), at=[at], container=container)
+
+    def test_a_recording_that_goes_on_between_two_keyframes(self):
+        """Joined, or without reception for 8 seconds: the last picture before the pause is cut short, and those after it
+        refer to pictures that aren't there."""
+        joined = dict(pause=(1001, 1009), gone=(1009.5, 1016), keys=[*range(0, 1001, 10), *range(1016, 3600, 10)])
+        torn = [1000.75, 1009.0, 1009.25]
+        for container in (MKV, TS):
+            film = dict(joined, container=container, at=[1002.0])
+            self.suspect(broken=torn, clock=1.4, **film)
+            self.suspect(broken=torn, **{**film, "keys": [*joined["keys"], 1009.25]})      # (still among what's torn)
+            for also in (993.0, 1016.5):              # (damage before the pause, or after the next keyframe)
+                self.corrupt(broken=[*torn, also], **film)
+            self.corrupt(broken=torn, structure=1, **film)
+            film.update(pause=(), lost=joined["pause"])
+            self.corrupt(broken=torn, **film)
+            self.corrupt(broken=torn, **{**film, "keys": range(0, 1001, 10)})
+        far = [k for k in joined["keys"] if not 1000 < k < 1070]                     # (too far away to tell)
+        self.suspect(broken=torn, at=[1002.0], **{**joined, "keys": far})
+
+    def test_a_recording_that_goes_on_much_later(self):
+        """The same, looked at more than a minute after the last picture before the pause."""
+        joined = dict(pause=(1001, 1081), gone=(1081.5, 1088), keys=[*range(0, 1001, 10), *range(1088, 3600, 10)])
+        torn = [1081.0, 1081.25]
+        for container in (MKV, TS):
+            for at in (1050.0, 1070.0, 1078.0, 1080.5):
+                self.suspect(broken=torn, at=[at], container=container, clock=1.4, **joined)
+            film = dict(joined, container=container, at=[1078.0])
+            self.corrupt(broken=[*torn, 1088.5], **film)
+            self.corrupt(broken=torn, structure=1, **film)
+            film.update(pause=(), lost=joined["pause"])
+            self.corrupt(broken=torn, **film)
+        r = self.deep(broken=torn, at=[995.0], container=TS, **{**joined, "gone": ()})
+        self.assertIn("a part may be missing", r["detail"])        # (pictures from after the pause are shown there)
+
+    def test_pictures_with_errors_and_no_pause_are_damage(self):
+        for container in (MKV, MP4):
+            self.corrupt(gone=(1002, 1007.75), broken=[1000.75, 1001.0], at=[1002.0], container=container)
 
     def test_what_a_jump_alone_says_is_no_damage(self):
         self.suspect(still=(1010.25, 1035), at=[1020.0], after_jump=1)

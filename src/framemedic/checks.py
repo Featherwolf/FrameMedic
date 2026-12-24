@@ -1095,6 +1095,11 @@ def tally(err: str, cfg: dict, vcodec: str = "", streams: dict | None = None,
     return {"video": video, "audio": audio, "kept": kept, "resync": resynced, "jump": jumps}
 
 
+def _of_reader(lines: list[str], streams: dict) -> int:
+    """How many of these errors come from the container's reader: they're about the file's structure."""
+    return sum(bool(m and set(m.group(1).split(",")) & streams["containers"]) for m in map(READER.match, lines))
+
+
 def count_errors(err: str, cfg: dict, vcodec: str = "", streams: dict | None = None) -> list[str]:
     """Error lines that count (see tally), in the order ffmpeg printed them."""
     return tally(err, cfg, vcodec, streams)["kept"]
@@ -1273,18 +1278,20 @@ def _next_keyframe(cfg, path: str, vidx: int, start: float, clock: float, left: 
     return False if before - lo > min(KEYFRAME_SECONDS, left) - 2 else None
 
 
-def _nothing_lost(cfg, path: str, vidx: int, r: dict, length: float, info: dict, duration: float, dec) -> bool | None:
+def _nothing_lost(cfg, path: str, vidx: int, r: dict, length: float, info: dict, duration: float, dec,
+                  joined: bool = True) -> bool | None:
     """A sample (almost) without frames: does the file just have no new picture there? (It stands still, starts later
     or ends earlier than the sound, or two recordings are joined.) Yes when pictures come after it, or it's near the
     file's end, all the file lists from the keyframe before it up to those decode without errors, and nothing shows that
     a part in between is missing. (A stretch cut out without a trace looks the same: this is never more than a reason
     not to call the file corrupt.) None: it couldn't be told, because listing or decoding that part failed or took too
-    long."""
+    long. joined: is it all right when two recordings joined there give errors up to the next keyframe?"""
     clock = _start_time(cfg, path)
     if clock is None:
         return None
     start, end = r["start"] + clock, r["start"] + length + clock
     lo, hi = start - KEYFRAME_SECONDS, end + KEYFRAME_SECONDS
+    recording = any(x in BYTE_STREAM_CONTAINERS for x in (info.get("container") or "").split(","))
 
     def listed(stream: int | None = None, until: str = "") -> list[_Packet] | None:
         return _stored(cfg, path, (f"{lo:.3f}%" if lo > clock else "%") + (until or f"{hi:.3f}"), stream)
@@ -1327,6 +1334,7 @@ def _nothing_lost(cfg, path: str, vidx: int, r: dict, length: float, info: dict,
         after = following.time                       # (what's listed for beside() has to reach it as well)
         hi = max(hi, 10 + max(p.time for p in pictures if p is following or (p.pos or 0) <= (following.pos or 0)))
     last = before[-1] if before else max(lo, clock)
+    whole, lead, structure = None, None, []
     if keys and keys[0].time < start:
         # What's said right after the jump to the keyframe may come from the jump: only what follows counts. (ffmpeg
         # reads ahead: that second ends well before the pause, if there's a keyframe early enough)
@@ -1334,21 +1342,50 @@ def _nothing_lost(cfg, path: str, vidx: int, r: dict, length: float, info: dict,
         since, cut = max(clock, key.decode - 0.5), min(key.time + 1, max(last, key.time + 0.02))
         lead = dec(cfg, path, since - clock, cut - since, vidx)
     elif keys and lo <= clock:                       # the beginning: nothing can be shown before the first keyframe
-        since, cut, after, lead = clock, keys[0].time, max(after, keys[0].time), None
+        since, cut, after = clock, keys[0].time, max(after, keys[0].time)
     else:                                            # the keyframe before is too far away to play up to it
-        since = start
-        if any(x in BYTE_STREAM_CONTAINERS for x in (info.get("container") or "").split(",")):
-            since = next((k.time for k in keys if k.time >= start), end)       # (a jump shows nothing before that one)
-        return not r["errors"] and sum(since <= p.time < end for p in pictures) <= r["frames"] + 1 and beside()
-    until = after + 0.5
-    played = dec(cfg, path, since - clock, until - since, vidx)
-    if any(x.get("flooded") for x in (played, lead) if x):
+        def shown(t: float) -> bool:
+            return sum(t <= p.time < end for p in pictures) <= r["frames"] + 1
+        since, cut = start, next((k.time for k in keys if k.time >= start), end)
+        if shown(cut if recording else start) and not _said(r):
+            return beside()                          # (in a recording, a jump shows nothing before its next keyframe)
+        if before and not recording or not shown(cut):
+            return False
+        whole = False
+        structure.append(r.get("reader", 0))
+
+    def plays(a: float, b: float, lead: dict | None, counted: float) -> bool | None:
+        """Does the file play from a to b without errors (apart from the lead's), with the pictures it lists from
+        `counted` on? None: it couldn't be told."""
+        got = dec(cfg, path, a - clock, b - a, vidx)
+        if any(x.get("flooded") for x in (got, lead) if x):
+            return False
+        if any(x.get("access") or x["timeout"] for x in (got, lead) if x):
+            return None
+        structure.append(got.get("reader", 0))
+        # (an interlaced picture can be stored in two halves)
+        return _said(got) <= _said(lead) and got["frames"] - (lead["frames"] if lead else 0) >= \
+            0.45 * sum(counted <= p.time < b for p in pictures) - 2
+    if whole is None:
+        whole = plays(since, after + 0.5, lead, cut)
+        if whole is not False:
+            return whole and beside()
+    # Two recordings joined, or one that had no reception for a while? Then the last picture before the pause can be cut
+    # short, and those after it refer to pictures that aren't there, up to the next keyframe. The rest has to play
+    times = [*([] if before else [last]), *(p.time for p in pictures)]
+    pause = next(((a, b) for a, b in zip(times, times[1:]) if b - a > 1 and a < end and b > start), None)
+    if pause is None or any(structure) or not joined:
         return False
-    if any(x.get("access") or x["timeout"] for x in (played, lead) if x):
+    all_there = beside()
+    if not all_there:
+        return all_there
+    up_to_it = plays(since, pause[0] - 1, lead, cut) if pause[0] - 1 > cut else True
+    if not up_to_it:
+        return up_to_it
+    again = next((k for k in keys if k.time >= pause[1] + 0.5), None)    # (right after a join, ffmpeg can still trip)
+    if again is None:
         return None
-    errors, frames = _said(played) - _said(lead), played["frames"] - (lead["frames"] if lead else 0)
-    # (an interlaced picture can be stored in two halves)
-    return errors <= 0 and frames >= 0.45 * sum(cut <= p.time < until for p in pictures) - 2 and beside()
+    return plays(again.decode - 0.05 if recording else again.time + 0.2, again.time + 3, None, again.time + 0.5)
 
 
 def _said(r: dict | None) -> int:
@@ -1478,6 +1515,7 @@ def decode_segment(cfg, path, start, length, vidx, primed=False, primer_frames=0
     elines = error_lines(decoding)
     return {"start": start, "frames": frames, "errors": len(t["kept"]), "video": len(t["video"]),
             "audio": len(t["audio"]), "resync": t["resync"], "jump": t["jump"], "primed": primed,
+            "reader": _of_reader(t["video"], streams) if streams else 0,
             "sample": (t["video"] + t["audio"])[:3], "rc": rc,
             "timeout": to and not flooded,
             "flooded": flooded,
@@ -1704,7 +1742,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
             still.append(r["start"])
     leaps = [r["start"] for r, length, is_tail in results if not is_tail and not whole and r.get("elsewhere") and
              "mpeg" in (info.get("container") or "") and not dead(r, length) and
-             _nothing_lost(cfg, path, vidx, r, length, info, container_duration, dec) is False]
+             _nothing_lost(cfg, path, vidx, r, length, info, container_duration, dec, joined=False) is False]
     problems, hard = ([cut["detail"]] if cut and cut["status"] == "suspect" else []), []
     bad = [(dead(r, length) and r["start"] not in nowhere + still, r["errors"], round(r.get("found", r["start"]), 2))
            for r, length, is_tail in results if not whole and not is_tail and (
@@ -1856,7 +1894,7 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
                 return None
             err = without(without(err, known), known)     # the list opens the file twice
         lines = tally(err, cfg, vcodec, streams, jumped=start > 0)["video"]
-        own = sum(bool(m and set(m.group(1).split(",")) & streams["containers"]) for m in map(READER.match, lines))
+        own = _of_reader(lines, streams)
         return len(lines) - own, own
 
     for start in starts:
