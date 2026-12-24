@@ -44,6 +44,7 @@ PICTURE_DECODERS = frozenset({"png", "apng", "mjpeg", "jpegls", "jpeg2000", "lib
                               "libwebp", "tiff", "jpegxl", "libjxl", "qoi"})
 # the component a message is from: "[hevc @ 0000...] ..."
 SOURCE = re.compile(r"^\[([\w\-]+) @ ")
+READER = re.compile(r"^\[([\w,\-]+) @ ")      # (a container's reader can go by several names: "matroska,webm")
 # ffmpeg repeating that a decoder failed, right after the decoder said why: "[aist#0:1/mp3 @ ...] [dec:mp3float @
 # ...] Error submitting packet to decoder: ..." (ffmpeg 7+) or "Error while decoding stream #0:1: ..." (older).
 # One failure, two lines: only the decoder's own message counts.
@@ -1744,10 +1745,11 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
     """A second, independent count for a file judged on error messages alone: CPU decoding (no GPU),
     plain error output (no level tags), where the damage was found (at) and at distinct fixed points, within an
     overall time limit.
-    Counts the picture's errors (audio errors alone never make a file corrupt), leaving out what ffmpeg says
-    while opening the file (once per sample otherwise), and what's only said after a jump to that place, not when the
-    file plays on to it. A sample whose decoder lacked its setup is decoded again with the start of the file first.
-    Returns the number of error lines, or None when it couldn't tell (a read failed or took too long)."""
+    Counts the errors of the picture and the file's structure (audio errors alone never make a file corrupt), leaving
+    out what ffmpeg says while opening the file (once per sample otherwise), and what a decoder only says after a jump
+    to that place, not when the file plays on to it. A sample whose decoder lacked its setup is decoded again with the
+    start of the file first. Returns the number of error lines, or None when it couldn't tell (a read failed or took
+    too long)."""
     import time as _time
     c, seg = cfg["checks"], float(cfg["checks"]["segment_seconds"])
     vcodec = (((info or {}).get("video") or [""])[0].split() or [""])[0].lower()
@@ -1763,7 +1765,8 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
            str(c["decode_threads"])]                 # (repeat: a message said again counts again)
     outs = ["-map", f"0:{vidx}", *_audio_maps(opened["audio"]), "-f", "null", "-"]
 
-    def count(start: float, length: float) -> int | None:
+    def count(start: float, length: float) -> tuple[int, int] | None:
+        """How many errors about the picture, and about the file's structure, this part gives."""
         left = deadline_s - (_time.monotonic() - t0)
         if left <= 5:
             return None
@@ -1792,10 +1795,13 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
             if to or access_problem(err) or (rc != 0 and readable(path)):
                 return None
             err = without(without(err, known), known)     # the list opens the file twice
-        return len(tally(err, cfg, vcodec, streams, jumped=start > 0)["video"])
+        lines = tally(err, cfg, vcodec, streams, jumped=start > 0)["video"]
+        own = sum(bool(m and set(m.group(1).split(",")) & streams["containers"]) for m in map(READER.match, lines))
+        return len(lines) - own, own
 
     for start in starts:
-        n = count(start, seg)
+        n, own = count(start, seg) or (None, 0)
+        total += own                                 # (no jump causes those)
         if n and start > 0 and total < cfg["thresholds"]["deep_errors_suspect"]:
             deadline_s += 240                        # (enough so far? Then there's no need to look twice)
             clock = _start_time(cfg, path)
@@ -1806,7 +1812,7 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
             since = max(0.0, key - RUN_UP)
             if key - since > 3:                      # (the first part ends early: ffmpeg reads ahead)
                 before, both = count(since, key - 2 - since), count(since, start + seg - since)
-                n = None if before is None or both is None else min(n, max(0, both - before))
+                n = None if before is None or both is None else min(n, max(0, both[0] - before[0]))
         if n is None:
             return None
         total += n

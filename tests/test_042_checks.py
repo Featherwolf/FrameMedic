@@ -22,6 +22,7 @@ from test_replace_rules import _Rules  # noqa: E402
 
 KB, MB = 1 << 10, 1 << 20
 OK = {"status": "ok", "detail": "", "errors": 0}
+MKV, MP4, TS = "matroska,webm", "mov,mp4,m4a,3gp,3g2,mj2", "mpegts"
 INFO = {"video_index": 0, "fps": 24.0, "video": ["h264 1280x720"], "audio": ["aac 2ch"], "container": "matroska,webm"}
 
 
@@ -556,8 +557,8 @@ class TestConfirmingWhereItWasFound(_Files):
             self.assertEqual(checks.confirm_errors(self.cfg, "x.mkv", 3600.0, 0, info=INFO, at=[2000.0]), 0)
         self.assertTrue(all("repeat+error" in c for c in cmds))     # (a repeated message counts each time)
 
-    def confirmed(self, says, keyframes=10, **kw):
-        """The second count of a film. says(from where it's decoded, its first time shown, the last): its errors."""
+    def confirmed(self, says, keyframes=10, line="[h264 @ 0] error while decoding MB 1 1", container=MKV, **kw):
+        """The second count of a film. says(from where it's decoded, the last time shown): how many errors (line)."""
         def tool(cmd, *a, **k):
             if "-read_intervals" in cmd:
                 at = float(cmd[cmd.index("-read_intervals") + 1].split("%")[0])
@@ -565,15 +566,26 @@ class TestConfirmingWhereItWasFound(_Files):
             if "-ss" not in cmd:
                 return 0, "0\n" if "format=start_time" in cmd else "", "", False
             start, length = (float(cmd[cmd.index(x) + 1]) for x in ("-ss", "-t"))
-            return 0, "", "[h264 @ 0] error while decoding MB 1 1\n" * says(start // keyframes * keyframes, start + length), False
+            return 0, "", f"{line}\n" * says(start // keyframes * keyframes, start + length), False
         opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
         with mock.patch.object(checks, "run_tool", tool), mock.patch.object(checks, "open_report", return_value=opened):
-            return checks.confirm_errors(self.cfg, self.write(media(MB)), 3600.0, 0, info=INFO, **kw)
+            return checks.confirm_errors(self.cfg, self.write(media(MB)), 3600.0, 0,
+                                         info={**INFO, "container": container}, **kw)
 
     def test_what_is_only_said_after_a_jump_confirms_nothing(self):
         """Some good files give errors after every jump into them, and none when they're played."""
         self.assertEqual(self.confirmed(lambda begin, end: 9 if begin else 0), 0)
         self.assertEqual(self.confirmed(lambda begin, end: 9 if begin else 0, at=[1003.0, 7.0]), 0)
+
+    def test_a_broken_structure_confirms_wherever_its_said(self):
+        """With parts of an MKV or a WMV missing, ffmpeg looks for the place it should jump to and comes past the damage
+        each time: the same errors before the place and at it."""
+        for container, line in (("matroska,webm", "[matroska,webm @ 0] 0x00 at pos 37753660 (0x240133c) invalid as first "
+                                                  "byte of an EBML number"),
+                                ("asf", "[asf @ 0] ff asf bad header 0  at:26459175")):
+            self.assertGreaterEqual(self.confirmed(lambda begin, end: 3 if begin else 0, line=line, container=container,
+                                                   at=[1003.0]), 5, line)
+        self.assertEqual(self.confirmed(lambda begin, end: 3 if begin else 0, line="[vc1 @ 0] warning: something"), 0)
 
     def test_damage_right_before_the_place_still_confirms(self):
         """A jump starts at the keyframe before the place: the errors can lie between the two."""
@@ -841,9 +853,6 @@ class TestWhereThePictureIsBroken(_Files):
         self.assertIsNone(checks.picture_broken_at(self.cfg, "x.mkv", 1200.0, {}, [5]))
         with mock.patch.object(checks, "run_tool", side_effect=FileNotFoundError("no ffprobe")):
             self.assertIsNone(checks.picture_broken_at(self.cfg, "x.mkv", 1200.0, INFO, [5]))
-
-
-MKV, MP4, TS = "matroska,webm", "mov,mp4,m4a,3gp,3g2,mj2", "mpegts"
 
 
 class _Film(_Files):
