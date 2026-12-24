@@ -975,11 +975,52 @@ class TestPlacesWithoutPictures(_Film):
             for still in ((1000, 1060), (1010.25, 1035), (900, 1500)):
                 self.suspect(still=still, at=[1020.0], container=container, clock=1.4)
 
+    def test_a_part_that_takes_too_long_to_list_is_no_damage(self):
+        for slow in ("%+#", "%"):
+            self.suspect(still=(900, 1500), at=[1020.0], slow=slow)
+
     def test_a_slideshow(self):
         for every in (10, 30, 100):
             for container in (MKV, MP4, TS):
                 r = self.deep(times=range(0, 3600, every), keys=range(0, 3600, every * 5), at=[1021.0], container=container)
                 self.assertEqual(r["status"], "suspect", (every, container, r))
+
+    def test_slides_stored_out_of_order(self):
+        """With B-frames a later slide is stored before the ones shown before it, and ffprobe's listing stops there."""
+        for every in (10, 30, 90):
+            slides = dict(times=range(0, 3600, every), keys=[0], at=[1021.0], ahead=True)
+            for container in (MKV, MP4, TS):
+                self.suspect(container=container, **slides)
+            self.corrupt(broken=slides["times"], **slides)
+            self.corrupt(lost=(1030, 1100), **slides)
+        quarters = [t / 4 for t in range(14400)]
+        lecture = dict(times=[t for t in quarters if not 1000 < t < 1300 or t % 30 == 0], ahead=True,
+                       keys=[t for t in range(0, 3600, 10) if not 1000 < t < 1300])
+        for at in range(1003, 1294, 10):
+            for container in (MKV, TS):
+                self.suspect(at=[at], container=container, clock=1.4, **lecture)
+
+    def test_slides_that_end_between_two_keyframes(self):
+        """In a recording nothing can be shown from there up to the next one."""
+        film = dict(times=[t / 4 for t in range(14400) if not 4000 < t < 4480 or t % 80 == 0],
+                    keys=[*range(0, 1001, 10), *range(1125, 3600, 10)], container=TS)
+        for at in (1112.0, 1116.0):
+            self.suspect(at=[at], **film)
+            self.corrupt(at=[at], lost=(1110, 1119), **film)
+        self.corrupt(at=[1122.0], gone=(1120, 1140), **film)
+
+    def test_the_end_of_a_slideshow(self):
+        """With one keyframe, at the start, a listing of its end begins there."""
+        r = self.deep(seconds=1200, times=range(0, 1200, 10), keys=[0])
+        self.assertEqual((r["status"], "truncated" in r["detail"]), ("suspect", False), r)
+
+    def test_pictures_stored_long_after_the_sound(self):
+        slides = dict(times=range(0, 3600, 10), at=[1021.0])
+        for container in (MKV, MP4, TS):
+            for behind in (20, 60, 70, 200):
+                for keys in ([0], range(0, 3600, 50)):
+                    self.suspect(keys=keys, container=container, behind=behind, **slides)
+            self.corrupt(keys=range(0, 3600, 50), behind=60, broken=slides["times"], container=container, **slides)
 
     def test_an_interlaced_recording(self):
         self.suspect(still=(1000, 1060), at=[1020.0], container=TS, halves=True)
@@ -989,6 +1030,22 @@ class TestPlacesWithoutPictures(_Film):
         for first in (8, 20, 300):
             for container in (MKV, MP4, TS):
                 self.suspect(first=first, sample=0.5, container=container, clock=50000.0)
+
+    def test_a_picture_that_starts_long_after_the_sound(self):
+        for first, at in ((50, 41.0), (100, 70.0), (300, 200.0)):
+            for container in (MKV, MP4, TS):
+                self.suspect(first=first, at=[at], container=container, clock=1.4)
+
+    def test_a_picture_that_ends_before_the_sound(self):
+        """Only near the end, and only while the file goes on without a gap."""
+        for container in (MKV, MP4, TS, "asf"):
+            for at in (3501.0, 3520.0, 3555.0):
+                self.suspect(picture_ends=3500, at=[at], container=container)
+            self.corrupt(picture_ends=3500, broken=[3498.0], at=[3501.0], container=container)
+            self.corrupt(picture_ends=3500, gone=(3470, 3500), at=[3501.0], container=container)
+            self.corrupt(picture_ends=2600, at=[3000.0], container=container)
+        self.corrupt(lost=(3500, 3600), at=[3520.0])
+        self.corrupt(picture_ends=3500, lost=(3500, 3540), at=[3501.0])
 
     def test_two_recordings_joined(self):
         """The clock jumps where the second one starts. What was stored before and after is side by side."""
@@ -1036,6 +1093,13 @@ class TestJumpsBetweenKeyframes(_Film):
                 random.seed(seed)
                 r = self.ts(keys=every)
                 self.assertEqual(r["status"], "ok", (every, seed, r))
+
+    def test_a_keyframe_that_is_decoded_long_before_its_time(self):
+        """A jump goes by when a picture is decoded. To the keyframe's own time, it would land behind it."""
+        for seed in range(8):
+            random.seed(seed)
+            r = self.ts(keys=20, delay=0.75)
+            self.assertEqual(r["status"], "ok", (seed, r))
 
     def test_one_that_starts_between_two_keyframes(self):
         """The decoder complains about every picture before the first keyframe, also while the file is opened."""

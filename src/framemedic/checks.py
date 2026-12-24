@@ -1254,51 +1254,78 @@ def _start_time(cfg, path: str) -> float | None:
 
 def _next_keyframe(cfg, path: str, vidx: int, start: float, clock: float, left: float) -> float | bool | None:
     """A jump into a file without an index can land between two keyframes (often 10 seconds apart), where nothing
-    decodes until the next one. The time of that keyframe when the picture's data runs on to it without a gap;
-    False when it runs on for KEYFRAME_SECONDS (or as long as the file lasts) without any; None when there's a gap, or
-    it couldn't be told."""
+    decodes until the next one. The place to jump to for that keyframe, when the picture's data runs on to it without a
+    gap; False when it runs on for KEYFRAME_SECONDS (or as long as the file lasts) without any; None when there's a gap,
+    or it couldn't be told."""
     lo = start + clock
-    got = _packets(cfg, path, vidx, f"{lo:.3f}%{lo + KEYFRAME_SECONDS:.3f}")
+    got = _stored(cfg, path, f"{lo:.3f}%{lo + KEYFRAME_SECONDS:.3f}", vidx)
     if got is None:
         return None
-    seen = [(t, key) for t, key, _pos in got if t >= lo - 0.1]
     before = lo
-    for t, key in seen:
-        if t - before > 1.0:
+    for p in got:
+        if p.time < lo - 0.1:
+            continue
+        if p.time - before > 1.0:
             return None
-        if key:
-            return t - clock
-        before = t
+        if p.key:                        # (a jump goes by when a picture is decoded, which is before it's shown)
+            return max(0.0, p.decode - clock - 0.05)
+        before = p.time
     return False if before - lo > min(KEYFRAME_SECONDS, left) - 2 else None
 
 
 def _nothing_lost(cfg, path: str, vidx: int, r: dict, length: float, info: dict, duration: float, dec) -> bool | None:
-    """A sample (almost) without frames: does the file just have no new picture there? (It stands still, it starts later
-    than the sound, or two recordings are joined.) Yes when pictures come after it, all the file lists from the keyframe
-    before it up to those decode without errors, and nothing shows that a part in between is missing. (A stretch cut
-    out without a trace looks the same: this is never more than a reason not to call the file corrupt.) None: it
-    couldn't be told, because listing or decoding that part failed or took too long."""
+    """A sample (almost) without frames: does the file just have no new picture there? (It stands still, starts later
+    or ends earlier than the sound, or two recordings are joined.) Yes when pictures come after it, or it's near the
+    file's end, all the file lists from the keyframe before it up to those decode without errors, and nothing shows that
+    a part in between is missing. (A stretch cut out without a trace looks the same: this is never more than a reason
+    not to call the file corrupt.) None: it couldn't be told, because listing or decoding that part failed or took too
+    long."""
     clock = _start_time(cfg, path)
     if clock is None:
         return None
     start, end = r["start"] + clock, r["start"] + length + clock
     lo, hi = start - KEYFRAME_SECONDS, end + KEYFRAME_SECONDS
 
-    def up_to(t: float) -> list[_Packet] | None:
-        return _stored(cfg, path, f"{lo:.3f}%{t:.3f}" if lo > clock else f"%{t:.3f}")
-    stored = up_to(hi)
-    if stored is not None and not any(p.stream == vidx and p.time >= end for p in stored):
-        later = [t for t, _key, _pos in _packets(cfg, path, vidx, f"{hi:.3f}%+#1000") or [] if t >= end]
-        if not later:
-            return False
-        stored = up_to(later[0] + 1)                 # (a picture can stay for minutes)
-    if stored is None:
+    def listed(stream: int | None = None, until: str = "") -> list[_Packet] | None:
+        return _stored(cfg, path, (f"{lo:.3f}%" if lo > clock else "%") + (until or f"{hi:.3f}"), stream)
+    pictures, ended = listed(vidx), False            # (by themselves: they can be stored long after their sound)
+    if pictures is not None and not any(p.time >= end for p in pictures):
+        # A picture can stay for minutes. (And the listing stops at the first one past its end, which can be stored
+        # before others that are shown sooner)
+        more = listed(vidx, f"+#{500 + int(100 * (info.get('fps') or 25))}")
+        if more is None:
+            return None
+        pictures = sorted({*pictures, *more}, key=lambda p: p.time)
+        if not any(p.time >= end for p in pictures): # there's none: only near the end can that be all right
+            ends = _last_packets(cfg, path, duration, clock)
+            if ends is None:
+                return None
+            if ends.get(vidx, 0.0) < 0.75 * duration or max(ends.values()) < duration - 60:
+                return False
+            end, ended = min(end, clock + max(ends.values())), True
+    if pictures is not None and lo > clock and not any(p.time < start for p in pictures):
+        first = _packets(cfg, path, vidx, "%+#1")
+        if first is None:
+            return None
+        if first and first[0][0] >= end:             # the picture hasn't started yet: look from the very beginning
+            lo, hi = clock, max(hi, first[0][0] + 1)
+            pictures = listed(vidx)
+    if pictures is None:
         return None
-    pictures = [p for p in stored if p.stream == vidx]
+
+    def beside() -> bool | None:
+        stored = listed()
+        if stored is not None and not {p for p in pictures if last <= p.time <= after} <= {*stored}:
+            stored = listed(None, "+#20000")         # (the sound next to these pictures is from much later)
+        return None if stored is None else _side_by_side(path, stored, last, after, duration, info)
     before, keys = [p.time for p in pictures if p.time < start], [p for p in pictures if p.key]
-    after = next((p.time for p in pictures if p.time >= end), None)
-    if after is None:
-        return False
+    after = end
+    if not ended:
+        following = next((p for p in pictures if p.time >= end), None)
+        if following is None:
+            return None
+        after = following.time                       # (what's listed for beside() has to reach it as well)
+        hi = max(hi, 10 + max(p.time for p in pictures if p is following or (p.pos or 0) <= (following.pos or 0)))
     last = before[-1] if before else max(lo, clock)
     if keys and keys[0].time < start:
         # What's said right after the jump to the keyframe may come from the jump: only what follows counts. (ffmpeg
@@ -1309,8 +1336,10 @@ def _nothing_lost(cfg, path: str, vidx: int, r: dict, length: float, info: dict,
     elif keys and lo <= clock:                       # the beginning: nothing can be shown before the first keyframe
         since, cut, after, lead = clock, keys[0].time, max(after, keys[0].time), None
     else:                                            # the keyframe before is too far away to play up to it
-        return not r["errors"] and sum(start <= p.time < end for p in pictures) <= r["frames"] + 1 and \
-            _side_by_side(path, stored, last, after, duration, info)
+        since = start
+        if any(x in BYTE_STREAM_CONTAINERS for x in (info.get("container") or "").split(",")):
+            since = next((k.time for k in keys if k.time >= start), end)       # (a jump shows nothing before that one)
+        return not r["errors"] and sum(since <= p.time < end for p in pictures) <= r["frames"] + 1 and beside()
     until = after + 0.5
     played = dec(cfg, path, since - clock, until - since, vidx)
     if any(x.get("flooded") for x in (played, lead) if x):
@@ -1319,8 +1348,7 @@ def _nothing_lost(cfg, path: str, vidx: int, r: dict, length: float, info: dict,
         return None
     errors, frames = _said(played) - _said(lead), played["frames"] - (lead["frames"] if lead else 0)
     # (an interlaced picture can be stored in two halves)
-    return errors <= 0 and frames >= 0.45 * sum(cut <= p.time < until for p in pictures) - 2 and \
-        _side_by_side(path, stored, last, after, duration, info)
+    return errors <= 0 and frames >= 0.45 * sum(cut <= p.time < until for p in pictures) - 2 and beside()
 
 
 def _said(r: dict | None) -> int:
@@ -1329,23 +1357,27 @@ def _said(r: dict | None) -> int:
 
 
 def _side_by_side(path: str, stored: list[_Packet], since: float, until: float, duration: float, info: dict) -> bool:
-    """Has the file something stored for every second between these times, or else what comes before and after a pause
-    right next to each other? Then nothing in between was lost. (An MP4's index would list what's missing.)"""
+    """Has the file something stored for every second between these times, or else, with a pause, all of it right next
+    to each other? Then nothing in between was lost. (An MP4's index would list what's missing.)"""
     if "mp4" in (info.get("container") or ""):
         return True
-    stored = [p for p in stored if since - 1 <= p.time <= until + 1]
-    if not stored or stored[0].time > since + 1 or stored[-1].time < until - 1:
+    between = [p for p in stored if since - 1 <= p.time <= until + 1]
+    if not between or between[0].time > since + 1 or between[-1].time < until - 1:
         return False
+    if all(b.time - a.time <= 1.0 for a, b in zip(between, between[1:])):
+        return True
+    places = [p.pos for p in between if p.pos is not None]
     try:
-        room = (64 << 10) + os.path.getsize(path) / max(1.0, duration) / 2     # (it isn't all in order of time)
+        room = (64 << 10) + os.path.getsize(path) / max(1.0, duration) / 2     # (for what isn't listed)
     except OSError:
         return False
-    for i, (a, b) in enumerate(zip(stored, stored[1:]), 1):
-        if b.time - a.time > 1.0:
-            ends = [p.pos + p.size for p in stored[:i] if p.pos is not None]
-            starts = [p.pos for p in stored[i:] if p.pos is not None]
-            if not ends or not starts or min(starts) - max(ends) > room:
-                return False
+    if not places:
+        return False
+    end = 0                                          # (in the order they're stored, which isn't that of their times)
+    for p in sorted((p for p in stored if p.pos is not None), key=lambda p: p.pos):
+        if p.pos - end > room and min(places) <= end and p.pos <= max(places):
+            return False
+        end = max(end, p.pos + p.size)
     return True
 
 
@@ -1580,7 +1612,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
             key = _next_keyframe(cfg, path, vidx, r["start"], clock, duration - r["start"])
             if key is False:
                 no_start.append(r["start"])
-            elif key is not None and key > r["start"] + 0.1 and key < duration - 1:
+            elif key is not None and abs(key - r["start"]) > 0.02 and key < duration - 1:
                 k = dec(cfg, path, key, length, vidx)
                 if k["frames"] >= max(1.0, 0.75 * most * min(length, duration - key)):
                     # (it plays from there, so its setup was missing only before that keyframe)
