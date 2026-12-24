@@ -233,10 +233,11 @@ results instead of counting as new; a copy counts as new. If you turn on *Check 
 to another folder* (Settings > Checks; off by default), an OK file moved unchanged is checked again in its normal
 place in the scan order, unless it was deep-checked in the last 30 days (a broken one keeps its findings). A file
 whose content changed is always checked again, and one that changes without being modified (its checksum
-differs) is always reported. When more than a fifth of the files (and over 500) seem to vanish at once, nothing is
-forgotten or carried over that scan. The deep checks then follow the warning signs the quick checks found, in
-the order set in **Settings > Checks > Deep-check order** (top first; drag to reorder). A file with a
-higher sign always comes before one without it. The default order:
+differs) is always reported. When more than a fifth of the files (and over 500) seem to vanish at once, and aren't
+there under a new name, FrameMedic forgets none of them, in case a folder is only missing: they stay listed for as
+long as that many are gone. The deep checks then follow the warning signs the quick checks found, in the order set in
+**Settings > Checks > Deep-check order** (top first; drag to reorder). A file with a higher sign always comes before
+one without it. The default order:
 
 | Warning sign | Why it matters |
 |---|---|

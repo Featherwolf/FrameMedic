@@ -806,6 +806,46 @@ class TestRenamedFilesKeepTheirResults(_HomeCase):
         self.assertEqual(tuple(self._row(con, new)), (None, None))
         con.close()
 
+    def test_a_whole_library_renamed_at_once(self):
+        """More than 500 files and a fifth of them gone at once are kept, in case a folder is only missing. Those that are
+        there under a new name aren't missing."""
+        from framemedic.util import key_of
+        con = store.connect()
+        self._sync(con)
+        a, b = self.files[0], self.files[1]
+        self._marked(con, a)
+        self._checked(con, b)
+        self._sync(con)
+        con.executemany("INSERT INTO files(pkey, path, root, size, mtime, first_seen, last_seen) VALUES(?,?,?,1,1,1,1)",
+                        [(key_of(p), p, self.lib) for p in (os.path.join(self.lib, "Away", f"{n}.mkv")
+                                                            for n in range(600))])
+        con.commit()
+        new = [p[:-4] + " - Pilot.mkv" for p in (a, b)]
+        for old, p in zip((a, b), new):
+            os.rename(old, p)
+        st = self._sync(con)
+        self.assertEqual((st["moved"], st["gone"]), (2, 0), st)       # (the other 600 are kept)
+        self.assertEqual([tuple(self._row(con, p)) for p in new], [("ignored", "ignore"), ("ok", None)])
+        self.assertIsNone(self._row(con, a))
+        con.execute("DELETE FROM files WHERE path LIKE '%Away%' AND rowid % 2")
+        con.commit()
+        self.assertEqual(self._sync(con)["gone"], 300)
+        con.close()
+
+    def test_a_mark_stays_when_the_time_differs_by_a_moment(self):
+        con = store.connect()
+        self._sync(con)
+        a = self.files[0]
+        self._marked(con, a)
+        t = os.stat(a).st_mtime
+        os.utime(a, (t + 0.4, t + 0.4))               # (within the second a listing allows: not a changed file)
+        self._sync(con)
+        new = a[:-4] + " - Pilot.mkv"
+        os.rename(a, new)
+        self.assertEqual(self._sync(con)["moved"], 1)
+        self.assertEqual(tuple(self._row(con, new)), ("ignored", "ignore"))
+        con.close()
+
     def test_a_marked_file_on_a_drive_thats_offline_isnt_asked_for(self):
         from unittest import mock
         con = store.connect()

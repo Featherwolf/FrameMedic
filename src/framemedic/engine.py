@@ -209,7 +209,7 @@ def _file_id(path) -> str | None:
     return f"{st.st_dev}:{st.st_ino}" if st.st_ino else None
 
 
-def _moved_files(con, new_rows: list, gone: list) -> dict:
+def _moved_files(con, new_rows: list, gone: list, progress=lambda text: None) -> dict:
     """Files renamed or moved since the last listing (by Sonarr/Radarr, another program or you), to keep their check
     results instead of being checked again as new. Never by name: a true rename or move keeps a file's volume
     and file ID and its modified time, so the new file needs the file ID, size, modified time (1 s) and
@@ -235,7 +235,9 @@ def _moved_files(con, new_rows: list, gone: list) -> dict:
             if r["pkey"] not in busy and r["user_override"] != "replace":
                 by_size.setdefault(r["size"], []).append(r)
     pairs: dict = {}                       # gone key -> the new files whose content matches it
-    for row in new_rows:
+    for n, row in enumerate(new_rows, 1):
+        if n % 100 == 0:                   # (minutes, when a whole library was renamed)
+            progress(f"Looking for renamed files ({n:,} of {len(new_rows):,})")
         k, path, root, size, mtime = row
         cands = by_size.get(size, [])
         if not cands:
@@ -269,7 +271,7 @@ def _marked_files(con, listed) -> list[tuple]:
             st = os.stat(r["path"])
         except OSError:
             continue
-        if (st.st_size, st.st_mtime) == (r["size"], r["mtime"]):      # (else it's another file by now)
+        if st.st_size == r["size"] and abs(st.st_mtime - (r["mtime"] or 0)) <= 1:     # (else it's another file by now)
             fid, q = _file_id(r["path"]), quick_id(r["path"])
             if fid and q:
                 out.append((fid, q, r["pkey"], r["size"], r["mtime"]))
@@ -389,19 +391,22 @@ def sync_inventory(con, ctx: Context) -> dict:
     # files in folders that couldn't be read this time aren't gone
     unread = tuple(key_of(d).rstrip("\\/") + os.sep for d in failed)
     gone = [k for k in known if k not in seen and k not in off_keys and not (unread and k.startswith(unread))]
-    if known and len(gone) > max(500, 0.2 * len(known)):
-        log.warning("%d known files are missing (%.0f%%) - not forgetting them this run", len(gone),
-                    100 * len(gone) / len(known))
-        gone = []
     ck = cfg.get("checks") or {}
     follow = ck.get("follow_renames", True)
-    pairs, marked = (_moved_files(con, new_rows, gone), _marked_files(con, seen)) if follow else ({}, [])
+    pairs, marked = {}, []
+    if follow:
+        pairs = _moved_files(con, new_rows, gone, lambda text: ctx.progress("inventory", len(seen), 0, text))
+        marked = _marked_files(con, seen)
     for sql, values in found:
         con.execute(sql, values)
     con.executemany("UPDATE files SET mark_fid=?, mark_qid=? WHERE pkey=? AND user_override='ignore' AND size=? AND "
                     "mtime=?", marked)
     moved = _carry_moved(con, pairs, ts, bool(ck.get("recheck_moved", False)), ck.get("recheck_moved_days", 30))
     gone = [k for k in gone if k not in moved]
+    if known and len(gone) > max(500, 0.2 * len(known)):
+        log.warning("%d known files are missing (%.0f%%) - not forgetting them this run", len(gone),
+                    100 * len(gone) / len(known))
+        gone = []
     new -= len(moved)
     for k in gone:
         con.execute("DELETE FROM files WHERE pkey=?", (k,))
