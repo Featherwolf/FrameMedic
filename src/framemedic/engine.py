@@ -230,7 +230,8 @@ def _moved_files(con, new_rows: list, gone: list, progress=lambda text: None) ->
     for i in range(0, len(gone), 500):
         part = gone[i:i + 500]
         for r in con.execute("SELECT pkey, path, size, mtime, local_deep_qid, local_deep_fid, mark_qid, mark_fid, "
-                             f"user_override FROM files WHERE pkey IN ({','.join('?' * len(part))}) AND "
+                             "user_override, last_seen, probe_at, deep_at FROM files "
+                             f"WHERE pkey IN ({','.join('?' * len(part))}) AND "
                              "(local_deep_qid IS NOT NULL AND local_deep_fid IS NOT NULL OR mark_fid IS NOT NULL)", part):
             if r["pkey"] not in busy and r["user_override"] != "replace":
                 by_size.setdefault(r["size"], []).append(r)
@@ -254,6 +255,10 @@ def _moved_files(con, new_rows: list, gone: list, progress=lambda text: None) ->
         q = quick_id(path)
         hits = [g for g in cands if q and (fid, q) in ((g["local_deep_fid"], g["local_deep_qid"]),
                                                        (g["mark_fid"], g["mark_qid"]))]
+        if len(hits) > 1:                            # (one from before an earlier renaming can still be there)
+            order = [(g["user_override"] == "ignore", max(g[t] or 0 for t in ("last_seen", "probe_at", "deep_at")))
+                     for g in hits]
+            hits = [g for g, o in zip(hits, order) if o == max(order)]
         if len(hits) == 1:
             pairs.setdefault(hits[0]["pkey"], []).append(row)
     return pairs

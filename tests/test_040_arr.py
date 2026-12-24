@@ -832,6 +832,33 @@ class TestRenamedFilesKeepTheirResults(_HomeCase):
         self.assertEqual(self._sync(con)["gone"], 300)
         con.close()
 
+    def test_a_file_listed_under_two_earlier_names(self):
+        """0.4.1 kept the entries of a whole library renamed at once, and listed its files again. At the next new name the
+        one you marked as fine counts, or else the latest."""
+        from framemedic.util import key_of
+        con = store.connect()
+        self._sync(con)
+        a = self.files[0]
+        self._marked(con, a)
+        self._sync(con)
+        row = dict(con.execute("SELECT * FROM files WHERE path=?", (a,)).fetchone())
+        old = os.path.join(self.lib, "Earlier.mkv")
+        t, both = row["last_seen"], [key_of(old), row["pkey"]]
+        for marked, before, after, counts in (
+                ("ignore", {"last_seen": t - 100}, {"last_seen": t}, 1), ("ignore", {"last_seen": t + 100}, {"last_seen": t}, 1),
+                (None, {"last_seen": t - 100}, {"last_seen": t}, 1), (None, {"last_seen": t}, {"last_seen": t - 100}, 0),
+                (None, {"last_seen": t}, {"last_seen": t - 100, "deep_at": t + 50}, 1),
+                (None, {"last_seen": t}, {"last_seen": t}, None)):                               # (as old: neither, surely)
+            for n, (path, more) in enumerate(((old, {"user_override": None, **before}),
+                                              (a, {"user_override": marked, **after}))):
+                new = {**row, "probe_at": None, "deep_at": None, "path": path, "pkey": both[n], **more}
+                con.execute(f"INSERT OR REPLACE INTO files({','.join(new)}) VALUES({','.join('?' * len(new))})",
+                            tuple(new.values()))
+            con.commit()
+            pairs = engine._moved_files(con, [("new", a, self.lib, row["size"], row["mtime"])], both)
+            self.assertEqual(list(pairs), [] if counts is None else [both[counts]], (marked, before, after))
+        con.close()
+
     def test_a_mark_stays_when_the_time_differs_by_a_moment(self):
         con = store.connect()
         self._sync(con)
