@@ -887,10 +887,11 @@ def ffconcat_escape(path: str) -> str:
     return "".join("\\" + ch if ch in " '\"\\#\t" else ch for ch in path.replace("\\", "/"))
 
 
-def _last_packets(cfg, path: str, duration: float) -> dict[int, float] | None:
+def _last_packets(cfg, path: str, duration: float, clock: float = 0.0) -> dict[int, float] | None:
     """{stream index: last packet time} over the final 5 minutes; None when the read itself failed or
-    timed out (that says nothing about the file, so it must not count as truncation)."""
-    cmd = [cfg["general"]["ffprobe"], "-v", "error", "-read_intervals", f"{max(0.0, duration - 300):.0f}%+600",
+    timed out (that says nothing about the file, so it must not count as truncation). clock: where the file's own
+    clock starts (see _start_time), taken off the times."""
+    cmd = [cfg["general"]["ffprobe"], "-v", "error", "-read_intervals", f"{max(0.0, clock + duration - 300):.0f}%",
            "-show_entries", "packet=stream_index,pts_time", "-of", "csv=p=0", path]
     rc, out, err, to = run_tool(cmd, 180)
     if to or rc != 0 or access_problem(err):      # a read that failed, even part-way, proves nothing
@@ -901,7 +902,7 @@ def _last_packets(cfg, path: str, duration: float) -> dict[int, float] | None:
         if len(parts) < 2:
             continue
         try:
-            idx, t = int(parts[0]), float(parts[1])
+            idx, t = int(parts[0]), float(parts[1]) - clock
         except ValueError:
             continue
         last[idx] = max(last.get(idx, 0.0), t)
@@ -1690,7 +1691,9 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
             continue
         expected = expected_frames(r["start"], length)
         if is_tail and r["frames"] < expected * th["min_frame_ratio"]:
-            last = _last_packets(cfg, path, container_duration)
+            if byte_stream and clock is None:
+                clock = _start_time(cfg, path)
+            last = None if byte_stream and clock is None else _last_packets(cfg, path, container_duration, clock or 0.0)
             if last is None:
                 problems.append(END_UNREAD)
                 continue
@@ -1708,10 +1711,12 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
                     problems.append(END_UNREAD)
                     continue
                 r2 = dec(cfg, path, max(0.0, lv - seg - 2), seg, vidx, primed=True, primer_frames=pf)
+                key = None                           # (with a keyframe in its first half, pictures have to follow)
+                if dead(r2, seg) and clock is not None:
+                    key = _next_keyframe(cfg, path, vidx, r2["start"], clock, lv - r2["start"])
                 if r2.get("access") or r2["timeout"] or r2.get("flooded"):
                     problems.append(END_UNREAD)
-                elif dead(r2, seg) and clock is not None and \
-                        _next_keyframe(cfg, path, vidx, r2["start"], clock, lv - r2["start"]) is not None:
+                elif key is False or key is not None and key > r2["start"] + seg / 2:
                     problems.append(f"no keyframe near the video's end ({lv / 60:.1f}min), so it couldn't be checked "
                                     "there")
                 elif dead(r2, seg) and \

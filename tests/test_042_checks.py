@@ -860,14 +860,17 @@ class _Film(_Files):
 
     def deep(self, seconds=3600, keys=10, first=0.0, still=(), pause=(), lost=(), gone=(), broken=(), after_jump=0,
              picture_ends=None, times=None, container=MKV, clock=0.0, at=(), setup=False, sample=None, halves=False,
-             **info):
+             slow="", delay=0.0, behind=0, garbled=None, ahead=False, **info):
         """keys: seconds between two keyframes, or their times. first: when the picture starts. Of these stretches the
         file has no picture (still), nothing at all (pause), nothing any more (lost), or pictures that can't be decoded
         (gone). broken: pictures that give an error. after_jump: errors each jump into the file gives. setup: does
         ffmpeg complain about pictures before the first keyframe? sample: where the first random sample goes. halves:
-        are two stored pictures one that's shown (interlaced)?"""
+        are two stored pictures one that's shown (interlaced)? slow: what ffprobe takes too long to list (in the
+        interval it's asked for). delay: pictures are decoded this long before they're shown. behind: they're stored
+        this long after the sound of the same time. garbled: pictures that aren't shown and each give an error. ahead:
+        pictures are stored in the order they're decoded in, as with B-frames: of four, the last one comes first."""
         def of(t, *spans):
-            return any(lo <= t < hi for lo, hi in spans if hi) if spans and spans[0] else False
+            return any(x[0] <= t < x[1] for x in spans if x)
         nothing = [x for x in (pause, lost) if x]
         times = [t / 4 for t in range(int(seconds * 4))] if times is None else times
         pictures = [t for t in times if first <= t < (picture_ends or seconds) and not any(lo <= t < hi for lo, hi in
@@ -880,22 +883,44 @@ class _Film(_Files):
             starts = [t for t in pictures if any(t >= s and (t - s) % keys == 0 and not (n and s > t) for n, s in
                                                  enumerate(since)) and (t < since[-1] or (t - since[-1]) % keys == 0)]
         indexed = container != TS
+        early = {}                                    # (when a picture is stored, if not at its own time)
+        for n in range(2, len(pictures) - 3, 4) if ahead else ():
+            if not {*pictures[n:n + 4]} & {*starts}:
+                early.update({pictures[n + 3]: pictures[n - 2], pictures[n + 1]: pictures[n - 1],
+                              pictures[n + 2]: pictures[n + 1]})
 
         def place(t):                                 # (100 KB for a second; a pause takes no room)
             return int((t - (pause[1] - pause[0] if pause and t >= pause[1] else 0)) * 100_000)
 
+        def place_of(t):                              # (a picture's: next to each other after the last of the sound)
+            stored = early.get(t, t) + behind
+            return place(stored) if stored < seconds or not behind else place(seconds) + 20_000 * pictures.index(t)
+
         def tool(cmd, *a, **k):
             if "format=start_time" in cmd:
                 return 0, f"{clock}\n", "", False
+            if slow and slow in cmd[cmd.index("-read_intervals") + 1]:
+                return -1, "", "", True
             lo, hi = cmd[cmd.index("-read_intervals") + 1].split("%")
             only = cmd[cmd.index("-select_streams") + 1] if "-select_streams" in cmd else None
-            lo = float(lo) - clock if lo else 0.0
-            if indexed:                               # (the jump goes to the keyframe before)
-                lo = max((t for t in starts if t <= lo), default=0.0)
-            listed = sorted([(t, 0) for t in pictures] * (only in (None, "0")) + [(t, 1) for t in sounds] * (only in (None, "1")))
-            listed = [x for x in listed if x[0] >= lo]
-            listed = listed[:int(hi[2:])] if hi.startswith("+#") else [x for x in listed if x[0] <= float(hi) - clock]
-            return 0, "".join(f"{i},{t + clock:.3f},{t + clock:.3f},{20_000 if i == 0 else 1000},{place(t)},"
+
+            def order(x):
+                return x[0] if x[1] else early.get(x[0], x[0] - 0.01) + behind
+            listed = sorted([(t, 0) for t in pictures] + [(t, 1) for t in sounds], key=order)
+            if lo:                                    # (the jump goes to the keyframe before, or else to the first;
+                lo = float(lo) - clock                # without an index to the picture before)
+                to = sorted(starts if indexed else pictures, key=lambda t: early.get(t, t)) or [0.0]
+                to = next((t for t in reversed(to) if early.get(t, t) <= lo), to[0])
+                if indexed or early.get(to, to) <= lo:
+                    listed = [x for x in listed if order(x) >= order((to, 0))]
+            listed = [x for x in listed if only in (None, str(x[1]))]
+            if hi.startswith("+#"):
+                listed = listed[:int(hi[2:])]
+            elif hi:                                  # (it stops at the first one after the end, of any stream)
+                end = listed[0][0] + float(hi) if hi.startswith("+") and listed else float(hi) - clock
+                listed = listed[:next((n for n, x in enumerate(listed) if x[0] > end), None)]
+            return 0, "".join(f"{i},{t + clock:.3f},{(t if i else early.get(t, t)) + clock - (0 if i else delay):.3f},"
+                              f"{20_000 if i == 0 else 1000},{place(t) if i else place_of(t)},"
                               f"{'K_' if i or t in starts else '__'}\n" for t, i in listed), "", False
 
         def decode(cfg, p, start, length, vidx, **k):
@@ -903,14 +928,15 @@ class _Film(_Files):
             if indexed:
                 begin = max((t for t in starts if t <= start), default=min(starts, default=1e9))
             else:
-                begin = min((t for t in starts if t >= start - 0.2), default=1e9)
+                begin = min((t for t in starts if t - delay >= start - 0.2), default=1e9)
             leap = next((x for x in nothing if x[1] - x[0] > 10 and start < x[1] and x[0] < until and not indexed), None)
             if leap:                                  # (it's closed: what comes after it is shown instead)
                 begin = min(begin, leap[1])
                 until = max(start, leap[0]) + length + leap[1] - max(start, leap[0])
-            through = [t for t in pictures if begin <= t < until and not of(t, gone)]
+            through = [t for t in pictures if begin <= t < until and not of(t, gone, garbled)]
             missed = [t for t in pictures if start <= t < min(begin, until)] if setup else []
-            n = sum(t in broken for t in through) + (after_jump if start > 0 and through else 0)
+            n = sum(t in broken for t in through) + (after_jump if start > 0 and through else 0) + \
+                sum(start <= t < until and of(t, garbled) for t in pictures)
             lines = 3 * len(missed)
             shown = sum(t >= start for t in through)
             return {"start": start, "frames": (shown + 1) // 2 if halves else shown, "errors": n + lines, "video": n + lines,
@@ -921,14 +947,12 @@ class _Film(_Files):
         said = "".join(f"[h264 @ 0] [error] {x}\n" for x in ("non-existing PPS 0 referenced", "decode_slice_header error",
                                                              "no frame!"))
         opened = {"ok": True, "err": said * 60 if setup else "", "audio": None, "notes": [], "streams": None}
-        ends = {0: float(pictures[-1]), 1: float(sounds[-1])}
         real = random.uniform
 
         def uniform(lo, hi):
             return sample if sample is not None and lo <= sample <= hi else lo if sample is not None or at else real(lo, hi)
         with mock.patch.object(checks, "open_report", return_value=opened), \
                 mock.patch.object(checks, "decode_segment", decode), mock.patch.object(checks, "run_tool", tool), \
-                mock.patch.object(checks, "_last_packets", return_value=ends), \
                 mock.patch.object(checks.random, "uniform", uniform):
             return checks.deep_check(self.cfg, self.write(media(MB), "film"), float(seconds),
                                      {**INFO, "fps": 2.0 if halves else 4.0, "container": container, **info}, True, at=at)
@@ -1027,6 +1051,16 @@ class TestJumpsBetweenKeyframes(_Film):
         r = self.ts(keys=25, picture_ends=975, at=[0.0], video_duration=1000.0)
         self.assertEqual(r["status"], "suspect", r)
         self.assertIn("no keyframe near the video's end", r["detail"])
+
+    def test_the_end_of_one_whose_clock_starts_anywhere(self):
+        """As a broadcast's does. Its end was looked for at the wrong time: behind it, or in its first minutes."""
+        for clock in (0.0, 17.75, 3000.0, 50000.0):
+            for film in ({"picture_ends": 1150}, {"still": (1168, 1177)}):
+                with self.subTest(clock=clock, film=film):
+                    random.seed(1)                             # (samples away from where the picture ends)
+                    self.assertEqual(self.ts(keys=2, clock=clock, **film)["status"], "ok")
+            r = self.ts(keys=2, clock=clock, picture_ends=1150, gone=(1100, 1150))
+            self.assertEqual((r["status"], "won't decode near its end (19.2min)" in r["detail"]), ("corrupt", True), r)
 
     def test_one_without_keyframes_to_start_from_is_never_corrupt(self):
         r = self.ts(keys=[0])
