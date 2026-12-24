@@ -924,7 +924,10 @@ class _Film(_Files):
                               f"{20_000 if i == 0 else 1000},{place(t) if i else place_of(t)},"
                               f"{'K_' if i or t in starts else '__'}\n" for t, i in listed), "", False
 
+        self.longest = 0.0                            # (the most that was decoded in one go)
+
         def decode(cfg, p, start, length, vidx, **k):
+            self.longest = max(self.longest, length)
             until = start + length if length > 0 else 0.5
             if indexed:
                 begin = max((t for t in starts if t <= start), default=min(starts, default=1e9))
@@ -979,6 +982,12 @@ class TestPlacesWithoutPictures(_Film):
     def test_a_part_that_takes_too_long_to_list_is_no_damage(self):
         for slow in ("%+#", "%"):
             self.suspect(still=(900, 1500), at=[1020.0], slow=slow)
+
+    def test_a_broken_time_table_costs_no_time(self):
+        """It can say that a picture is decoded minutes before it's shown. A file isn't played from there."""
+        for container in (MKV, MP4, TS):
+            self.deep(still=(1000, 1030), delay=300.0, at=[1010.0], container=container)
+            self.assertLess(self.longest, 60, container)
 
     def test_a_slideshow(self):
         for every in (10, 30, 100):

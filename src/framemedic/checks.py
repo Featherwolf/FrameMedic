@@ -1339,7 +1339,7 @@ def _nothing_lost(cfg, path: str, vidx: int, r: dict, length: float, info: dict,
         # What's said right after the jump to the keyframe may come from the jump: only what follows counts. (ffmpeg
         # reads ahead: that second ends well before the pause, if there's a keyframe early enough)
         key = max((k for k in keys if k.time <= last - 3), default=keys[0], key=lambda k: k.time)
-        since, cut = max(clock, key.decode - 0.5), min(key.time + 1, max(last, key.time + 0.02))
+        since, cut = max(clock, key.decode - 0.5, key.time - 10), min(key.time + 1, max(last, key.time + 0.02))
         lead = dec(cfg, path, since - clock, cut - since, vidx)
     elif keys and lo <= clock:                       # the beginning: nothing can be shown before the first keyframe
         since, cut, after = clock, keys[0].time, max(after, keys[0].time)
