@@ -169,6 +169,12 @@ def walk_roots(cfg: dict, junk: list | None = None, failed: list | None = None):
                 continue                      # a quarantine folder (also one used before)
             for e in entries:
                 try:
+                    e.name.encode()
+                except UnicodeEncodeError:             # (half an emoji: can't be saved)
+                    log.warning("left out, because its name isn't valid text - rename it to have it checked: %s",
+                                ascii(e.path))
+                    continue
+                try:
                     if e.is_dir(follow_symlinks=False):
                         n = os.path.normcase(os.path.normpath(e.path))
                         if real_q and (e.is_symlink() or getattr(e, "is_junction", lambda: False)()):

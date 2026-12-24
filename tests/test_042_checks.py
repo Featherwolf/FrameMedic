@@ -2047,6 +2047,23 @@ class TestKnownBefore(_Scan):
         self.assertEqual(self.row()["hash_again"], 1)                    # (it is once you no longer ignore it)
 
 
+class TestNamesThatCantBeSaved(_Scan):
+    def test_they_are_left_out_and_the_rest_is_checked(self):
+        """Windows allows half an emoji in a name (a long title cut short by a download program), a database doesn't:
+        every scan ended there, before anything was checked."""
+        self.put(media(3 * MB))
+        lib, odd = os.path.dirname(self.path), "Clip \ud83c"
+        os.makedirs(os.path.join(lib, odd))
+        for name in (os.path.join(odd, "film.mkv"), odd + ".mkv", odd + ".mkv.part"):
+            with open(os.path.join(lib, name), "wb") as f:
+                f.write(media(3 * MB))
+        with self.assertLogs("framemedic", "WARNING") as said:
+            st = engine.sync_inventory(self.con, self.ctx)
+        self.assertEqual((st["files"], st["new"], st["gone"], st["junk"]), (1, 0, 0, 0))
+        self.assertEqual(sum("Clip \\ud83c" in line for line in said.output), 3, said.output)
+        self.assertEqual(self.scan()["probed"], 1)
+
+
 class TestADateInTheFuture(_Scan):
     FAR = time.time() + 70 * 365 * 86400
 
