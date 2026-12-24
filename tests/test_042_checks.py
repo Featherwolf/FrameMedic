@@ -840,6 +840,7 @@ class TestWhereThePictureIsBroken(_Files):
                                  ("mp4, from the middle of one", fragments(9)[:700 * KB] + bytes(500 * KB) + fragments(9)[-900 * KB:], True),
                                  ("mp4, whole", fragments(9), False),
                                  ("mp4, room behind it", fragments(9) + bytes(2 * MB), False),
+                                 ("mp4, never filled from the middle of one", fragments(9)[:700 * KB] + bytes(2 * MB), True),
                                  ("mp4, zeros in a picture", fragments(1) + box(b"mdat", media(9000) + bytes(2 * MB) + media(9000)), False),
                                  ("mp4 in one piece", FTYP + box(b"moov", media(9000)) + box(b"mdat", media(MB)) +
                                   bytes(2 * MB) + media(9000), False),

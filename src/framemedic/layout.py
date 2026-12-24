@@ -96,8 +96,8 @@ def _all_parts(fh, size: int) -> Iterator[tuple[bool, int, int]]:
 
 def unwritten_from(path: str, least: int = 1 << 20) -> int | None:
     """Where a Matroska file that knows its own length has `least` zero bytes or more in place of its next part, or an
-    MP4 made of fragments has any with more data after them. No part starts like that and nothing plays past it, so it's
-    never room somebody left: this was not written, or it was lost."""
+    MP4 made of fragments has any with more data after them, or after a part that ends in zeros too. No part starts like
+    that and nothing plays past it, so it's never room somebody left: this was not written, or it was lost."""
     with open(path, "rb") as fh:
         size = os.fstat(fh.fileno()).st_size
         seg = _segment(fh)
@@ -116,8 +116,12 @@ def unwritten_from(path: str, least: int = 1 << 20) -> int | None:
         if at + least > end or not (seg or fragments):
             return None
         fh.seek(at)
-        if fh.read(least).strip(b"\0") or (fragments and _only_zeros(fh, at, end)):
+        if fh.read(least).strip(b"\0"):
             return None
+        if fragments and _only_zeros(fh, at, end):   # (room behind a whole file, unless its last part was never filled)
+            fh.seek(max(0, at - 512))
+            if fh.read(512).strip(b"\0"):
+                return None
         return at
 
 
