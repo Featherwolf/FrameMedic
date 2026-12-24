@@ -171,6 +171,27 @@ def access_problem(err: str) -> bool:
     return any(p in low for p in ACCESS_ERRORS)
 
 
+def _playlist(path: str) -> dict | None:
+    """The result for a "video" that's really a text file naming others (HLS, DASH, IMF, concat, SDP): ffmpeg would
+    open whatever it names, also a web address. Judged as ffmpeg does, by the text before the first zero byte."""
+    def text(f, at: int) -> bytes:
+        f.seek(at)
+        head = f.read(4096)
+        return (head if b"\0" in head else head + f.read(1 << 20)).split(b"\0", 1)[0].lower()
+    try:
+        with open(path, "rb") as f:
+            head, texts = f.read(11), [text(f, 0)]
+            if head.startswith(b"ID3") and len(head) > 10:       # (it skips the tag a song can start with, if it's short)
+                size = sum((b & 127) << s for b, s in zip(head[6:10], (21, 14, 7, 0)))
+                texts.append(text(f, size + (20 if head[5] & 16 else 10)))
+    except OSError:
+        return None                          # (whoever opens it next says why)
+    if not any(t.startswith((b"#extm3u", b"ffconcat version")) or
+               any(x in t for x in (b"<mpd", b"<compositionplaylist", b"c=in ip")) for t in texts):
+        return None
+    return {"status": "corrupt", "errors": 0, "detail": "not a video: a text file that names other files or addresses"}
+
+
 def read_fault(path: str, chunk: int = 4 * 1024 * 1024) -> str | None:
     """None when every byte of the file can be read, otherwise why and where not (a drive or network error, a
     lock, the file gone). Reads at background priority, and gives up (raises proc.Aborted) as soon as the run is
@@ -225,6 +246,9 @@ def probe(cfg: dict, path: str) -> dict:
 
 
 def _probe(cfg: dict, path: str) -> dict:
+    other = _playlist(path)
+    if other:
+        return other
     th = cfg["thresholds"]
     cmd = [cfg["general"]["ffprobe"], "-hide_banner", "-v", "error",
            "-show_entries",
@@ -1467,6 +1491,9 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
         return {"status": "suspect", "errors": 0, "detail": "DRM-protected, so it can't be checked"}
     if vidx is None:
         return {"status": "corrupt", "detail": "no video stream", "errors": 0}
+    other = _playlist(path)
+    if other:
+        return _damage(path, other)
     vcodec = ((info.get("video") or [""])[0].split() or [""])[0].lower()
     if vcodec in ("none", "unknown", ""):
         # nothing ffmpeg can decode: report it, never call it damage

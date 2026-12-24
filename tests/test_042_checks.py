@@ -414,6 +414,61 @@ class TestSampledZeros(_Files):
         self.assertEqual(self.quick(5, None, "prores"), "ok")
 
 
+class TestAListOfOtherFiles(_Files):
+    """ffmpeg opens whatever a playlist names, also a web address: a "video" that is one never gets that far."""
+    LISTS = {
+        "hls": "#EXTM3U\n#EXT-X-TARGETDURATION:20\n#EXTINF:20.0,\nhttp://127.0.0.1:9/a.ts\n#EXT-X-ENDLIST\n",
+        "dash": f'<?xml version="1.0"?>\n<!--{"x" * 9000}-->\n<MPD profiles="urn:mpeg:dash:profile:isoff-live:2011">'
+                "<Period><BaseURL>http://127.0.0.1:9/a.mp4</BaseURL></Period></MPD>",
+        "imf": '<?xml version="1.0"?>\n<CompositionPlaylist><ContentTitle>A</ContentTitle></CompositionPlaylist>',
+        "sdp": "v=0\nc=IN IP4 127.0.0.1\nm=video 9 RTP/AVP 96\n",
+        "concat": "ffconcat version 1.0\nfile a.mp4\n"}
+
+    def test_no_program_is_started_on_it(self):
+        with mock.patch.object(checks, "run_tool", side_effect=AssertionError("started a program")):
+            for what, text in self.LISTS.items():
+                with self.subTest(what):
+                    path = self.write(text.encode(), "film.mp4")
+                    for r in (checks.probe(self.cfg, path), checks.deep_check(self.cfg, path, 1200.0, INFO, False)):
+                        self.assertEqual(r["status"], "corrupt", r)
+                        self.assertIn("not a video", r["detail"])
+
+    def test_one_behind_the_tag_of_a_song(self):
+        """ffmpeg skips such a tag (ID3) and goes by what follows."""
+        def tag(n, version=4, footer=b""):
+            size = bytes(n >> s & 127 for s in (21, 14, 7, 0))
+            return b"ID3" + bytes([version, 0, 16 if footer else 0]) + size + bytes(n) + footer
+        for before in (tag(20), tag(5000, 3), tag(200_000), tag(20, footer=b"3DI" + bytes(7))):
+            for what, text in self.LISTS.items():
+                with self.subTest(what, before=len(before)), \
+                        mock.patch.object(checks, "run_tool", side_effect=AssertionError("started a program")):
+                    self.assertIn("not a video", checks.probe(self.cfg, self.write(before + text.encode()))["detail"])
+        # one that's too long for that is judged by its own text
+        dash = b'ID3\4\1\x10\x7f\x7f\x7f\x7f<MPD profiles="urn:mpeg:dash:profile:isoff-live:2011">'
+        with mock.patch.object(checks, "run_tool", side_effect=AssertionError("started a program")):
+            self.assertIn("not a video", checks.probe(self.cfg, self.write(dash + b" " * 9000))["detail"])
+        for data in (tag(20) + media(MB), tag(20), tag(20)[:15], b"ID3", tag(2 * MB)[:MB]):
+            with mock.patch.object(checks, "run_tool", return_value=(1, "", "Invalid data found", False)) as ran:
+                self.assertNotIn("not a video", checks.probe(self.cfg, self.write(data))["detail"])
+                self.assertTrue(ran.called)
+
+    def test_a_long_text_takes_no_time(self):
+        path, t = self.write(b"<MPD" * 300_000), time.process_time()          # (not the wait for a busy disk)
+        self.assertEqual(checks.probe(self.cfg, path)["status"], "corrupt")
+        self.assertLess(time.process_time() - t, 5)
+
+    def test_nothing_else_is_taken_for_one(self):
+        empty = (bytes([0x47, 0x1F, 0xFF, 0x10]) + b"\xff" * 184) * 40        # (packets that only fill up a recording)
+        about = "".join(self.LISTS.values()).encode()
+        for what, data in {"a recording that starts with empty packets": empty + media(MB),
+                           "a film whose description quotes them": mkv(el("1254C367", about), cluster(media(MB))),
+                           "text": b"export const a = 1;\n" * 400, "nothing": b""}.items():
+            with self.subTest(what), \
+                    mock.patch.object(checks, "run_tool", return_value=(1, "", "Invalid data found", False)) as ran:
+                self.assertNotIn("not a video", checks.probe(self.cfg, self.write(data))["detail"])
+                self.assertTrue(ran.called)
+
+
 class TestTheDetailsWindow(unittest.TestCase):
     def test_the_file_details_window_shows_the_whole_file(self):
         from framemedic.gui import page_files
