@@ -1859,15 +1859,16 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
     opened = open_report(cfg, path, vidx)
     streams = stream_view(opened.get("streams"), vcodec, ((info or {}).get("container") or ""))
     known = _counts(error_lines(opened["err"]))
-    pre = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-v", "repeat+error", "-threads",
-           str(c["decode_threads"])]                 # (repeat: a message said again counts again)
     outs = ["-map", f"0:{vidx}", *_audio_maps(opened["audio"]), "-f", "null", "-"]
 
-    def count(start: float, length: float) -> tuple[int, int] | None:
-        """How many errors about the picture, and about the file's structure, this part gives."""
+    def count(start: float, length: float, steady: bool = False) -> tuple[int, int] | None:
+        """How many errors about the picture, and about the file's structure, this part gives. steady: the same number
+        each time? (With several threads it can differ.)"""
         left = deadline_s - (_time.monotonic() - t0)
         if left <= 5:
             return None
+        pre = [cfg["general"]["ffmpeg"], "-hide_banner", "-nostdin", "-v", "repeat+error", "-threads",
+               "1" if steady else str(c["decode_threads"])]     # (repeat: a message said again counts again)
         cmd = pre + [*opened.get("options", ()), *_jump(start), "-i", path, "-t", f"{length:.2f}"] + outs
         rc, out, err, to = run_tool(cmd, min(c["segment_timeout"], left), max_err=MAX_MESSAGES)
         if to or access_problem(err) or (rc != 0 and readable(path)):
@@ -1909,7 +1910,7 @@ def confirm_errors(cfg: dict, path: str, duration: float, vidx: int, samples: in
             key = min(start, first[0][0] - clock) if first else start     # (the keyframe the jump went to)
             since = max(0.0, key - RUN_UP)
             if key - since > 3:                      # (the first part ends early: ffmpeg reads ahead)
-                before, both = count(since, key - 2 - since), count(since, start + seg - since)
+                before, both = count(since, key - 2 - since, True), count(since, start + seg - since, True)
                 n = None if before is None or both is None else min(n, max(0, both[0] - before[0]))
         if n is None:
             return None

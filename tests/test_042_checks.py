@@ -1,5 +1,6 @@
 """0.4.2: zeros that belong to a file's layout aren't damage, smaller gaps and missing endings are found, damage is
 confirmed where it was found, and a checksum that couldn't be read isn't passed over in silence."""
+import itertools
 import json
 import os
 import random
@@ -557,8 +558,12 @@ class TestConfirmingWhereItWasFound(_Files):
             self.assertEqual(checks.confirm_errors(self.cfg, "x.mkv", 3600.0, 0, info=INFO, at=[2000.0]), 0)
         self.assertTrue(all("repeat+error" in c for c in cmds))     # (a repeated message counts each time)
 
-    def confirmed(self, says, keyframes=10, line="[h264 @ 0] error while decoding MB 1 1", container=MKV, **kw):
-        """The second count of a film. says(from where it's decoded, the last time shown): how many errors (line)."""
+    def confirmed(self, says, keyframes=10, line="[h264 @ 0] error while decoding MB 1 1", container=MKV, swings=0,
+                  video="h264 1280x720", **kw):
+        """The second count of a film. says(from where it's decoded, the last time shown): how many errors (line), or
+        the lines themselves. swings: how many more there are every second time when several threads decode."""
+        turn = itertools.count()
+
         def tool(cmd, *a, **k):
             if "-read_intervals" in cmd:
                 at = float(cmd[cmd.index("-read_intervals") + 1].split("%")[0])
@@ -566,16 +571,23 @@ class TestConfirmingWhereItWasFound(_Files):
             if "-ss" not in cmd:
                 return 0, "0\n" if "format=start_time" in cmd else "", "", False
             start, length = (float(cmd[cmd.index(x) + 1]) for x in ("-ss", "-t"))
-            return 0, "", f"{line}\n" * says(start // keyframes * keyframes, start + length), False
+            said = says(start // keyframes * keyframes, start + length)
+            if isinstance(said, int):
+                said = [line] * (said + swings * (said > 0 and cmd[cmd.index("-threads") + 1] != "1" and next(turn) % 2))
+            return 0, "", "".join(x + "\n" for x in said), False
         opened = {"ok": True, "err": "", "audio": None, "notes": [], "streams": None}
         with mock.patch.object(checks, "run_tool", tool), mock.patch.object(checks, "open_report", return_value=opened):
             return checks.confirm_errors(self.cfg, self.write(media(MB)), 3600.0, 0,
-                                         info={**INFO, "container": container}, **kw)
+                                         info={**INFO, "container": container, "video": [video]}, **kw)
 
     def test_what_is_only_said_after_a_jump_confirms_nothing(self):
         """Some good files give errors after every jump into them, and none when they're played."""
         self.assertEqual(self.confirmed(lambda begin, end: 9 if begin else 0), 0)
         self.assertEqual(self.confirmed(lambda begin, end: 9 if begin else 0, at=[1003.0, 7.0]), 0)
+
+    def test_chance_confirms_nothing(self):
+        """With several threads, how much a decoder says after a jump can differ from one time to the next."""
+        self.assertEqual(self.confirmed(lambda begin, end: 9 if begin else 0, at=[1003.0, 7.0], swings=6), 0)
 
     def test_a_broken_structure_confirms_wherever_its_said(self):
         """With parts of an MKV or a WMV missing, ffmpeg looks for the place it should jump to and comes past the damage
