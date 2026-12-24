@@ -35,7 +35,9 @@ class _Home(DriveCase):
         super().setUp()
         home = tempfile.mkdtemp(prefix="fm-drives-home-")
         self.tools = {"ffmpeg": "", "ffprobe": "", "smartctl": SMARTCTL}
+        isdir = os.path.isdir                                       # (the made-up network folder is never looked for)
         for p in (mock.patch.dict(os.environ, {"FRAMEMEDIC_HOME": home, "FRAMEMEDIC_DEMO": "1"}),
+                  mock.patch("os.path.isdir", lambda path: not str(path).startswith("\\\\") and isdir(path)),
                   mock.patch.object(proc, "find_tools", side_effect=lambda *a, **k: dict(self.tools))):
             p.start()
             self.addCleanup(p.stop)
