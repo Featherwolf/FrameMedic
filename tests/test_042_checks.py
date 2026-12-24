@@ -968,7 +968,8 @@ class TestPlacesWithoutPictures(_Film):
     def suspect(self, *said, **film):
         r = self.deep(**film)
         self.assertEqual(r["status"], "suspect", (film, r))
-        self.assertIn("no new picture", r["detail"])
+        self.assertIn("no new picture for a while", r["detail"])
+        self.assertIn("(it may stand still, or a part is missing)", r["detail"])
 
     def corrupt(self, **film):
         r = self.deep(**film)

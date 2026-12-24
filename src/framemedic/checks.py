@@ -1810,7 +1810,7 @@ def deep_check(cfg: dict, path: str, duration: float, info: dict, is_new: bool, 
                         "checked there")
     if still:
         problems.append(f"no new picture for a while near {', '.join(f'{s / 60:.1f}' for s in sorted(still))}min (it may "
-                        "just stand still)")
+                        "stand still, or a part is missing)")
     if leaps:
         problems.append(f"a part may be missing near {', '.join(f'{s / 60:.1f}' for s in sorted(leaps))}min")
     problems += content_problems(cfg, [x for i, x in enumerate(results) if i not in again])
