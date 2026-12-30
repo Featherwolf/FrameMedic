@@ -367,6 +367,49 @@ def owner_lookup(s: dict):
     return look
 
 
+def doubled_folders(s: dict, resolve: bool = True) -> tuple[list[str], list[str]]:
+    """The library folders of a connected Sonarr/Radarr that are listed a second time, so that nothing in them is replaced
+    (owner_of): (those only connected ones have, those also listed as scan only or without Sonarr/Radarr). resolve False
+    (the window): the folders are compared as written, without looking at the disk."""
+    by_id = {c["id"]: c for c in s["connections"]}
+    at: dict[str, dict] = {}
+    for r, cid in all_roots(s):
+        at.setdefault(_real(r) if resolve else os.path.normcase(r), {})[cid] = r
+    two, also = [], []
+    for x in at.values():
+        n = sum(connected(by_id.get(cid)) for cid in x)
+        if n and len(x) > 1:
+            (two if n == len(x) else also).append(next(iter(x.values())))
+    return two, also
+
+
+def in_doubled(s: dict, hits: list) -> bool:
+    """Whether a file is in one of doubled_folders. hits: the folders that hold it, from owner_lookup."""
+    by_id = {c["id"]: c for c in s["connections"]}
+    at: dict[str, set] = {}
+    for r, cid in hits:
+        at.setdefault(r, set()).add(cid)
+    return any(len(x) > 1 and any(connected(by_id.get(cid)) for cid in x) for x in at.values())
+
+
+def doubled_texts(s: dict, resolve: bool = True) -> list[str]:
+    """What doubled_folders means for you, and what to do."""
+    out = []
+    for folders, why, todo in zip(doubled_folders(s, resolve), (
+            "more than one connection has {it}, so FrameMedic can't tell which Sonarr or Radarr to ask",
+            "{it is} also listed as scan only, or without Sonarr or Radarr"), (
+            "If it's one server under two addresses, remove the one you added last; otherwise untick the {folder} in all but one",
+            "Untick {it} there to have broken files replaced")):
+        n = len(folders)
+        if n:
+            where = folders[0] if n == 1 else \
+                f"{n} library folders ({', '.join(folders[:2])}{f' and {n - 2} more' if n > 2 else ''})"
+            text = f"Nothing is replaced in {{where}}: {why}. {todo}."
+            out.append(text.format(where=where, **({"it": "it", "it is": "it's", "folder": "folder"} if n == 1 else
+                                                   {"it": "them", "it is": "they're", "folder": "folders"})))
+    return out
+
+
 def folder_overlap(s: dict, path: str, skip_conn: str | None = None) -> str | None:
     """Why `path` can't be added as a library folder (it overlaps one already scanned, or holds the
     quarantine folder), or None. skip_conn: the connection being edited."""
@@ -560,9 +603,12 @@ REPLACED_TIP = {"arr": "Sonarr/Radarr gets a new copy of a broken file here (in 
 
 
 def unlinked_roots(s: dict) -> list[str]:
-    """Library folders whose files FrameMedic can't have replaced (no connected Sonarr/Radarr)."""
+    """Library folders whose files FrameMedic can't have replaced (no connected Sonarr/Radarr), so that you choose what
+    happens to them. Not those in a folder that's listed twice: there they're only reported (see doubled_texts)."""
     by_id = {c["id"]: c for c in s["connections"]}
-    return [r for r, cid in library_roots(s).items() if not connected(by_id.get(cid))]
+    doubled = [os.path.normcase(r) for r in sum(doubled_folders(s, resolve=False), [])]
+    return [r for r, cid in library_roots(s).items()
+            if not connected(by_id.get(cid)) and not any(_inside(os.path.normcase(r), d) for d in doubled)]
 
 
 def path_maps(conn: dict) -> list[tuple[str, str]]:

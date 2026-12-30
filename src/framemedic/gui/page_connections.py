@@ -242,8 +242,9 @@ class ConnectionDialog(QDialog):
                 error(self, "Folder", f"{target}: {why}")
                 return
             if why and not confirm(self, "Folders overlap",
-                                   f"{target}: {why} Files in both belong to the innermost folder; if either isn't "
-                                   "connected, FrameMedic never sends them to Sonarr/Radarr. Save anyway?",
+                                   f"{target}: {why} Files in both belong to the innermost folder. If it's the same "
+                                   "folder, or either isn't connected, FrameMedic never sends them to Sonarr/Radarr. "
+                                   "Save anyway?",
                                    "Save anyway"):
                 return
         for lib in self.conn["libraries"]:
@@ -637,6 +638,8 @@ class ConnectionsPage(QWidget):
                 "Keys saved by an older version aren't used until you confirm the address each belongs to: " +
                 ", ".join(f"{label} ({origin or url})" for _, label, url, origin, _ in old) + ".",
                 [("Confirm addresses", self.confirm_keys)]))
+        for text in settings_mod.doubled_texts(s, resolve=False):
+            self.alerts.addWidget(alert_row(text, kind="err" if s.get("mode") == "replace" else "warn"))
         bad = health.failing(s, self.health)
         for r in bad:
             self.alerts.addWidget(alert_row(health.message(r), [("Try again", lambda: self.retry and self.retry())]))

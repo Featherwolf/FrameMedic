@@ -53,6 +53,8 @@
   was still waiting.
 - A file you asked to restore is never deleted automatically, also when **Restore** had to wait for a scan to finish.
 - A file is never put back into a library folder that isn't there.
+- The Dashboard warns when a library folder is listed more than once under **Connections**, because nothing is replaced
+  there. Broken files in it are only reported, never held in quarantine.
 - **Replace on next run** works on any new copy that needs attention. *Give up after this many bad copies* now limits
   automatic tries only.
 - The scan panel shows the stage the scan is really in.

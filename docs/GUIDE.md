@@ -157,7 +157,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   (22:00–06:00). Work pauses at the end and resumes at the next start.
 - **Reports.** Export HTML, PDF or CSV (flagged files, every file, replacements, run history, junk).
 - **Connections.**
-  - Any number of Sonarr and Radarr instances, with path mapping for Docker or other machines.
+  - Any number of Sonarr and Radarr instances, with path mapping for Docker or other machines. A library folder may
+    be listed only once: where two connections have the same one, nothing is replaced, and the Dashboard says so.
   - Optional Plex, Jellyfin or Emby: files the server couldn't read go first, checks pause while it
     transcodes, and it rescans a folder FrameMedic moved a file out of or back into. For Jellyfin and Emby in Docker or on another PC, map their library folders to
     this PC's under Connections (*Read folders* fills the list).

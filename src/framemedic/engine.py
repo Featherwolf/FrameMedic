@@ -2980,6 +2980,12 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
     stamp = dt.date.today().isoformat()
     outcomes: list[dict] = []
     done = 0
+    if act and not before_checks and any(settings_mod.doubled_folders(s)):        # (once per scan: it plans twice)
+        n = sum(owner == "" and settings_mod.in_doubled(s, hits)
+                for owner, hits in map(settings_mod.owner_lookup(s), [f["path"] for f in cands]))
+        if n:
+            log.warning("%d corrupt file%s replaced: %s library folder is listed more than once under Connections (the "
+                        "Dashboard says what to do)", n, *(("s aren't", "their") if n != 1 else (" isn't", "its")))
     turns = _LongReads(con, budget) if act and before_checks else None
     if turns:                            # (stable: of those that need a long read, the one that waited longest first)
         cands.sort(key=lambda f: 0 if f["user_override"] == "replace" else f["fresh_left"] or 0)
@@ -2997,7 +3003,7 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
         reason = f["probe_detail"] if f["probe_status"] == "corrupt" else (
             f["deep_detail"] if f["deep_status"] == "corrupt" else (f["hash_detail"] or "marked by you"))
         # who owns it is decided from today's folders: if any folder it's in isn't connected, it isn't
-        conn_id = settings_mod.owner_of(s, f["path"])
+        conn_id, holders = settings_mod.owner_lookup(s)(f["path"])
         conn = by_id.get(conn_id or "")
         o = {"path": f["path"], "reason": reason, "service": ctx.conn_name(conn_id) if conn else "folder"}
         if conn_id is None:
@@ -3024,7 +3030,8 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                 outcomes.append({**o, "outcome": "skipped", "note": RESTORED_NOTE if q else UNREADABLE_NOTE})
                 continue
         if not settings_mod.connected(conn):
-            if act and rc.get("without_arr") == "quarantine":
+            twice = settings_mod.in_doubled(s, holders)     # (only reported, whatever you chose for folders without one)
+            if act and rc.get("without_arr") == "quarantine" and not twice:
                 qid = _still_same_and_broken(con, ctx, f, o, outcomes, budget, restored, turns)
                 if not qid or not _still_wanted(con, f, o, outcomes):
                     continue
@@ -3036,8 +3043,9 @@ def _plan_replacements(con, ctx: Context, act: bool, limit: int | None = None,
                 if res.get("outcome") == "replaced":
                     live.replaced_one()
             else:
-                outcomes.append({**o, "outcome": "reported",
-                                 "note": "not replaced: no Sonarr/Radarr connection for this folder (report only)"})
+                why = "its folder is listed more than once under Connections" if twice else \
+                    "no Sonarr/Radarr connection for this folder"
+                outcomes.append({**o, "outcome": "reported", "note": f"not replaced: {why} (report only)"})
             continue
         arr = ctx.arrs.get(conn_id)
         if not arr:
@@ -3996,11 +4004,12 @@ def arr_page(ctx, path: str | None = None, service: str | None = None,
     """(Sonarr/Radarr's name, the address of the item's page) for a library file, or for a replacement's item
     (service and parent_id); otherwise why not, in a few words."""
     if service is None:
-        service = settings_mod.owner_of(ctx.settings, path) if path else None
+        service, holders = settings_mod.owner_lookup(ctx.settings)(path) if path else (None, [])
         if service is None:
             return "it isn't in any of your library folders"
         if not service:
-            return "this file's folder isn't connected to Sonarr/Radarr"
+            return "this file's folder is listed more than once under Connections" if \
+                settings_mod.in_doubled(ctx.settings, holders) else "this file's folder isn't connected to Sonarr/Radarr"
     arr = ctx.arrs.get(service)
     if not arr or not hasattr(arr, "web_page"):
         return "its Sonarr/Radarr connection can't be used (see Connections)"

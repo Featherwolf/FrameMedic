@@ -119,6 +119,8 @@ def findings(s: dict, ctx, summary: dict, check_task: bool = True, held_libs: li
         where = f"the library folder {held[0]}" if len(held) == 1 else "the library folders " + ", ".join(held)
         add("problem", f"The quarantine folder is inside {where}, so nothing there is replaced. Choose one "
                        "outside every library.", "settings:Quarantine")
+    for text in settings_mod.doubled_texts(s):
+        add("problem" if s.get("mode") == "replace" else "warning", text, "connections")
     if s.get("mode") == "replace" and not demo and (s.get("arr") or {}).get("health_gate", True):
         from .engine import health_waits
         for w in health_waits():          # (the latest Auto-replace run, within two days: no network here)
