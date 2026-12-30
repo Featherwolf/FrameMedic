@@ -83,8 +83,10 @@ class TestNothingInTheSidebarIsCutOff(unittest.TestCase):
 
     def _show(self, w, rows, opened):
         sb = w.side_status
+        show = type(sb).set_rows              # only these: the window's own rows come whenever its background check is done
+        sb.set_rows = lambda own, force=False: None
         sb.open = set(opened)
-        sb.set_rows(rows, force=True)
+        show(sb, rows, force=True)
         self._settle()
         return sb
 
