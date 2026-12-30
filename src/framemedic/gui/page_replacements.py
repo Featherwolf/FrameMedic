@@ -337,19 +337,35 @@ class ReplacementsPage(QWidget):
         ids = self._q_ids()
         if not ids:
             return
+        done = self._ask_and_delete(ids)
+        self.reload()
+        if done:
+            self.changed.emit()
+
+    def _ask_and_delete(self, ids: list[int]) -> bool:
+        """False when you said no: nothing was deleted then."""
         con = self.get_con()
-        fresh = {a["id"]: a for a in con.execute(
-            f"SELECT * FROM actions WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall()}
+        engine.withdraw_deletion(con, ids)          # what you answer now counts, not what you answered earlier
+        fresh = {a["id"]: a for a in con.execute(    # (without what a scan has settled since the list was updated)
+            f"SELECT * FROM actions WHERE id IN ({','.join('?' * len(ids))}) AND status NOT IN {engine.QUARANTINE_OPEN}",
+            ids).fetchall()}
         from ..util import quick_id
-        seen = {i: quick_id(a["quarantine_path"]) for i, a in fresh.items()}   # the files as they are now
-        rows = [self.q_rows[i] for i in ids if i in self.q_rows and i in fresh]
-        risky = {i: engine.deletion_risk(con, fresh[i]) for i in ids if i in fresh}
+        unseen = engine.quarantine_unseen(fresh.values())
+        ids = [i for i in ids if i in fresh and i not in unseen]
+        if unseen and not ids:
+            return self._take_off_the_list([fresh[i] for i in sorted(unseen)])
+        if not ids:
+            info(self, "Ready to delete", "There's nothing left to delete: the list had changed meanwhile.")
+            return False
+        seen = {i: quick_id(fresh[i]["quarantine_path"]) for i in ids}      # the files as they are now
+        rows = [self.q_rows[i] for i in ids if i in self.q_rows]
+        risky = {i: engine.deletion_risk(con, fresh[i]) for i in ids}
         risky = {i: why for i, why in risky.items() if why}         # checked now, not from the list
         size = sum(x["size"] for x in rows)
         if not confirm(self, "Ready to delete",
                        f"Permanently delete {len(rows)} quarantined file(s) ({human_size(size)})? This can't be "
                        "undone. Each deletion is written to the deletion log.", "Delete"):
-            return
+            return False
         risky_ok = []
         if risky:
             names = "\n".join(f"\u2022 {self.q_rows[i]['label'] or os.path.basename(self.q_rows[i]['path'])}: {why}"
@@ -361,14 +377,15 @@ class ReplacementsPage(QWidget):
                           f"quarantined copy may be the only one:\n\n{names}{more}",
                           [f"Delete all {len(ids)}"] + ([f"Only the {safe_n} with a good replacement"] if safe_n else []))
             if pick is None:
-                return                          # Cancel or closing the box: nothing is deleted
+                return False                    # Cancel or closing the box: nothing is deleted
             if pick == 0:
                 risky_ok = list(risky)
             else:
                 ids = [i for i in ids if i not in risky]
         res = engine.request_deletion(con, self.get_ctx(), ids, risky_ok, seen=seen)
-        failed_ids = {i for i, _m in res["failed"]}
-        self.ticked -= set(ids) - failed_ids       # what failed stays ticked
+        unseen |= set(res["unseen"])
+        # what failed stays ticked; or only what can't be found, as the text says to press again for that
+        self.ticked = set(unseen) or self.ticked - (set(ids) - {i for i, _m in res["failed"]})
         msg = f"Deleted {res['deleted']} file(s)."
         if res["waiting"]:
             msg = (f"A run is going, so {res['waiting']} file(s) will be deleted as soon as it finishes (or at the "
@@ -377,9 +394,42 @@ class ReplacementsPage(QWidget):
             msg += f"\n\n{len(res['kept'])} kept: they no longer had a good replacement when it came to deleting."
         if res["failed"]:
             msg += "\n\nCouldn't delete: " + "; ".join(m for _i, m in res["failed"][:5])
+        if unseen:
+            msg += (f"\n\n{self._unseen_text(len(unseen))} Nothing was done with {'them' if len(unseen) != 1 else 'it'}: "
+                    "try again once the drive is back, or press Ready to delete now to take "
+                    f"{'them' if len(unseen) != 1 else 'it'} off the list.")
         info(self, "Ready to delete", msg)
-        self.reload()
-        self.changed.emit()
+        return True
+
+    @staticmethod
+    def _unseen_text(n: int) -> str:
+        return (f"{n} file{'s' if n != 1 else ''} can't be found right now: the drive or share may be offline, or "
+                f"{'they were' if n != 1 else 'it was'} moved or removed.")
+
+    def _take_off_the_list(self, rows: list) -> bool:
+        """Ready to delete with only files that can't be found: an entry whose file won't come back can go."""
+        waiting = sum(a["status"] in engine.STILL_FOLLOWED for a in rows)
+        rows, n = [a for a in rows if a["status"] not in engine.STILL_FOLLOWED], len(rows) - waiting
+        if not rows:
+            info(self, "Ready to delete", f"{self._unseen_text(waiting)} Nothing was done. " + (
+                "Its replacement hasn't passed its check yet, so it stays on the list until then." if waiting == 1 else
+                "Their replacements haven't passed their checks yet, so they stay on the list until then."))
+            return False
+        names = "\n".join(f"\u2022 {a['label'] or os.path.basename(a['path'] or '')} "
+                          f"(on {os.path.splitdrive(a['quarantine_path'])[0] or a['quarantine_path']})" for a in rows[:8])
+        more = f"\n\u2022 and {n - 8} more" if n > 8 else ""
+        stay = (f"\n\n{waiting} more can't be found either, but stay{'s' if waiting == 1 else ''} on the list until "
+                f"{'its replacement has' if waiting == 1 else 'their replacements have'} passed the check." if waiting else "")
+        if choose(self, "Ready to delete",
+                  f"{self._unseen_text(n)}\n\n{names}{more}\n\nIf {'they' if n != 1 else 'it'} won't come back, you can take "
+                  f"{'them' if n != 1 else 'it'} off the list. Nothing is deleted: a file that still exists stays where it "
+                  f"is, but FrameMedic can't restore it any more.{stay}", ["Take off the list"], plain=True) is None:
+            return False
+        try:
+            self.ticked -= set(engine.drop_unseen(self.get_con(), [a["id"] for a in rows]))
+        except ValueError as e:
+            info(self, "Ready to delete", str(e))
+        return True
 
     def _report_target(self) -> dict | None:
         """The one selected replacement that has a downloaded copy from Sonarr/Radarr, else None."""
@@ -476,6 +526,7 @@ class ReplacementsPage(QWidget):
                        "files are left alone unless you mark them: Files > Replace on next run."):
             return
         con, ctx = self.get_con(), self.get_ctx()
+        engine.withdraw_deletion(con, ids)          # (all at once: one can take seconds, and a scan can end meanwhile)
         msgs = []
         for i in ids:
             try:

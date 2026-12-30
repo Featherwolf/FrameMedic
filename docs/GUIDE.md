@@ -29,7 +29,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   can't be asked, or the new copy is missing, can't be checked or didn't check clean) says why, then asks for your
   attention, and is still followed. Every permanent
   deletion is written to a **deletion log** (Replacements > Deletion log) with what was deleted, when
-  and why. To clear quarantine sooner, tick files there and press **Ready to delete**.
+  and why. To clear quarantine sooner, tick files there and press **Ready to delete**. A file that can't be found
+  right now (its drive is offline, for example) is left alone; if it won't come back, you can take it off the list.
 - **Folders you didn't connect stay yours.** A file in a folder that isn't connected to Sonarr/Radarr
   (or inside one) is never sent to them, and moves to a quarantine folder on another drive never
   overwrite anything or remove an original that changed.

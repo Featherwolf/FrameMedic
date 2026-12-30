@@ -1478,6 +1478,26 @@ def _location_reachable(p: str) -> bool:
     return bool(root) and os.path.exists(root)
 
 
+def _there(p: str, away: set) -> bool:
+    """Whether a file in quarantine can be found right now. One that can't isn't called gone: its drive can be offline,
+    another disk can have its place, a disk of a pool can be missing... away: the drives and shares found offline so far.
+    They aren't asked again: it can take seconds each time."""
+    drive = os.path.splitdrive(p)[0].lower()
+    if drive in away:
+        return False
+    if os.path.exists(p):
+        return True
+    if not _location_reachable(p):
+        away.add(drive)
+    return False
+
+
+def quarantine_unseen(rows) -> set[int]:
+    """The ids of these actions whose file in quarantine can't be found right now (see _there)."""
+    away: set = set()
+    return {a["id"] for a in rows if a["quarantine_path"] and not _there(a["quarantine_path"], away)}
+
+
 def _put_back(con, a, note_ok: str) -> str:
     """Move a quarantined original back where it was. If something already exists at the original path
     (a new copy arrived), keep the original in quarantine, visible and restorable."""
@@ -4090,59 +4110,118 @@ def _record(con, f, m, conn_id, reason, qpath, status, strike, note, item_key=No
 
 
 def quarantine_list(con) -> list[dict]:
-    out = []
+    out, away = [], set()
     for a in con.execute("SELECT * FROM actions WHERE quarantine_path IS NOT NULL "
                          "AND status NOT IN ('purged','restored','rolled_back','in_progress') ORDER BY id DESC").fetchall():
-        size = os.path.getsize(a["quarantine_path"]) if os.path.exists(a["quarantine_path"]) else 0
+        try:
+            size = os.path.getsize(a["quarantine_path"]) if _there(a["quarantine_path"], away) else 0
+        except OSError:
+            size = 0
         out.append({**dict(a), "size": size})
     return out
 
 
 QUARANTINE_OPEN = ('purged', 'restored', 'rolled_back', 'in_progress')
+STILL_FOLLOWED = ('pending', 'replaced')      # its replacement is on its way, or waiting for its check
+
+
+def withdraw_deletion(con, ids) -> None:
+    """An earlier Ready to delete for these, and the yes that came with it, doesn't count any more: you're asked anew,
+    or you want the file back."""
+    con.executemany("UPDATE actions SET delete_requested=NULL, delete_risk_ok=NULL WHERE id=? AND delete_requested IS NOT "
+                    "NULL", [(int(i),) for i in ids])
+    con.commit()
 
 
 def request_deletion(con, ctx: Context, ids: list[int], risky_ok: list[int] | None = None,
                      seen: dict | None = None) -> dict:
     """You marked quarantined files "Ready to delete". They're deleted right away, or, if a run is going,
     as soon as it lets go (every run starts and ends by deleting what you marked). You decided, so this
-    happens in any mode, also with the safety brake on."""
-    marks = [int(i) for i in ids]
-    if not marks:
-        return {"deleted": 0, "waiting": 0, "failed": []}
-    con.execute(f"UPDATE actions SET delete_requested=?, delete_risk_ok=NULL WHERE id IN ({','.join('?' * len(marks))}) "
-                f"AND quarantine_path IS NOT NULL AND status NOT IN {QUARANTINE_OPEN}", (now(), *marks))
-    for a in con.execute(f"SELECT id, quarantine_path FROM actions WHERE id IN ({','.join('?' * len(marks))})",
-                         marks).fetchall():          # exactly the file you saw when you clicked
-        qid = (seen or {}).get(a["id"]) if seen is not None else quick_id(a["quarantine_path"])
-        con.execute("UPDATE actions SET delete_qid=? WHERE id=?", (qid, a["id"]))
-    for i in set(int(x) for x in risky_ok or []) & set(marks):     # consent only for what you ticked
-        con.execute("UPDATE actions SET delete_risk_ok=1 WHERE id=?", (i,))
+    happens in any mode, also with the safety brake on. "unseen": those that can't be found right now. They aren't
+    marked: nothing is deleted some day because a drive comes back."""
+    ids = [int(i) for i in ids]
+    withdraw_deletion(con, ids)
+    rows = con.execute(f"SELECT id, quarantine_path FROM actions WHERE id IN ({','.join('?' * len(ids))}) AND "
+                       f"quarantine_path IS NOT NULL AND status NOT IN {QUARANTINE_OPEN}", ids).fetchall()
+    unseen = quarantine_unseen(rows)
+    # exactly the file you saw when you clicked, and consent only for what you ticked
+    marks = {a["id"]: seen.get(a["id"]) if seen is not None else quick_id(a["quarantine_path"])
+             for a in rows if a["id"] not in unseen}
+    risky = {int(i) for i in risky_ok or []}
+    con.executemany(f"UPDATE actions SET delete_requested=?, delete_risk_ok=?, delete_qid=? WHERE id=? AND status NOT IN "
+                    f"{QUARANTINE_OPEN}",
+                    [(now(), 1 if i in risky else None, qid, i) for i, qid in marks.items()])
     con.commit()
+    out = {"deleted": 0, "waiting": 0, "failed": [], "kept": [], "unseen": sorted(unseen)}
+    if not marks:
+        return out
     try:
         lock = RunLock(wait=2)
         lock.__enter__()
     except SetupError:
-        n = con.execute("SELECT COUNT(*) FROM actions WHERE delete_requested IS NOT NULL "
-                        f"AND status NOT IN {QUARANTINE_OPEN}").fetchone()[0]
-        return {"deleted": 0, "waiting": n, "failed": [], "kept": []}
+        return {**out, "waiting": len(marks)}
     try:
-        return delete_requested(con, ctx)
+        out = delete_requested(con, ctx, only=set(marks))
+        return {**out, "unseen": sorted(unseen.union(out["unseen"]))}
     finally:
         lock.__exit__(None, None, None)
 
 
-def delete_requested(con, ctx: Context) -> dict:
-    """Delete the quarantined files you marked "Ready to delete". Call with the run lock held."""
-    out = {"deleted": 0, "waiting": 0, "failed": [], "kept": []}
+def drop_unseen(con, ids) -> list[int]:
+    """Take entries off the quarantine list whose file can't be found: you removed it, its drive died, it's from another
+    PC... Nothing is deleted: a file that still exists stays where it is. One whose replacement is still on its way or
+    waiting for its check stays on the list, so that's followed to the end. Returns the ids taken off."""
+    try:
+        lock = RunLock(wait=3)
+        lock.__enter__()
+    except SetupError:
+        raise ValueError("A scan is going. Try again once it has finished (or stop it).") from None
+    try:
+        ids = [int(i) for i in ids]
+        rows = con.execute(f"SELECT * FROM actions WHERE id IN ({','.join('?' * len(ids))}) AND quarantine_path IS NOT "
+                           f"NULL AND status NOT IN {(*QUARANTINE_OPEN, *STILL_FOLLOWED)} ORDER BY id", ids).fetchall()
+        unseen = quarantine_unseen(rows)
+        rows = [a for a in rows if a["id"] in unseen]
+        for a in rows:
+            # (an item that never got its new copy stays monitored in Sonarr/Radarr)
+            con.execute("UPDATE actions SET status='purged', delete_requested=NULL, delete_risk_ok=NULL, "
+                        "restore_unmonitored=CASE WHEN new_path IS NOT NULL THEN restore_unmonitored END, "
+                        "note=COALESCE(note,'')||?, updated=? WHERE id=?",
+                        (f"; taken off the list by you. Its file couldn't be found, so it wasn't deleted: "
+                         f"{a['quarantine_path']}", now(), a["id"]))
+            log.info("action %d: taken off the quarantine list by you; its file couldn't be found and wasn't deleted: %s",
+                     a["id"], a["quarantine_path"])
+        con.commit()
+        return [a["id"] for a in rows]
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def delete_requested(con, ctx: Context, only: set[int] | None = None) -> dict:
+    """Delete the quarantined files you marked "Ready to delete" (only: just these). Call with the run lock held."""
+    out = {"deleted": 0, "waiting": 0, "failed": [], "kept": [], "unseen": []}
+    away: set = set()
+
+    def ask_again(a, why: str, where: str = "kept") -> None:
+        con.execute("UPDATE actions SET delete_requested=NULL, delete_risk_ok=NULL, note=COALESCE(note,'')||?, updated=? "
+                    "WHERE id=? AND delete_requested IS ?",
+                    (f"; not deleted: {why}", now(), a["id"], a["delete_requested"]))
+        out[where].append(a["id"])
+
+    unseen = "it couldn't be found when its turn came (a drive offline?). Press Ready to delete again"
     for a in con.execute("SELECT * FROM actions WHERE delete_requested IS NOT NULL AND quarantine_path IS NOT NULL "
                          f"AND status NOT IN {QUARANTINE_OPEN}").fetchall():
+        if only is not None and a["id"] not in only:
+            continue
+        con.commit()                          # never hold the database while a drive or Sonarr/Radarr is asked
         q = a["quarantine_path"]
+        if not _there(q, away):
+            ask_again(a, unseen, "unseen")
+            continue
         confirmed: dict = {}
         risk = deletion_risk(con, a, ctx, confirmed)
         if risk and not a["delete_risk_ok"]:  # it became risky since you asked: ask again
-            con.execute("UPDATE actions SET delete_requested=NULL, note=COALESCE(note,'')||?, updated=? WHERE id=?",
-                        (f"; not deleted: {risk} (press Ready to delete again if you're sure)", now(), a["id"]))
-            out["kept"].append(a["id"])
+            ask_again(a, f"{risk} (press Ready to delete again if you're sure)")
             continue
         # the very replacement Sonarr/Radarr just confirmed (never another one looked up afresh); if it can't be
         # found, held and checked again right now, the original stays unless you accepted that risk
@@ -4159,24 +4238,22 @@ def delete_requested(con, ctx: Context) -> dict:
                 if not fine or (os.name == "nt" and not (held and exact and _same_file(held, good["new_path"]))):
                     risk = f"its replacement couldn't be confirmed at the moment of deleting ({why or 'not held'})"
                     if not a["delete_risk_ok"]:
-                        con.execute("UPDATE actions SET delete_requested=NULL, note=COALESCE(note,'')||?, updated=? "
-                                    "WHERE id=?", (f"; not deleted: {risk} (press Ready to delete again if you're "
-                                                   "sure)", now(), a["id"]))
-                        out["kept"].append(a["id"])
+                        ask_again(a, f"{risk} (press Ready to delete again if you're sure)")
                         continue
-            if not os.path.exists(q):
-                con.execute("UPDATE actions SET status='purged', note=COALESCE(note,'')||?, updated=? WHERE id=?",
-                            ("; was already gone from quarantine", now(), a["id"]))
-                continue
             if not _quarantine_unchanged(con, a, clicked=True):
-                con.execute("UPDATE actions SET delete_requested=NULL, note=COALESCE(note,'')||?, updated=? WHERE id=?",
-                            ("; not deleted: the file in quarantine changed after you asked", now(), a["id"]))
-                out["kept"].append(a["id"])
+                if os.path.exists(q):
+                    ask_again(a, "the file in quarantine changed after you asked")
+                else:                         # (since a moment ago)
+                    ask_again(a, unseen, "unseen")
                 continue
-            if os.path.exists(q):
-                os.remove(q)
-                log_deletion(q, f"you marked it Ready to delete; it was quarantined from {a['path']}"
-                                + (f" ({risk}; you confirmed)" if risk else ""))
+            con.commit()
+            # still your word? From here to the next commit it can't be withdrawn
+            if not con.execute("UPDATE actions SET delete_requested=delete_requested WHERE id=? AND delete_requested IS ? "
+                               "AND delete_risk_ok IS ?", (a["id"], a["delete_requested"], a["delete_risk_ok"])).rowcount:
+                continue
+            os.remove(q)                      # (an error when it isn't there any more: then it isn't called deleted)
+            log_deletion(q, f"you marked it Ready to delete; it was quarantined from {a['path']}"
+                            + (f" ({risk}; you confirmed)" if risk else ""))
             _remove_sidecar(q, a)
             con.execute("UPDATE actions SET status='purged', note=COALESCE(note,'')||?, updated=? WHERE id=?",
                         ("; deleted by you from quarantine", now(), a["id"]))
@@ -4233,6 +4310,7 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
     a = con.execute("SELECT * FROM actions WHERE id=?", (action_id,)).fetchone()
     if not a or not a["quarantine_path"]:
         raise ValueError(f"No quarantined file for #{action_id}.")
+    withdraw_deletion(con, [action_id])       # (you want it back, also when that can't be done right now)
     try:
         lock = RunLock(wait=3)
         lock.__enter__()
@@ -4247,7 +4325,7 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
                              f"file at {a['quarantine_path']} is that item. Move it back by hand if you want it.")
         q, orig = a["quarantine_path"], a["path"]
         if not os.path.exists(q):
-            raise ValueError(f"The quarantined file is gone: {q}")
+            raise ValueError(f"The quarantined file can't be found right now. Is its drive or share offline? {q}")
         if not os.path.isfile(q) or _is_link(q) or not a["quarantine_qid"] or quick_id(q) != a["quarantine_qid"]:
             raise ValueError(f"The file at {q} isn't the one FrameMedic put in quarantine (or it can't tell), so it "
                              "wasn't moved. Move it back by hand if it's the one you want.")
