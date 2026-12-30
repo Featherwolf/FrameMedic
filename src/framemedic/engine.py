@@ -1537,6 +1537,15 @@ def _put_back(con, a, note_ok: str, cfg: dict) -> str:
         con.execute("UPDATE actions SET status=?, note=?, updated=? WHERE id=?", (status, note_ok + what, now(), a["id"]))
         return "rolled_back" if status == "rolled_back" else "kept"
 
+    def in_place(what: str = "") -> str:
+        """The original is where it was. One you asked to restore is left alone from now on, like any file you restored."""
+        asked = con.execute("SELECT restore_asked FROM actions WHERE id=?", (a["id"],)).fetchone()      # (as it is now)
+        if asked and asked[0]:
+            _forget_replace_mark(con, a)
+            settled("restored", "; it's back in its place, as you asked")
+            return "rolled_back"
+        return settled("rolled_back", what)
+
     def later(why: str) -> str:
         r = con.execute("SELECT wait_since FROM actions WHERE id=? AND wait_kind='back'", (a["id"],)).fetchone()
         since = r[0] if r and r[0] else now()
@@ -1576,7 +1585,7 @@ def _put_back(con, a, note_ok: str, cfg: dict) -> str:
                 if qid != recorded:
                     return settled("needs_attention", "; a file is at its place, but not the original, and that can't be found "
                                                       "in quarantine: check it")
-            return settled("rolled_back")
+            return in_place()
         if not q or (a["stage"] or "start") == "start":
             return settled("rolled_back", "; the original is no longer there")       # (nothing had been moved yet)
         return settled("needs_attention", "; neither the original nor its copy in quarantine can be found: check it")
@@ -1606,7 +1615,14 @@ def _put_back(con, a, note_ok: str, cfg: dict) -> str:
     except OSError as e:                             # (one file that can't go back must never end a scan)
         log.warning("replacement #%d: couldn't put %s back yet: %s", a["id"], orig, e)
         return later(f"it's still in quarantine, because it couldn't be put back ({e.strerror or e})")
-    return settled("rolled_back", "; file put back")
+    return in_place("; file put back")
+
+
+def _forget_replace_mark(con, a) -> None:
+    """An earlier "Replace on next run" for a file you restored is withdrawn."""
+    r = con.execute("SELECT user_override FROM files WHERE pkey=?", (a["pkey"],)).fetchone()
+    if r and r["user_override"] == "replace":
+        store.set_override(con, a["pkey"], None)
 
 
 def _record_still_there(arr, a) -> bool | None:
@@ -2068,6 +2084,9 @@ def follow_up_actions(con, ctx: Context, purge: bool = True, deletions_considere
     for a in con.execute("SELECT * FROM actions WHERE status IN ('verified','superseded') "
                          "AND quarantine_path IS NOT NULL AND imported IS NULL").fetchall():
         con.commit()             # never hold the database while asking Sonarr/Radarr
+        if a["restore_asked"]:   # kept until you restore it, or use Ready to delete (deletion_outlook says so)
+            _set_wait(con, a, None)
+            continue
         try:
             multi = len(json.loads(a["item_ids"] or "[]")) > 1
         except ValueError:
@@ -2146,6 +2165,8 @@ def deletion_outlook(a, cfg: dict, at: float | None = None, brake: bool = False,
         multi = False
     if multi:
         return "Not automatically: it holds several episodes. Use Ready to delete"
+    if "restore_asked" in keys and a["restore_asked"]:
+        return "Not automatically: you asked to restore it. Use Restore again, or Ready to delete"
     if not a["quarantine_qid"] and st in ("pending", "replaced", "verified", "needs_attention", "superseded"):
         return "Not automatically: quarantined by a version before 0.2.0. Use Ready to delete"
     period = f"{days:g} day{'s' if days != 1 else ''}"
@@ -2290,6 +2311,11 @@ def _purge_one(con, ctx, a, good, rc, out, held=None) -> None:
         log.info("action %d: not deleting the original: its replacement couldn't be held at its path", a["id"])
         _set_wait(con, a, "kept", "Kept for now: its replacement was in use, so it couldn't be checked one last "
                                   "time. It's tried again next scan.")
+        return
+    con.commit()
+    # Restore can have been pressed since. From here to the next commit it can't
+    if not con.execute("UPDATE actions SET restore_asked=NULL WHERE id=? AND restore_asked IS NULL", (a["id"],)).rowcount:
+        log.info("action %d: not deleting the original: you asked to restore it", a["id"])
         return
     try:
         log.info("deleting %s (quarantine period over)", q)
@@ -4180,11 +4206,11 @@ QUARANTINE_OPEN = ('purged', 'restored', 'rolled_back', 'in_progress')
 STILL_FOLLOWED = ('pending', 'replaced')      # its replacement is on its way, or waiting for its check
 
 
-def withdraw_deletion(con, ids) -> None:
-    """An earlier Ready to delete for these, and the yes that came with it, doesn't count any more: you're asked anew,
-    or you want the file back."""
-    con.executemany("UPDATE actions SET delete_requested=NULL, delete_risk_ok=NULL WHERE id=? AND delete_requested IS NOT "
-                    "NULL", [(int(i),) for i in ids])
+def withdraw_deletion(con, ids, restore: bool = False) -> None:
+    """An earlier Ready to delete for these, and the yes that came with it, doesn't count any more: you're asked anew.
+    restore: you want them back, so they aren't deleted automatically either, even if that can't be done right now."""
+    con.executemany("UPDATE actions SET delete_requested=NULL, delete_risk_ok=NULL" + (", restore_asked=?" if restore else "")
+                    + " WHERE id=?", [(now(), int(i)) if restore else (int(i),) for i in ids])
     con.commit()
 
 
@@ -4365,7 +4391,7 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
     a = con.execute("SELECT * FROM actions WHERE id=?", (action_id,)).fetchone()
     if not a or not a["quarantine_path"]:
         raise ValueError(f"No quarantined file for #{action_id}.")
-    withdraw_deletion(con, [action_id])       # (you want it back, also when that can't be done right now)
+    withdraw_deletion(con, [action_id], restore=True)
     try:
         lock = RunLock(wait=3)
         lock.__enter__()
@@ -4407,9 +4433,7 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
         # an earlier "Replace on next run" for this file is withdrawn (its row can still be there when the delete
         # was never confirmed; a renamed file's row carries its mark along). Not one for another file now there
         if dest == orig or not os.path.exists(orig):
-            r = con.execute("SELECT user_override FROM files WHERE pkey=?", (a["pkey"],)).fetchone()
-            if r and r["user_override"] == "replace":
-                store.set_override(con, a["pkey"], None)
+            _forget_replace_mark(con, a)
         con.commit()
         log.info("RESTORED %s -> %s", q, dest)
     finally:

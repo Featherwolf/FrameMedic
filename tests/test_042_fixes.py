@@ -13,7 +13,7 @@ os.environ.setdefault("FRAMEMEDIC_TEST_VAULT", "1")   # keys stay in memory, nev
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
 
-from framemedic import checks, engine, live, paths, proc, settings, smart  # noqa: E402
+from framemedic import checks, engine, live, paths, proc, settings, smart, store  # noqa: E402
 from framemedic.gui import page_replacements, run_panel  # noqa: E402
 from framemedic.util import key_of, quick_id  # noqa: E402
 from test_replace_rules import CORRUPT, _Rules  # noqa: E402
@@ -220,6 +220,43 @@ class TestDeletionTiming(_Rules):
         engine.follow_up_actions(self.con, self.ctx)
         self.assertFalse(os.path.exists(a["quarantine_path"]))
         self.assertEqual(self._row()["status"], "purged")
+
+    def _restore_during_a_scan(self, con, a):
+        with mock.patch.object(engine, "RunLock", side_effect=engine.SetupError("a scan is going")), \
+                self.assertRaisesRegex(ValueError, "once the run has finished"):
+            engine.restore_action(con, self.ctx, a["id"])
+
+    def test_one_you_asked_to_restore_is_kept(self):
+        """That had to wait for the scan that was going, which would have deleted it."""
+        a = self._verified()
+        self._verified_ago(30 * DAY)
+        self.con.execute("UPDATE actions SET wait_kind='confirm', wait_reason='x', wait_since=1")
+        self._restore_during_a_scan(self.con, a)
+        self.assertEqual(engine.follow_up_actions(self.con, self.ctx)["purged"], 0)
+        self.assertIsNone(self._row()["wait_kind"])                  # (nothing waits for Sonarr/Radarr any more)
+        self.assertEqual((self._row()["status"], os.path.exists(a["quarantine_path"])), ("verified", True))
+        self.assertIn("you asked to restore it", engine.deletion_outlook(self._row(), self.ctx.cfg))
+        with mock.patch.object(engine, "RunLock", side_effect=engine.SetupError("a scan is going")):
+            engine.request_deletion(self.con, self.ctx, [a["id"]], risky_ok=[a["id"]])
+        engine.withdraw_deletion(self.con, [a["id"]])                # Ready to delete, and then a no: still kept
+        self.assertEqual(engine.follow_up_actions(self.con, self.ctx)["purged"], 0)
+        self.assertEqual(engine.request_deletion(self.con, self.ctx, [a["id"]], risky_ok=[a["id"]])["deleted"], 1)
+
+    def test_a_restore_at_the_last_moment(self):
+        a = self._verified()
+        self._verified_ago(30 * DAY)
+        con, real = store.connect(), engine._quarantine_unchanged
+        self.addCleanup(con.close)
+
+        def unchanged(*x, **k):
+            self._restore_during_a_scan(con, a)
+            return real(*x, **k)
+        with mock.patch.object(engine, "_quarantine_unchanged", unchanged):
+            self.assertEqual(engine.follow_up_actions(self.con, self.ctx)["purged"], 0)
+        self.assertTrue(os.path.exists(a["quarantine_path"]))
+        self.ctx.arrs = {}
+        engine.restore_action(self.con, self.ctx, a["id"])
+        self.assertTrue(os.path.exists(a["path"]))
 
 
 

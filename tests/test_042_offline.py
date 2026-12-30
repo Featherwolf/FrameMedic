@@ -312,6 +312,22 @@ class TestAnInterruptedReplacement(_Offline):
         self.assertTrue(os.path.exists(self.files[0]))
         self.assertEqual((engine.drop_unseen(self.con, [b["id"]]), self.status(b)), ([b["id"]], ["purged"]))
 
+    def test_one_you_asked_to_restore_meanwhile(self):
+        """(`framemedic restore`, before it was listed.) Once it's back it's left alone, like any file you restored."""
+        a, b = self.quarantined(0), self.quarantined(1)
+        store.set_override(self.con, key_of(self.files[0]), "replace")
+        with mock.patch.object(engine, "RunLock", side_effect=engine.SetupError("a scan is going")):
+            for x in (a, b):
+                self.assertRaises(ValueError, engine.restore_action, self.con, self.ctx, x["id"])
+        os.rename(b["quarantine_path"], self.files[1])           # (that one you moved back yourself)
+        checks.deep_check = lambda *x: CORRUPT
+        for _n in range(2):
+            self.con.execute("UPDATE files SET changed_at=NULL")
+            self.con.commit()
+            self.scan()
+        self.assertEqual((self.status(a, b), [os.path.exists(f) for f in self.files[:2]]), (["restored"] * 2, [True] * 2))
+        self.assertFalse({("delete", 10), ("delete", 11)} & set(w for w in self.arr.writes if w[0] == "delete"))
+
     def test_a_replacement_called_off_whose_file_cant_go_back_at_once(self):
         """Right before the delete something changed, or Sonarr/Radarr refused it. The next scan puts the file back."""
         def refuse(_id):
@@ -580,6 +596,7 @@ class TestTheWindow(_Held):
                 mock.patch.object(engine, "restore_action", lambda *x: left.append(self.marked(a, b)) or "no"):
             self.page.restore()
         self.assertEqual(left, [[False, False]] * 2)
+        self.assertTrue(all(self.entry(x["id"])["restore_asked"] for x in (a, b)))
 
     def test_what_a_scan_deleted_since_the_list_was_updated(self):
         a = self.held(marked=True)

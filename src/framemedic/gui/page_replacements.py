@@ -526,7 +526,7 @@ class ReplacementsPage(QWidget):
                        "files are left alone unless you mark them: Files > Replace on next run."):
             return
         con, ctx = self.get_con(), self.get_ctx()
-        engine.withdraw_deletion(con, ids)          # (all at once: one can take seconds, and a scan can end meanwhile)
+        engine.withdraw_deletion(con, ids, restore=True)    # (all at once: one can take seconds, and a scan can end)
         msgs = []
         for i in ids:
             try:

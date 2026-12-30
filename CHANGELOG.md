@@ -51,6 +51,7 @@
   listed as deleted and couldn't be restored. One that won't come back can be taken off the list.
 - Your latest answer about a quarantined file counts: **Restore**, or a no, also ends an earlier **Ready to delete** that
   was still waiting.
+- A file you asked to restore is never deleted automatically, also when **Restore** had to wait for a scan to finish.
 - A file is never put back into a library folder that isn't there.
 - **Replace on next run** works on any new copy that needs attention. *Give up after this many bad copies* now limits
   automatic tries only.
