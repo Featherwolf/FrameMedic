@@ -49,7 +49,9 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
 - **No half-measures.** If a run stops (end of active hours, Stop, crash or reboot):
   - a file is only recorded as checked if its check finished
   - a replacement is always completed or rolled back; if Sonarr/Radarr's answer was lost, FrameMedic
-    asks them what happened, and keeps the file in quarantine if it can't tell
+    asks them what happened, and keeps the file in quarantine if it can't tell. A file that can't go back yet (its
+    drive is offline, or another program has it open) stays in quarantine. Every Auto-replace scan tries again; after
+    a week it's listed under *Needs attention*
   - the next run carries on where the last one left off
   - a library folder that's offline is skipped for that run; its files aren't forgotten
 - **Repeat offenders.** The release a broken file came from is blocklisted in Sonarr/Radarr, so a

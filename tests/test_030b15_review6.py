@@ -97,19 +97,19 @@ class TestNothingDecidedWhenNeitherCopyIsVisible(_Db):
             self.skipTest("no unused drive letter")
         for orig in (os.path.join(gone, "orig.mkv"), __file__):          # original missing, or a file there
             a = self._action(orig, free + r":\FrameMedic-quarantine\orig.mkv")
-            self.assertEqual(engine._put_back(self.con, a, "rolled back"), "unknown")
+            self.assertEqual(engine._put_back(self.con, a, "rolled back", {"general": {"roots": {}}}), "unknown")
             self.assertEqual(self._status(a), "in_progress")
 
     def test_neither_copy_on_reachable_drives_is_never_rolled_back(self):
         gone = tempfile.mkdtemp(prefix="fm-b15r6-g-")
         a = self._action(os.path.join(gone, "orig.mkv"), os.path.join(gone, "q", "orig.mkv"))
-        self.assertEqual(engine._put_back(self.con, a, "x"), "kept")
+        self.assertEqual(engine._put_back(self.con, a, "x", {"general": {"roots": {}}}), "kept")
         self.assertEqual(self._status(a), "needs_attention")
 
     def test_nothing_moved_yet_and_the_original_gone_is_settled(self):
         gone = tempfile.mkdtemp(prefix="fm-b15r6-g-")
         a = self._action(os.path.join(gone, "orig.mkv"), os.path.join(gone, "q", "orig.mkv"), stage="start")
-        self.assertEqual(engine._put_back(self.con, a, "x"), "rolled_back")
+        self.assertEqual(engine._put_back(self.con, a, "x", {"general": {"roots": {}}}), "rolled_back")
 
 
 class TestStillWantedRightBeforeTheMove(_Db):

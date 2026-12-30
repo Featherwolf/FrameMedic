@@ -101,7 +101,7 @@ class TestOnlyTheFileThatWasMoved(_Home):
                                "quarantine_qid) VALUES(?,?,?,?,?,?,?,?)",
                                ("k", orig, q, "in_progress", 1, 1, "quarantined", "the moved file's fingerprint"))
         a = self.con.execute("SELECT * FROM actions WHERE id=?", (cur.lastrowid,)).fetchone()
-        self.assertEqual(engine._put_back(self.con, a, "x"), "kept")
+        self.assertEqual(engine._put_back(self.con, a, "x", {"general": {"roots": {}}}), "kept")
         self.assertTrue(os.path.exists(q) and not os.path.exists(orig))
 
     def test_junk_moves_only_as_listed_and_never_replaces_a_note(self):

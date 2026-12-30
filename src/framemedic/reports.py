@@ -164,11 +164,11 @@ def summary(con, ctx=None, resolve: bool = True) -> dict:
         "SELECT * FROM actions WHERE status='needs_attention' OR (strike>=2 AND status IN ('pending','replaced')) "
         "ORDER BY created DESC")]
     in_progress = [dict(a) for a in con.execute(
-        "SELECT * FROM actions WHERE status IN ('pending','replaced') ORDER BY created DESC")]
+        "SELECT * FROM actions WHERE status IN ('pending','replaced','in_progress') ORDER BY created DESC")]
     qsize = 0
     qcount = 0
     for a in con.execute("SELECT quarantine_path FROM actions WHERE quarantine_path IS NOT NULL "
-                         "AND status NOT IN ('purged','restored')"):
+                         "AND status NOT IN ('purged','restored','rolled_back')"):
         qcount += 1
         try:
             qsize += os.path.getsize(a[0])
@@ -465,8 +465,10 @@ def build_html(con, ctx=None, title: str = "Library health report") -> str:
     if s["in_progress"]:
         P.append("<h2>Replacements in progress</h2><div class=card><table><tr><th>#</th><th>Item</th><th>Status</th><th>Since</th></tr>")
         for a in s["in_progress"]:
-            st = "downloaded, waiting for its check" if a["status"] == "replaced" else "waiting for download"
-            P.append(f"<tr><td class=num>{a['id']}</td><td>{_e(a['label'])}</td><td>{st}</td><td>{fmt_ts(a['created'])}</td></tr>")
+            st = {"replaced": "downloaded, waiting for its check", "in_progress": "not finished yet"}.get(
+                a["status"], "waiting for download")
+            P.append(f"<tr><td class=num>{a['id']}</td><td>{_e(a['label'] or a['path'])}</td><td>{st}</td>"
+                     f"<td>{fmt_ts(a['created'])}</td></tr>")
         P.append("</table></div>")
     rows = flagged_rows(con, limit=500)
     if rows:

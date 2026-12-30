@@ -141,7 +141,8 @@ class TestOwnTemporaryNamesOnly(_Rules):
         for n in ("movie.mkv.partial", "movie.mkv.123.partial", "movie.mkv.notes.partial"):
             open(os.path.join(os.path.dirname(q), n), "w").close()
         orig = self.files[0]
-        engine._put_back(self.con, {"quarantine_path": q, "path": orig, "id": 0, "stage": "quarantining"}, "x")
+        engine._put_back(self.con, {"quarantine_path": q, "path": orig, "id": 0, "stage": "quarantining"}, "x",
+                         self.ctx.cfg)
         left = sorted(os.listdir(os.path.dirname(q)))
         self.assertEqual(left, ["movie.mkv.notes.partial"])
 

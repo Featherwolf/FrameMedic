@@ -85,7 +85,8 @@ class TestDeletionIdentity(_Rules):
             fh.write(b"z" * os.path.getsize(orig))            # same size...
         st = os.stat(orig)
         os.utime(q, (st.st_atime, st.st_mtime))               # ...same time, different content
-        r = engine._put_back(self.con, {"quarantine_path": q, "path": orig, "id": 0, "stage": "quarantining"}, "x")
+        r = engine._put_back(self.con, {"quarantine_path": q, "path": orig, "id": 0, "stage": "quarantining"}, "x",
+                         self.ctx.cfg)
         self.assertTrue(os.path.exists(q))
         self.assertEqual(r, "kept")
 

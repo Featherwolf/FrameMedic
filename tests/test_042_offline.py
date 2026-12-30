@@ -1,5 +1,5 @@
-"""0.4.2: files in quarantine that can't be found for a while, because a drive or share is offline. Nothing is decided about
-them, and your latest answer about them counts."""
+"""0.4.2: files that can't be reached for a while, because a drive or share is offline or another program has them open.
+Nothing is decided about them, nothing else has to wait for them, and your latest answer about them counts."""
 import ctypes
 import os
 import shutil
@@ -14,14 +14,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
 
-from framemedic import engine, store  # noqa: E402
+from framemedic import checks, engine, reports, settings, store  # noqa: E402
+from framemedic.clients import ApiError  # noqa: E402
 from framemedic.util import key_of, quick_id  # noqa: E402
-from test_replace_rules import _rename_retrying, _Rules  # noqa: E402
+from test_replace_rules import CORRUPT, _rename_retrying, _Rules  # noqa: E402
+from test_resume import fake_probe  # noqa: E402
 
 try:
     from PySide6.QtWidgets import QApplication
 except ImportError:
     QApplication = None
+
+DAY = 86400
 
 
 def unused_drive() -> str | None:
@@ -66,6 +70,281 @@ class _Offline(_Rules):
 
     def status(self, *entries) -> list[str]:
         return [self.entry(a["id"])["status"] for a in entries]
+
+
+class TestAnInterruptedReplacement(_Offline):
+    def recover(self):
+        engine.recover_interrupted_replacements(self.con, self.ctx)
+
+    def scan(self) -> dict:
+        s = settings.load()
+        s["mode"] = "replace"
+        settings.save(s)
+        ctx = engine.Context(settings.load())
+        ctx.arrs = {"c1": self.arr}
+        checks.probe = fake_probe
+        st = engine.run(ctx, respect_hours=False)
+        self.assertEqual(st["status"], "completed")
+        return st
+
+    def test_a_scan_goes_on_when_the_file_cant_be_put_back(self):
+        """Its library drive is offline. Every Auto-replace scan ended there, before it had checked anything."""
+        a = self.quarantined(path=self.away + r"Show\Show - S01E01.mkv")
+        checks.deep_check = lambda *x: {"status": "ok", "detail": "", "errors": 0}
+        for _n in range(2):
+            self.scan()
+            now_ = self.entry(a["id"])
+            self.assertEqual((now_["status"], now_["stage"]), ("in_progress", "quarantined"))
+            self.assertIn("still in quarantine", now_["note"])
+            self.assertIn("next run", now_["note"])
+            self.assertTrue(os.path.exists(a["quarantine_path"]))
+        self.change(a["id"], path=self.files[0])                 # (the drive is there again)
+        self.recover()
+        self.assertEqual(self.status(a), ["rolled_back"])
+        self.assertTrue(os.path.exists(self.files[0]) and not os.path.exists(a["quarantine_path"]))
+
+    def test_a_file_another_program_has_open(self):
+        a = self.quarantined()
+        with open(a["quarantine_path"], "r+b"):
+            self.recover()
+            self.assertEqual(self.status(a), ["in_progress"])
+            self.assertTrue(os.path.exists(a["quarantine_path"]) and not os.path.exists(self.files[0]))
+        with mock.patch.object(engine, "quick_id", return_value=None):       # (nobody else may even read it)
+            self.recover()
+            self.assertEqual(self.status(a), ["in_progress"])
+        self.recover()
+        self.assertEqual(self.status(a), ["rolled_back"])
+        self.assertTrue(os.path.exists(self.files[0]))
+
+    def test_your_mark_waits_for_the_file(self):
+        """You marked it as fine while it was in quarantine. A scan that found it nowhere dropped the mark with the file."""
+        a, k = self.quarantined(), key_of(self.files[0])
+        store.set_override(self.con, k, "ignore")
+        checks.deep_check = lambda *x: CORRUPT
+        with open(a["quarantine_path"], "r+b"):
+            self.scan()
+        self.assertEqual(self.con.execute("SELECT user_override FROM files WHERE pkey=?", (k,)).fetchone()[0], "ignore")
+        for _n in range(2):
+            self.con.execute("UPDATE files SET changed_at=NULL")
+            self.con.commit()
+            self.scan()
+        self.assertEqual(self.status(a), ["rolled_back"])
+        self.assertTrue(os.path.exists(self.files[0]))
+        self.assertNotIn(("delete", 10), self.arr.writes)
+
+    def test_a_library_folder_that_isnt_there_is_never_made_anew(self):
+        """Its drive letter is there, but the disk with the library isn't (or it's another one)."""
+        a = self.quarantined()
+        _rename_retrying(self.lib, self.lib + "-away")
+        self.recover()
+        self.assertEqual((self.status(a), os.path.exists(self.lib)), (["in_progress"], False))
+        os.mkdir(self.lib)                                       # (the empty folder its disk is mounted in)
+        self.recover()
+        self.assertEqual((self.status(a), os.listdir(self.lib)), (["in_progress"], []))
+        os.rmdir(self.lib)
+        roots, new = self.ctx.cfg["general"]["roots"], self.lib + "-new"
+        self.ctx.cfg["general"]["roots"] = {new: roots[self.lib]}                # (renamed, also under Connections)
+        _rename_retrying(self.lib + "-away", new)
+        self.recover()
+        self.assertEqual((self.status(a), os.path.exists(self.lib)), (["in_progress"], False))
+        _rename_retrying(new, self.lib)                          # no library of yours any more, but its folder is there
+        self.recover()
+        self.assertEqual(self.status(a), ["rolled_back"])
+        self.assertTrue(os.path.exists(self.files[0]))
+
+    def test_nor_by_restore(self):
+        a, self.ctx.arrs = self.quarantined(status="needs_attention"), {}
+        _rename_retrying(self.lib, self.lib + "-away")
+        with self.assertRaisesRegex(ValueError, "library folder"):
+            engine.restore_action(self.con, self.ctx, a["id"])
+        self.assertEqual((self.status(a), os.path.exists(self.lib)), (["needs_attention"], False))
+        os.mkdir(self.lib)                                       # (empty, as you may have left it: your call)
+        self.addCleanup(shutil.rmtree, self.lib + "-away", True)
+        engine.restore_action(self.con, self.ctx, a["id"])
+        self.assertTrue(os.path.exists(self.files[0]))
+
+    def test_the_folder_of_the_show_may_be_made_anew(self):
+        """Sonarr/Radarr can be set to remove a folder that got empty, also the only one in the library."""
+        a = self.quarantined()
+        shutil.rmtree(os.path.dirname(self.files[0]))
+        os.mkdir(os.path.join(self.lib, "Another show"))
+        self.recover()
+        self.assertEqual((self.status(a), os.path.exists(self.files[0])), (["rolled_back"], True))
+        a = self.quarantined()
+        self.con.execute("DELETE FROM files WHERE pkey<>?", (key_of(self.files[0]),))
+        self.con.commit()
+        shutil.rmtree(self.lib)
+        os.mkdir(self.lib)
+        self.recover()
+        self.assertEqual((self.status(a), os.path.exists(self.files[0])), (["rolled_back"], True))
+
+    def test_two_from_a_library_with_nothing_else_in_it(self):
+        """Neither keeps the other from going back."""
+        a = [self.quarantined(i, path=os.path.join(self.lib, f"Film {i}.mkv")) for i in range(2)]
+        for i, x in enumerate(a):
+            self.change(x["id"], pkey=key_of(os.path.join(self.lib, f"Film {i}.mkv")))
+            self.con.execute("UPDATE files SET pkey=?, path=? WHERE pkey=?", (
+                key_of(os.path.join(self.lib, f"Film {i}.mkv")), os.path.join(self.lib, f"Film {i}.mkv"), key_of(self.files[i])))
+        self.con.execute("DELETE FROM files WHERE path NOT LIKE '%Film%'")
+        self.con.commit()
+        shutil.rmtree(os.path.dirname(self.files[0]))
+        self.assertEqual(os.listdir(self.lib), [])
+        self.recover()
+        self.assertEqual((self.status(*a), sorted(os.listdir(self.lib))), (["rolled_back"] * 2, ["Film 0.mkv", "Film 1.mkv"]))
+
+    def test_a_new_copy_came_and_the_original_cant_be_found(self):
+        """Its quarantine folder is on a disk mounted in a folder, for example. It isn't called put back."""
+        a, there = self.quarantined(), os.path.dirname(self.quarantined(1)["quarantine_path"])
+        with open(self.files[0], "wb") as fh:
+            fh.write(b"a new copy")
+        _rename_retrying(there, there + "-away")
+        self.recover()
+        self.assertEqual(self.status(a), ["needs_attention"])
+        self.assertIn("not the original", self.entry(a["id"])["note"])
+        _rename_retrying(there + "-away", there)
+        for _n in range(2):                                      # (from here on it's yours, also without that copy)
+            self.recover()
+            self.assertEqual(self.status(a), ["needs_attention"])
+            if os.path.exists(self.files[0]):
+                os.remove(self.files[0])
+        self.assertTrue(os.path.exists(a["quarantine_path"]) and not os.path.exists(self.files[0]))
+        b = self.quarantined(2)                                  # you moved it back by hand
+        os.rename(b["quarantine_path"], self.files[2])
+        with mock.patch.object(engine, "quick_id", return_value=None):            # (another program has it open)
+            self.recover()
+        self.assertEqual(self.status(b), ["in_progress"])
+        self.recover()
+        self.assertEqual(self.status(b), ["rolled_back"])
+
+    def test_a_changed_file_that_was_never_moved(self):
+        """Interrupted before the move, then changed by another program: nothing is missing, unless its quarantine folder is."""
+        a, b = self.quarantined(0, stage="quarantining"), self.quarantined(1, stage="quarantining")
+        there = os.path.dirname(a["quarantine_path"])
+        for i, x in enumerate((a, b)):
+            os.remove(x["quarantine_path"])
+            with open(self.files[i], "wb") as fh:
+                fh.write(b"changed since")
+        self.change(b["id"], quarantine_path=os.path.join(there + "-away", "b.mkv"), item_key="hold:b")
+        self.recover()
+        self.assertEqual(self.status(a, b), ["rolled_back", "needs_attention"])
+
+    def test_a_file_without_sonarr_or_radarr(self):
+        """It isn't called held while its library is away: the original can still be there."""
+        a, k = self.quarantined(stage="quarantining"), key_of(self.files[0])
+        self.change(a["id"], item_key="hold:" + k)
+        _rename_retrying(self.lib, self.lib + "-away")
+        self.recover()
+        self.assertEqual(self.status(a), ["in_progress"])
+        self.assertTrue(self.con.execute("SELECT 1 FROM files WHERE pkey=?", (k,)).fetchone())
+        _rename_retrying(self.lib + "-away", self.lib)
+        self.recover()
+        self.assertEqual(self.status(a), ["held"])
+
+    def test_the_others_dont_wait_for_it(self):
+        a = [self.quarantined(0), self.quarantined(1, path=self.away + "b.mkv"), self.quarantined(2)]
+        self.recover()
+        self.assertEqual(self.status(*a), ["rolled_back", "in_progress", "rolled_back"])
+        self.assertEqual([os.path.exists(f) for f in self.files[:3]], [True, False, True])
+
+    def test_each_is_saved_before_the_next(self):
+        a, b, real = self.quarantined(0), self.quarantined(1), engine._put_back
+
+        def put_back(con, x, *more):
+            if x["id"] == b["id"]:
+                raise KeyboardInterrupt
+            return real(con, x, *more)
+        with mock.patch.object(engine, "_put_back", put_back), self.assertRaises(KeyboardInterrupt):
+            self.recover()
+        self.con.rollback()                                      # (as when the PC restarts there)
+        self.assertEqual(self.status(a, b), ["rolled_back", "in_progress"])
+
+    def test_back_in_place_but_still_in_quarantine_too(self):
+        a = self.quarantined()
+
+        def move(src, dst, **k):
+            shutil.copyfile(src, dst)
+            raise engine.SourceNotRemoved("the copy couldn't be removed", True)
+        with mock.patch.object(engine, "safe_move", move):
+            self.recover()
+        now_ = self.entry(a["id"])
+        self.assertEqual((now_["status"], "put back" in now_["note"]), ("needs_attention", True))
+        self.assertTrue(os.path.exists(self.files[0]) and os.path.exists(a["quarantine_path"]))
+        self.assertEqual([x["id"] for x in engine.quarantine_list(self.con)], [a["id"]])       # (yours to delete)
+
+    def test_nothing_is_decided_while_its_library_drive_is_offline(self):
+        """No copy in quarantine: the original may well be where it always was."""
+        for i, stage in enumerate(("start", "quarantining", "quarantined")):
+            a = self.quarantined(i, stage=stage, path=self.away + "a.mkv")
+            os.remove(a["quarantine_path"])
+            self.recover()
+            self.assertEqual(self.status(a), ["in_progress"], stage)
+            self.change(a["id"], status="rolled_back")
+
+    def test_after_a_week_its_yours(self):
+        """Listed, with Restore and Ready to delete, and left as it is from then on. Until then the Dashboard counts it as in
+        progress."""
+        a, b, c = (self.quarantined(i, path=self.away + f"{i}.mkv") for i in range(3))
+        shutil.move(b["quarantine_path"], self.files[1])                         # (it was in the library all along)
+        self.recover()
+        self.assertEqual(self.status(a, b), ["in_progress"] * 2)
+        self.assertEqual({x["id"] for x in reports.summary(self.con)["in_progress"]}, {a["id"], b["id"], c["id"]})
+        self.change(a["id"], label=None)
+        report = reports.build_html(self.con)
+        self.assertIn("not finished yet", report)
+        self.assertNotIn("<td>None</td>", report)
+        for x in (a, b, c):                                  # (a week since the first try, not since the interruption)
+            self.change(x["id"], created=time.time() - 30 * DAY)
+        self.recover()
+        self.assertEqual(self.status(a, b, c), ["in_progress"] * 3)
+        for x in (a, b, c):
+            self.change(x["id"], wait_since=time.time() - 8 * DAY)
+        self.recover()
+        self.assertEqual(self.status(a, b, c), ["needs_attention"] * 3)
+        self.assertIn("Restore", self.entry(a["id"])["note"])
+        self.assertIn(a["id"], [x["id"] for x in engine.quarantine_list(self.con)])
+        for i, x in enumerate((a, b, c)):                        # the drive is back
+            self.change(x["id"], path=self.files[i], updated=1)
+        self.recover()
+        self.assertEqual(self.status(a, b, c), ["needs_attention"] * 3)
+        self.assertEqual([self.entry(x["id"])["updated"] for x in (a, b, c)], [1] * 3)       # (not told every night)
+        self.ctx.arrs = {}
+        engine.restore_action(self.con, self.ctx, a["id"])
+        self.assertTrue(os.path.exists(self.files[0]))
+        self.assertEqual((engine.drop_unseen(self.con, [b["id"]]), self.status(b)), ([b["id"]], ["purged"]))
+
+    def test_a_replacement_called_off_whose_file_cant_go_back_at_once(self):
+        """Right before the delete something changed, or Sonarr/Radarr refused it. The next scan puts the file back."""
+        def refuse(_id):
+            raise ApiError("refused", 409)
+        real = engine.safe_move
+        for i, how in enumerate(("changed", "refused")):
+            f = dict(self.con.execute("SELECT * FROM files WHERE path=?", (self.files[i],)).fetchone())
+            m, moves = self.arr.match(f["path"]), []
+
+            def move(src, dst, **k):
+                moves.append(dst)
+                if len(moves) == 2:
+                    raise OSError(1117, "The request could not be performed because of an I/O device error")
+                return real(src, dst, **k)
+            with mock.patch.object(engine, "safe_move", move), mock.patch.object(self.arr, "delete_file", refuse), \
+                    mock.patch.object(engine, "_arr_changed", return_value="a download has started" if how == "changed" else ""):
+                out = engine.replace_one(self.con, self.ctx, self.arr, f, m, "c1", "x", f"c1:{100 + i}", 0, "2026-12-30")
+            self.assertEqual((out["outcome"], len(moves)), ("skipped" if how == "changed" else "error", 2), out)
+            self.assertIn("stays in quarantine" if how == "changed" else "kept in quarantine", out["note"])
+            a = self.entry(self.con.execute("SELECT MAX(id) FROM actions").fetchone()[0])
+            self.assertEqual((a["status"], a["stage"]), ("in_progress", "quarantined"), how)
+            self.assertTrue(os.path.exists(a["quarantine_path"]) and not os.path.exists(f["path"]))
+            self.recover()
+            self.assertEqual(self.status(a), ["rolled_back"], how)
+            self.assertTrue(os.path.exists(f["path"]))
+        self.assertEqual(self.arr.writes, [])
+
+    def test_a_file_that_went_back_isnt_counted_in_quarantine(self):
+        a, b = self.quarantined(0), self.quarantined(1, status="needs_attention")
+        self.assertEqual(reports.summary(self.con)["quarantine_count"], 2)
+        self.recover()
+        self.assertEqual(self.status(a, b), ["rolled_back", "needs_attention"])
+        self.assertEqual(reports.summary(self.con)["quarantine_count"], 1)
 
 
 class _Held(_Offline):

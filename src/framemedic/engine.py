@@ -395,7 +395,10 @@ def sync_inventory(con, ctx: Context) -> dict:
             ctx.progress("inventory", len(seen), 0, f"Listing library files ({len(seen):,})")
     # files in folders that couldn't be read this time aren't gone
     unread = tuple(key_of(d).rstrip("\\/") + os.sep for d in failed)
-    gone = [k for k in known if k not in seen and k not in off_keys and not (unread and k.startswith(unread))]
+    # and one whose interrupted replacement isn't settled yet is in quarantine, on its way back: it keeps your mark
+    on_its_way = {r[0] for r in con.execute(ON_ITS_WAY_SQL)}
+    gone = [k for k in known if k not in seen and k not in off_keys and k not in on_its_way
+            and not (unread and k.startswith(unread))]
     ck = cfg.get("checks") or {}
     follow = ck.get("follow_renames", True)
     pairs, marked = {}, []
@@ -1498,10 +1501,51 @@ def quarantine_unseen(rows) -> set[int]:
     return {a["id"] for a in rows if a["quarantine_path"] and not _there(a["quarantine_path"], away)}
 
 
-def _put_back(con, a, note_ok: str) -> str:
-    """Move a quarantined original back where it was. If something already exists at the original path
-    (a new copy arrived), keep the original in quarantine, visible and restorable."""
+# the files of interrupted replacements that aren't settled yet: every Auto-replace scan tries to put them back
+ON_ITS_WAY_SQL = "SELECT pkey FROM actions WHERE status='in_progress' AND imported IS NULL AND pkey IS NOT NULL"
+
+
+def _library_away(con, cfg, a, empty: bool = True) -> bool:
+    """Whether the library folder this file came from isn't there right now: putting the file back would make it anew,
+    on whatever disk has its place. empty: one that lost all its other files counts too (a share whose disk isn't
+    mounted, as for a scan's listing)."""
+    k = key_of(a["path"])
+    roots = [r for r in cfg["general"]["roots"] if k.startswith(key_of(r).rstrip("\\/") + os.sep)]
+    if not roots:                             # (no library of yours any more: only where its own folder still is)
+        return not os.path.isdir(os.path.dirname(a["path"]))
+    root = max(roots, key=len)
+    try:
+        with os.scandir(root) as it:
+            if not empty or next(it, None) is not None:
+                return False
+    except OSError:
+        return True
+    return con.execute(f"SELECT 1 FROM files WHERE root=? AND pkey<>? AND pkey NOT IN ({ON_ITS_WAY_SQL})",
+                       (root, k)).fetchone() is not None
+
+
+def _put_back(con, a, note_ok: str, cfg: dict) -> str:
+    """Move a quarantined original back where it was: "rolled_back". If something already exists at the original
+    path (a new copy arrived), keep the original in quarantine, visible and restorable: "kept". "unknown": it can't be
+    done or decided now (a drive is offline, the file is in use...). The next run tries again, for a week. Then it's "kept":
+    listed under Needs attention, and yours."""
     q, orig = a["quarantine_path"], a["path"]
+    keys = a.keys() if hasattr(a, "keys") else a
+    recorded = a["quarantine_qid"] if "quarantine_qid" in keys else None
+
+    def settled(status: str, what: str = "") -> str:
+        con.execute("UPDATE actions SET status=?, note=?, updated=? WHERE id=?", (status, note_ok + what, now(), a["id"]))
+        return "rolled_back" if status == "rolled_back" else "kept"
+
+    def later(why: str) -> str:
+        r = con.execute("SELECT wait_since FROM actions WHERE id=? AND wait_kind='back'", (a["id"],)).fetchone()
+        since = r[0] if r and r[0] else now()
+        if now() - since > 7 * DAY:
+            return settled("needs_attention", f"; {why}. FrameMedic tried for a week. Use Restore once that's solved, or "
+                                              "Ready to delete")
+        con.execute("UPDATE actions SET note=?, wait_kind='back', wait_since=?, updated=? WHERE id=?",
+                    (f"{note_ok}; {why}. Looked at again next run", since, now(), a["id"]))
+        return "unknown"
     if q and os.path.exists(orig):
         import re
         folder, base = os.path.split(q)
@@ -1516,46 +1560,53 @@ def _put_back(con, a, note_ok: str) -> str:
             except OSError:
                 pass
     if not q or not os.path.exists(q):
+        # nothing is decided while the quarantine folder's drive can't be reached, or the library
         if q and not _location_reachable(q):
-            # the quarantine folder's drive can't be reached: nothing is decided now; looked at again next run
-            con.execute("UPDATE actions SET note=?, updated=? WHERE id=?",
-                        ("its copy in quarantine can't be reached right now (a drive offline?); looked at again "
-                         "next run", now(), a["id"]))
-            return "unknown"
-        if os.path.exists(orig) or not q or (a["stage"] or "start") == "start":
-            # nothing is in quarantine: the original is in place, or nothing had been moved yet
-            con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?",
-                        (note_ok + ("" if os.path.exists(orig) else "; the original is no longer there"),
-                         now(), a["id"]))
-            return "rolled_back"
-        con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
-                    (note_ok + "; neither the original nor its copy in quarantine can be found: check it",
-                     now(), a["id"]))
-        return "kept"
+            return later("its copy in quarantine can't be reached right now (a drive offline?)")
+        if not os.path.exists(orig) and _library_away(con, cfg, a):
+            return later("its library folder can't be reached right now, or it's empty (a drive offline?)")
+        if os.path.exists(orig):
+            # nothing is in quarantine: the original is in place, or a changed one that was never moved. (Unless it was, or
+            # its quarantine folder can't be seen: then a file that isn't the original is a new copy)
+            if recorded and (a["stage"] == "quarantined" or
+                             q and a["stage"] == "quarantining" and not os.path.isdir(os.path.dirname(q))):
+                qid = quick_id(orig)
+                if qid is None:
+                    return later("the file at its place can't be read right now (another program may have it open)")
+                if qid != recorded:
+                    return settled("needs_attention", "; a file is at its place, but not the original, and that can't be found "
+                                                      "in quarantine: check it")
+            return settled("rolled_back")
+        if not q or (a["stage"] or "start") == "start":
+            return settled("rolled_back", "; the original is no longer there")       # (nothing had been moved yet)
+        return settled("needs_attention", "; neither the original nor its copy in quarantine can be found: check it")
     if os.path.exists(orig) and (a["stage"] or "") in ("start", "quarantining"):
         # the move was cut off after copying: the copy in quarantine is probably a duplicate, but a rollback
         # never deletes anything; both are kept and listed, and Ready to delete is yours
-        con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
-                    (note_ok + "; the original is still in the library and a copy is in quarantine (probably a "
-                     "duplicate): check it, then use Ready to delete", now(), a["id"]))
-        return "kept"
+        return settled("needs_attention", "; the original is still in the library and a copy is in quarantine (probably a "
+                                          "duplicate): check it, then use Ready to delete")
     if os.path.exists(orig):
-        con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
-                    (note_ok + "; a file already exists at the original path, so the original copy stays in "
-                     "quarantine (restore it from the Replacements page if you want it back)", now(), a["id"]))
-        return "kept"
-    keys = a.keys() if hasattr(a, "keys") else a
-    recorded = a["quarantine_qid"] if "quarantine_qid" in keys else None
-    if not recorded or quick_id(q) != recorded:
+        return settled("needs_attention", "; a file already exists at the original path, so the original copy stays in "
+                                          "quarantine (restore it from the Replacements page if you want it back)")
+    if _library_away(con, cfg, a):
+        return later("it's still in quarantine, because its library folder can't be reached right now, or it's empty (a "
+                     "drive offline?)")
+    qid = quick_id(q)
+    if recorded and qid is None:
+        return later("it's still in quarantine, because it can't be read right now (another program may have it open)")
+    if not recorded or qid != recorded:
         # the file at the quarantine path isn't confirmed to be the one FrameMedic moved there: nothing is moved
-        con.execute("UPDATE actions SET status='needs_attention', note=?, updated=? WHERE id=?",
-                    (note_ok + "; the file in quarantine couldn't be confirmed as the one FrameMedic moved, so "
-                     "nothing was moved back: check it", now(), a["id"]))
-        return "kept"
-    safe_move(q, orig, expect_qid=recorded)      # through its hold: exactly the file FrameMedic moved
-    con.execute("UPDATE actions SET status='rolled_back', note=?, updated=? WHERE id=?",
-                (note_ok + "; file put back", now(), a["id"]))
-    return "rolled_back"
+        return settled("needs_attention", "; the file in quarantine couldn't be confirmed as the one FrameMedic moved, so "
+                                          "nothing was moved back: check it")
+    try:
+        safe_move(q, orig, expect_qid=recorded)      # through its hold: exactly the file FrameMedic moved
+    except SourceNotRemoved:
+        return settled("needs_attention", "; the file was put back, but its copy in quarantine couldn't be removed: check "
+                                          "it, then use Ready to delete")
+    except OSError as e:                             # (one file that can't go back must never end a scan)
+        log.warning("replacement #%d: couldn't put %s back yet: %s", a["id"], orig, e)
+        return later(f"it's still in quarantine, because it couldn't be put back ({e.strerror or e})")
+    return settled("rolled_back", "; file put back")
 
 
 def _record_still_there(arr, a) -> bool | None:
@@ -1582,18 +1633,19 @@ def recover_interrupted_replacements(con, ctx: Context) -> int:
     keep the file in quarantine and flag it. After the delete: finish (re-monitor + search)."""
     n = 0
     for a in con.execute("SELECT * FROM actions WHERE status='in_progress' AND imported IS NULL").fetchall():
+        con.commit()                          # (what was done with the one before is saved, whatever happens now)
         n += 1
         stage = a["stage"] or "start"
         if (a["item_key"] or "").startswith("hold:"):
             q = a["quarantine_path"]
-            if q and os.path.exists(q) and not os.path.exists(a["path"]) and a["quarantine_qid"] \
-                    and quick_id(q) == a["quarantine_qid"]:      # the very file that was being moved
+            if q and os.path.exists(q) and not os.path.exists(a["path"]) and not _library_away(con, ctx.cfg, a) \
+                    and a["quarantine_qid"] and quick_id(q) == a["quarantine_qid"]:   # the very file that was being moved
                 con.execute("UPDATE actions SET status='held', stage='held', note=?, updated=? WHERE id=?",
                             ("held in quarantine: no Sonarr/Radarr to replace it (finished after an interruption)",
                              now(), a["id"]))
                 con.execute("DELETE FROM files WHERE pkey=?", (a["pkey"],))
             else:
-                _put_back(con, a, "interrupted while moving it to quarantine")
+                _put_back(con, a, "interrupted while moving it to quarantine", ctx.cfg)
             continue
         arr = ctx.arrs.get(a["service"])
         if stage == "deleting":
@@ -1611,10 +1663,10 @@ def recover_interrupted_replacements(con, ctx: Context) -> int:
                 continue
             stage = "deleted"
         if stage in ("start", "quarantining", "quarantined"):
-            r = _put_back(con, a, "interrupted before Sonarr/Radarr deleted its record")
+            r = _put_back(con, a, "interrupted before Sonarr/Radarr deleted its record", ctx.cfg)
             log.warning("replacement #%d was interrupted (%s) - %s", a["id"], stage,
-                        {"rolled_back": "rolled back", "unknown": "neither copy can be found right now; looked at "
-                         "again next run"}.get(r, "original kept in quarantine"))
+                        {"rolled_back": "rolled back", "unknown": "it can't be put back right now; looked at again "
+                         "next run"}.get(r, "original kept in quarantine"))
             continue
         ids = json.loads(a["item_ids"] or "[]")
         try:
@@ -3541,7 +3593,7 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
         return roll_back(f"could not quarantine: {e}")
     if os.path.exists(f["path"]) or not os.path.exists(qpath):
         a = con.execute("SELECT * FROM actions WHERE id=?", (aid,)).fetchone()
-        _put_back(con, a, "the move to quarantine didn't complete; nothing was deleted")
+        _put_back(con, a, "the move to quarantine didn't complete; nothing was deleted", ctx.cfg)
         con.commit()
         return {"outcome": "error", "note": "the move to quarantine didn't complete; nothing was deleted"}
     # right before the delete: the record must still be this file, nothing may have started downloading,
@@ -3554,7 +3606,7 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
         return {"outcome": "skipped", "note": f"{changed}; nothing was deleted"}
     if changed:
         a = con.execute("SELECT * FROM actions WHERE id=?", (aid,)).fetchone()
-        r = _put_back(con, a, f"{changed}; nothing was deleted")
+        r = _put_back(con, a, f"{changed}; nothing was deleted", ctx.cfg)
         con.commit()
         return {"outcome": "skipped", "note": f"{changed}; nothing was deleted"
                 + ("" if r == "rolled_back" else " (the original stays in quarantine)")}
@@ -3569,9 +3621,12 @@ def replace_one(con, ctx, arr, f, m, conn_id, reason, item_key, strikes, stamp, 
     try:
         arr.delete_file(m["file_id"])
     except ApiError as e:
+        refused = _definite_refusal(e)  # the server answered and certainly didn't delete
+        if refused:
+            set_stage("quarantined")    # (as before the delete: if the file can't go back now, the next run does it)
         a = con.execute("SELECT * FROM actions WHERE id=?", (aid,)).fetchone()
-        if _definite_refusal(e):        # the server answered and certainly didn't delete
-            r = _put_back(con, a, f"{arr.name} refused the delete ({e})")
+        if refused:
+            r = _put_back(con, a, f"{arr.name} refused the delete ({e})", ctx.cfg)
             con.commit()
             return {"outcome": "error", "note": f"{arr.name} refused the delete ({e})"
                     + ("; file put back" if r == "rolled_back" else "; original kept in quarantine")}
@@ -4326,6 +4381,9 @@ def restore_action(con, ctx: Context, action_id: int) -> str:
         q, orig = a["quarantine_path"], a["path"]
         if not os.path.exists(q):
             raise ValueError(f"The quarantined file can't be found right now. Is its drive or share offline? {q}")
+        if _library_away(con, ctx.cfg, a, empty=False):
+            raise ValueError("The library folder it came from isn't there (is its drive offline?), so the file stays in "
+                             f"quarantine. Restore it once the folder is back, or move it by hand: {q}")
         if not os.path.isfile(q) or _is_link(q) or not a["quarantine_qid"] or quick_id(q) != a["quarantine_qid"]:
             raise ValueError(f"The file at {q} isn't the one FrameMedic put in quarantine (or it can't tell), so it "
                              "wasn't moved. Move it back by hand if it's the one you want.")

@@ -51,7 +51,8 @@ class TestRollbackNeverDeletes(_Rules):
             fh.write(src.read())                      # an exact copy
         st = os.stat(orig)
         os.utime(q, (st.st_atime, st.st_mtime))
-        r = engine._put_back(self.con, {"quarantine_path": q, "path": orig, "id": 0, "stage": "quarantining"}, "x")
+        r = engine._put_back(self.con, {"quarantine_path": q, "path": orig, "id": 0, "stage": "quarantining"}, "x",
+                         self.ctx.cfg)
         self.assertEqual(r, "kept")
         self.assertTrue(os.path.exists(q) and os.path.exists(orig))
 

@@ -45,10 +45,13 @@
 - A replacement you picked yourself, or swapped in Sonarr/Radarr, is followed and checked.
 - A new copy is checked in the same full or New files only scan, if it hasn't changed for an hour.
 - A replacement that waits says why, and one that's stuck is listed under *Needs attention*.
+- An interrupted replacement no longer ends every Auto-replace scan while its drive is offline or its file is in use.
+  The file stays in quarantine, keeps your mark and goes back as soon as it can.
 - **Ready to delete** leaves a file alone when it can't be found, for example while its drive is offline. Before, it was
   listed as deleted and couldn't be restored. One that won't come back can be taken off the list.
 - Your latest answer about a quarantined file counts: **Restore**, or a no, also ends an earlier **Ready to delete** that
   was still waiting.
+- A file is never put back into a library folder that isn't there.
 - **Replace on next run** works on any new copy that needs attention. *Give up after this many bad copies* now limits
   automatic tries only.
 - The scan panel shows the stage the scan is really in.
