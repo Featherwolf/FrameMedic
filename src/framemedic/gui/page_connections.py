@@ -846,19 +846,23 @@ class ConnectionsPage(QWidget):
                 on_fail=lambda e: self.plex_status.setText(f"Couldn't connect: {e}"))
 
 
-def import_kometa_file(path: str) -> list[str]:
-    """Add the Sonarr, Radarr and Plex details from a Kometa config.yml. Returns what was added."""
+def import_kometa_file(path: str) -> dict[str, list[str]]:
+    """Add the Sonarr, Radarr and Plex details from a Kometa config.yml. Returns what was "added", and what wasn't: "there" (one
+    of its library folders is connected already, so usually it's that very server under another address) and "unusable" (its
+    address isn't one FrameMedic uses: it's never even looked up)."""
     with open(path, encoding="utf-8") as f:
         text = f.read()
     s = settings_mod.load()
-    added = []
+    added, there, unusable = [], [], []
     for kind in ("sonarr", "radarr"):
         sec = read_kometa_section(text, kind)
         if sec.get("url") and sec.get("token"):
             if any(c["kind"] == kind and c["url"].rstrip("/") == sec["url"].rstrip("/") for c in s["connections"]):
                 continue
+            if not credstore.origin_of(sec["url"]):
+                unusable.append(kind.capitalize())
+                continue
             conn = settings_mod.new_connection(kind, url=sec["url"])
-            credstore.set_connection_key(conn["id"], sec["token"], sec["url"])
             try:
                 conn["libraries"] = [{"path": p, "local": "", "enabled": True}
                                      for r in Arr(kind, sec["url"], sec["token"]).root_folders()
@@ -866,16 +870,24 @@ def import_kometa_file(path: str) -> list[str]:
                                                          sec["token"])] if p]
             except ApiError:
                 pass
+            have = {key_of(lib.get("path") or "") for c in s["connections"] if c["kind"] == kind and c.get("enabled", True)
+                    for lib in c.get("libraries") or []}
+            if any(key_of(lib["path"]) in have for lib in conn["libraries"]):
+                there.append(kind.capitalize())
+                continue
+            credstore.set_connection_key(conn["id"], sec["token"], sec["url"])
             s["connections"].append(conn)
             added.append(kind.capitalize())
     pl = read_kometa_section(text, "plex")
+    if pl.get("token") and pl.get("url") and not credstore.origin_of(pl["url"]) and not credstore.plex_token():
+        unusable.append("Plex")
     if pl.get("token") and pl.get("url") and credstore.origin_of(pl["url"]) and not credstore.plex_token():
         s["plex"]["url"] = pl["url"]
         credstore.set_plex_token(pl["token"], pl["url"])
         s["plex"]["enabled"] = True
         added.append("Plex token")
     settings_mod.save(s)
-    return added
+    return {"added": added, "there": there, "unusable": unusable}
 
 
 def import_kometa_dialog(parent) -> list[str] | None:
@@ -883,11 +895,17 @@ def import_kometa_dialog(parent) -> list[str] | None:
     if not p:
         return None
     try:
-        added = import_kometa_file(p)
-    except OSError as e:
+        got = import_kometa_file(p)
+    except (OSError, UnicodeDecodeError) as e:
         error(parent, "Import", f"Couldn't read that file: {e}")
         return None
-    info(parent, "Import", ("Imported: " + ", ".join(added) + ". Check the library folders and the Plex URL "
-                            "(Kometa often uses a Docker-only address).") if added else
-         "Nothing new found in that file.")
-    return added
+    text = []
+    if got["added"]:
+        text.append("Imported: " + ", ".join(got["added"]) + ". Check the library folders and the Plex URL (Kometa often uses "
+                    "a Docker-only address).")
+    text += [f"{app} wasn't added: one of its library folders is connected already. Usually it's the same server under "
+             f"another address; if it isn't, use Add {app}." for app in got["there"]]
+    text += [f"{app} wasn't added: its address in that file can't be used. It has to start with http:// or https://, and "
+             "can't have a user name or password in it." for app in got["unusable"]]
+    info(parent, "Import", "\n\n".join(text) or "Nothing new found in that file.")
+    return got["added"]

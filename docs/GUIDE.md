@@ -162,7 +162,8 @@ Everything the [README](../README.md) leaves out: features in full, how files ar
   - Optional Plex, Jellyfin or Emby: files the server couldn't read go first, checks pause while it
     transcodes, and it rescans a folder FrameMedic moved a file out of or back into. For Jellyfin and Emby in Docker or on another PC, map their library folders to
     this PC's under Connections (*Read folders* fills the list).
-  - Can import connections from a Kometa `config.yml`.
+  - Can import connections from a Kometa `config.yml`. A Sonarr or Radarr with a folder you've already connected is left
+    out: usually it's the same server under another address.
   - Each API key or token is only ever sent to the address it was saved for. Change a connection's address
     and FrameMedic asks for the key again. Keys saved by an earlier version, including the earlier 0.3.0
     betas, wait until you confirm their address once (*Confirm addresses* on the Connections page, or

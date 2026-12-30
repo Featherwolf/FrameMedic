@@ -1,5 +1,5 @@
 """0.4.2: a library folder that's listed more than once under Connections. FrameMedic can't tell which Sonarr or Radarr to
-ask, so it replaces nothing there, and says so."""
+ask, so it replaces nothing there. It says so now, and importing from Kometa no longer brings it about."""
 import os
 import sys
 import unittest
@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _testenv  # noqa: E402,F401  (one temporary folder per test run, removed at the end)
 
-from framemedic import advisor, engine, settings  # noqa: E402
+from framemedic import advisor, credstore, engine, settings  # noqa: E402
 from test_replace_rules import CORRUPT, _Rules  # noqa: E402
 
 try:
@@ -199,6 +199,71 @@ class TestConnections(_Doubled):
             d.save()
         self.assertEqual(len(asked), 1)
         self.assertIn("If it's the same folder", asked[0])
+
+    # ---- Import from Kometa
+    def kometa(self, folders, url="http://192.0.2.10:8989", more="") -> tuple:
+        """What it says, how many keys were saved, and how many connections there are now."""
+        cfg = os.path.join(self.home, "config.yml")
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write(f"sonarr:\n  url: {url}\n  token: {KEY}\n{more}")
+        with mock.patch.object(self.pc.Arr, "root_folders", return_value=[{"path": p} for p in folders]) as asked, \
+                mock.patch.object(credstore, "set_connection_key") as key:
+            got = self.pc.import_kometa_file(cfg)
+        self.asked = asked.call_count
+        return {k: v for k, v in got.items() if v}, key.call_count, len(settings.load()["connections"])
+
+    def test_the_import_leaves_out_a_server_thats_there(self):
+        plex = f"plex:\n  url: http://192.0.2.10:32400\n  token: {KEY}\n"
+        self.addCleanup(credstore._memory.clear)
+        self.assertEqual(self.kometa([self.lib, self.qroot], more=plex), ({"there": ["Sonarr"], "added": ["Plex token"]}, 0, 1))
+        self.assertTrue(settings.load()["plex"]["enabled"])
+        s = settings.load()                                           # (in Docker: the folder as Sonarr knows it)
+        s["connections"][0]["libraries"] = [{"path": "/tv", "local": self.lib, "enabled": True}]
+        settings.save(s)
+        self.assertEqual(self.kometa(["/tv/"]), ({"there": ["Sonarr"]}, 0, 1))
+
+    def test_the_import_adds_any_other(self):
+        self.assertEqual(self.kometa([self.qroot]), ({"added": ["Sonarr"]}, 1, 2))
+        self.assertEqual(settings.doubled_folders(settings.load()), ([], []))
+        for change in ({"enabled": False}, {"kind": "radarr"}):       # (one you switched off; one for films)
+            s = settings.load()
+            s["connections"] = [{**s["connections"][0], "enabled": True, **change}]
+            settings.save(s)
+            self.assertEqual(self.kometa([self.lib]), ({"added": ["Sonarr"]}, 1, 2), change)
+
+    def test_the_import_asks_no_odd_address(self):
+        """With a name and password in it, even looking the server up would give them away."""
+        for url in ("http://name:secret@192.0.2.10:8989", "192.0.2.10:8989"):
+            radarr = f"radarr:\n  url: http://192.0.2.10:7878\n  token: {KEY}\n"
+            got, keys, n = self.kometa([self.qroot], url, radarr)
+            self.assertEqual((got, keys, n, self.asked), ({"unusable": ["Sonarr"], "added": ["Radarr"]}, 1, 2, 1), url)
+            s = settings.load()
+            s["connections"] = s["connections"][:1]
+            settings.save(s)
+        plex = f"plex:\n  url: 192.0.2.10:32400\n  token: {KEY}\n"
+        self.assertEqual(self.kometa([self.lib], more=plex)[0], {"there": ["Sonarr"], "unusable": ["Plex"]})
+        with mock.patch.object(credstore, "plex_token", return_value=KEY):              # (it's set up already)
+            self.assertEqual(self.kometa([self.lib], more=plex)[0], {"there": ["Sonarr"]})
+
+    def test_a_file_that_isnt_a_config(self):
+        cfg = os.path.join(self.home, "config.yml")
+        with open(cfg, "wb") as f:
+            f.write(b"sonarr:\n  url: \xff\xfe\x00")
+        with mock.patch.object(self.pc.QFileDialog, "getOpenFileName", return_value=(cfg, "")), \
+                mock.patch.object(self.pc, "error") as told:
+            self.assertIsNone(self.pc.import_kometa_dialog(None))
+        self.assertIn("Couldn't read that file", told.call_args[0][2])
+
+    def test_the_import_says_why(self):
+        for got, words in (({"added": ["Radarr"], "there": ["Sonarr"]}, ("Imported: Radarr", "Sonarr wasn't added", "Add Sonarr")),
+                           ({"unusable": ["Radarr"]}, ("Radarr wasn't added", "address")), ({}, ("Nothing new found",))):
+            got = {"added": [], "there": [], "unusable": [], **got}
+            with mock.patch.object(self.pc.QFileDialog, "getOpenFileName", return_value=("config.yml", "")), \
+                    mock.patch.object(self.pc, "import_kometa_file", return_value=got), \
+                    mock.patch.object(self.pc, "info") as told:
+                self.assertEqual(self.pc.import_kometa_dialog(None), got["added"])
+            for w in words:
+                self.assertIn(w, told.call_args[0][2])
 
 
 if __name__ == "__main__":

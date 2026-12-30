@@ -55,6 +55,8 @@
 - A file is never put back into a library folder that isn't there.
 - The Dashboard warns when a library folder is listed more than once under **Connections**, because nothing is replaced
   there. Broken files in it are only reported, never held in quarantine.
+- Importing from Kometa no longer connects the same Sonarr or Radarr a second time under another address, and says when
+  an address in the file can't be used.
 - **Replace on next run** works on any new copy that needs attention. *Give up after this many bad copies* now limits
   automatic tries only.
 - The scan panel shows the stage the scan is really in.
